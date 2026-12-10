@@ -1,0 +1,820 @@
+﻿# yaml-language-server: $schema=./projetos.schema.json
+# =====================================================================
+# REGRAS DOS PROJETOS DO DATA LAKE
+#
+# Este Ã© o ÃšNICO arquivo que muda quando chega um negÃ³cio novo.
+# Cada bloco de primeiro nÃ­vel Ã© um projeto, e o nome do projeto Ã© o nome
+# da subpasta em datalake/1_bronze/, datalake/2_silver/ e datalake/3_gold/.
+#
+# Fluxo:
+#   1. coloque as planilhas em datalake/1_bronze/<projeto>/
+#   2. descreva aqui as colunas, o modelo e os relatÃ³rios
+#   3. rode:  python lake.py rodar <projeto>
+#
+# ---------------------------------------------------------------------
+# COLUNAS (em tabelas -> <tabela> -> colunas)
+#   aba         nome ou indice (comeca em 0) da aba lida; uma tabela por aba com dados
+#   cabecalho_linha  numero da linha do cabecalho (comeca em 1; confirme no relatorio de descoberta)
+#   origem      nome da coluna na planilha (ou lista, se o nome mudou com o tempo)
+#   tipo        texto | numero | inteiro | data | email | telefone | cpf | booleano
+#   obrigatoria true -> vazia ou ilegÃ­vel manda a linha para a quarentena
+#   padronizar  true -> unifica variaÃ§Ãµes ('SP ', 'sp', 'Sp') pela grafia mais frequente
+#   mapa        de-para manual: {Feminino: F, Masculino: M}
+#   maiusculas  true -> 'sp' vira 'SP'
+#   valores     lista dos valores permitidos (fora dela -> quarentena)
+#   minimo / maximo   faixa permitida para nÃºmeros (fora dela -> quarentena)
+#
+# DERIVADAS (em tabelas -> <tabela> -> derivadas): faixas a partir de um nÃºmero
+#   classificacao: {coluna: nota, faixas: [{ate: 6, rotulo: Detrator}, ...]}
+#
+# MODELO (star schema)
+#   dimensoes: <dim>: {tabela, chave, atributos}
+#              ganha uma chave substituta (sk_...) e o membro -1 "NÃ£o informado"
+#              enriquecer (opcional): completa a dimensÃ£o com colunas de OUTRA tabela, ligando por texto
+#                {tabela: municipios, ligar: {cidade: municipio, uf: uf}, trazer: [latitude, longitude],
+#                 limite_sem_par_pct: 1}   (comparaÃ§Ã£o sem acento e sem maiÃºscula; o que nÃ£o acha
+#                 fica sem as colunas novas e aparece na aba sem_par_<dim> do <projeto>_qualidade.xlsx)
+#   fatos:     <fato>: {tabela, grao, data, dimensoes, medidas, degeneradas}
+#              grao = o que Ã© UMA linha do fato. Se for mais grosso que a tabela
+#              (ex.: pedido x item), o motor agrega. medidas: soma | media |
+#              minimo | maximo | unico (valor do grÃ£o, ex.: frete) | contagem
+#
+# RELATÃ“RIOS: <nome>: {fato, filtro, agrupar_por, medidas, calculadas, titulo, grafico, principal}
+#   titulo / descricao (opcionais): o que aparece no cartÃ£o do painel, em linguagem de negÃ³cio
+#   aba         nome ou indice (comeca em 0) da aba lida; uma tabela por aba com dados
+#   sem agrupar_por: o relatÃ³rio vira os cartÃµes de KPI do painel
+#   grafico (opcional): linha | barras | heatmap | tabela (sem ele, o painel escolhe)
+#   principal (opcional): a medida que o grÃ¡fico mostra (sem ela, o painel escolhe)
+#   cores (opcional): {valor: "#RRGGBB"} -> cor fixa de cada valor, com legenda (ex.: Promotor verde)
+#   cor_por (opcional): qual dos 2 agrupamentos dÃ¡ a cor das barras (o outro dÃ¡ o nome da barra)
+#   ordem (opcional): valor (padrÃ£o, maior em cima) | categoria (ordem natural: notas 0 a 10, A a Z)
+#   grafico: empilhado -> barras 100% com a composiÃ§Ã£o (2 agrupamentos: a barra e as partes)
+#   grafico: mapa -> bolhas no mapa (deck.gl); precisa de latitude e longitude em agrupar_por.
+#            Todos os relatÃ³rios 'mapa' do projeto viram camadas de UM mapa: a 1Âª Ã© bolha
+#            cheia, as outras sÃ£o anÃ©is. cor (opcional): "#RRGGBB" da camada
+#   base_minima (opcional): {medida: respostas, minimo: 30} -> marca com * as linhas
+#                com base pequena (prÃ¡tica de pesquisa: leitura com cautela)
+#   agrupar_por aceita colunas do fato, dim_x.atributo e calendario.campo
+#   medidas: soma | media | minimo | maximo | contagem | distintos | percentual
+#   formato: moeda | percentual | inteiro | decimal
+#
+# FONTES (opcional, no nÃ­vel do projeto): sistemas que a esteira busca sozinha
+#   fontes: {<nome>: {tipo: banco, url: sqlite:///arquivo.db | conexao: NOME_NO_ENV, consulta: SELECT ...}}
+#           {<nome>: {tipo: api, url: https://..., lista: dados.itens, token_env: NOME_NO_ENV}}
+#   modo: foto (padrÃ£o: sÃ³ a extraÃ§Ã£o mais recente vale) | acumular (todas valem)
+#   a tabela que lÃª a fonte usa  fonte: <nome>  no lugar de 'arquivos'
+#   senha NUNCA aqui: vai no .env
+# limite_orfas_pct (no fato): % de linhas cuja chave nÃ£o acha a dimensÃ£o (ex.: cliente do SAC
+#   fora do cadastro) aceitas sem bloquear a publicaÃ§Ã£o; elas ficam como "NÃ£o informado"
+#
+# ZONAS (opcional, no nÃ­vel do projeto): faixas de leitura de UM indicador (ex.: zonas do NPS)
+#   zonas: {medida: nps, faixas: [{de: -100, ate: 0, rotulo: Zona CrÃ­tica, cor: "#C0392B"}, ...]}
+#
+# ML (opcional, no nÃ­vel do projeto): ML explicativo, sÃ³ com o alvo declarado
+#   ml: {alvo: valor_item, tabela: fato_vendas, ignorar: [...], usar: [...]}
+#   alvo nÃºmero -> prevÃª "quanto"; texto/sim-nÃ£o (atÃ© 10 valores) -> prevÃª "qual"
+#   coluna que entrega a resposta (vazamento) sai sozinha; dado pessoal nunca entra
+#   vira a aba "12. ML explicativo" do relatÃ³rio completo (veredito, o que pesa, como melhorar)
+#
+# EVENTOS (opcional): caminho de um arquivo de eventos ou a lista no mesmo
+#   formato de regras/eventos.yaml. Viram colunas do calendÃ¡rio.
+# =====================================================================
+
+
+# =====================================================================
+# PROJETO 1 - Varejo Aurora (vendas)
+# =====================================================================
+aurora_vendas:
+  descricao: Vendas e atendimento da Varejo Aurora - ERP (Excel), cadastros (Excel) e SAC (banco de dados)
+  limite_quarentena_pct: 2
+  eventos: regras/eventos.yaml
+
+  # FONTES DE SISTEMA: a esteira busca sozinha e grava a foto em bronze/aurora_vendas/<fonte>/
+  fontes:
+    sac_chamados:
+      tipo: banco
+      url: sqlite:///dados/sistemas/sac.db          # banco sem senha (o SAC simulado da Aurora)
+      consulta: SELECT * FROM chamados
+      modo: foto                                    # cada extraÃ§Ã£o traz a tabela inteira
+    municipios:                                     # API pÃºblica: os 5.570 municÃ­pios com latitude e longitude
+      tipo: api
+      # endereÃ§o FIXO numa versÃ£o (o cÃ³digo depois de /municipios-brasileiros/): a referÃªncia nÃ£o
+      # muda sozinha entre uma execuÃ§Ã£o e outra; para atualizar, troque a versÃ£o aqui
+      url: https://raw.githubusercontent.com/kelvins/municipios-brasileiros/503e2f70bbf1b4b7ec0b1f68b09086ccc38fe861/json/municipios.json
+      modo: foto
+
+  tabelas:
+    vendas:
+      arquivos: "vendas_*.xlsx"
+      chave: [pedido_id, item]
+      colunas:
+        pedido_id:      {origem: "NÂº Pedido", tipo: inteiro}
+        item:           {origem: Item, tipo: inteiro}
+        data:           {origem: Data, tipo: data, obrigatoria: true}
+        email:          {origem: E-mail, tipo: email}
+        loja:           {origem: Loja, tipo: texto, obrigatoria: true}
+        canal:          {origem: Canal, tipo: texto, valores: [Loja fÃ­sica, E-commerce]}
+        produto:        {origem: Produto, tipo: texto, obrigatoria: true}
+        quantidade:     {origem: [Qtd, Quantidade], tipo: inteiro, minimo: 1, maximo: 50}
+        preco_unitario: {origem: [PreÃ§o Unit., PreÃ§o UnitÃ¡rio], tipo: numero, obrigatoria: true}
+        desconto:       {origem: Desconto, tipo: numero}
+        valor_item:     {origem: Total Item, tipo: numero, obrigatoria: true}
+        frete_pedido:   {origem: Frete do Pedido, tipo: numero}
+        status:         {origem: Status, tipo: texto, valores: [Entregue, Cancelado, Devolvido]}
+        pagamento:      {origem: Pagamento, tipo: texto}
+
+    clientes:
+      arquivos: cadastro_clientes.xlsx
+      chave: [codigo]
+      colunas:
+        codigo:     {origem: CÃ³digo, tipo: inteiro}
+        nome:       {origem: Nome Completo, tipo: texto}
+        email:      {origem: E-mail, tipo: email, obrigatoria: true}
+        telefone:   {origem: Telefone, tipo: telefone}
+        nascimento: {origem: Nascimento, tipo: data}
+        sexo:       {origem: Sexo, tipo: texto, mapa: {Feminino: F, Masculino: M}, maiusculas: true}
+        cidade:     {origem: Cidade, tipo: texto, padronizar: true}
+        uf:         {origem: Estado, tipo: texto, maiusculas: true,
+                     mapa: {SÃ£o Paulo: SP, Rio de Janeiro: RJ, Minas Gerais: MG, ParanÃ¡: PR,
+                            Rio Grande do Sul: RS, Bahia: BA, Pernambuco: PE}}
+        origem:     {origem: Origem, tipo: texto}
+
+    chamados:                           # vem do SAC (banco), nÃ£o de planilha
+      fonte: sac_chamados
+      chave: [protocolo]
+      colunas:
+        protocolo:        {origem: protocolo, tipo: inteiro}
+        pedido_id:        {origem: pedido_id, tipo: inteiro}
+        email:            {origem: email_cliente, tipo: email}
+        data_abertura:    {origem: data_abertura, tipo: data, obrigatoria: true}
+        canal_atendimento: {origem: canal_atendimento, tipo: texto, padronizar: true}
+        motivo:           {origem: motivo, tipo: texto, padronizar: true, obrigatoria: true}
+        status_chamado:   {origem: status, tipo: texto, valores: [Resolvido, Em aberto]}
+        horas_resolucao:  {origem: horas_resolucao, tipo: numero, minimo: 0}
+        nota_atendimento: {origem: nota_atendimento, tipo: inteiro, minimo: 1, maximo: 5}
+
+    municipios:                         # referÃªncia pÃºblica (API): onde fica cada municÃ­pio
+      fonte: municipios
+      chave: [codigo_ibge]
+      colunas:
+        codigo_ibge: {origem: codigo_ibge, tipo: inteiro}
+        municipio:   {origem: nome, tipo: texto, obrigatoria: true}
+        uf:          {origem: codigo_uf, tipo: texto, obrigatoria: true,     # a API traz o cÃ³digo IBGE do estado
+                      mapa: {11: RO, 12: AC, 13: AM, 14: RR, 15: PA, 16: AP, 17: TO,
+                             21: MA, 22: PI, 23: CE, 24: RN, 25: PB, 26: PE, 27: AL, 28: SE, 29: BA,
+                             31: MG, 32: ES, 33: RJ, 35: SP, 41: PR, 42: SC, 43: RS,
+                             50: MS, 51: MT, 52: GO, 53: DF},
+                      valores: [RO, AC, AM, RR, PA, AP, TO, MA, PI, CE, RN, PB, PE, AL, SE, BA,
+                                MG, ES, RJ, SP, PR, SC, RS, MS, MT, GO, DF]}
+        latitude:    {origem: latitude, tipo: numero, minimo: -34, maximo: 6, obrigatoria: true}
+        longitude:   {origem: longitude, tipo: numero, minimo: -74, maximo: -28, obrigatoria: true}   # -28: inclui ilhas (Fernando de Noronha)
+        capital:     {origem: capital, tipo: inteiro, minimo: 0, maximo: 1}
+
+    produtos:
+      arquivos: produtos.xlsx
+      chave: [codigo]
+      colunas:
+        codigo:       {origem: CÃ³d. Produto, tipo: inteiro}
+        produto:      {origem: DescriÃ§Ã£o, tipo: texto, obrigatoria: true}
+        categoria:    {origem: Categoria, tipo: texto, padronizar: true}
+        subcategoria: {origem: Subcategoria, tipo: texto}
+        marca:        {origem: Marca, tipo: texto}
+        custo:        {origem: Custo, tipo: numero}
+        preco:        {origem: PreÃ§o de Venda, tipo: numero}
+
+  modelo:
+    dimensoes:
+      dim_cliente:
+        tabela: clientes
+        chave: email
+        atributos: [nome, sexo, cidade, uf, origem]
+        enriquecer:                       # a cidade + UF do cliente acham as coordenadas na tabela da API
+          tabela: municipios
+          ligar: {cidade: municipio, uf: uf}
+          trazer: [latitude, longitude, codigo_ibge]
+          limite_sem_par_pct: 1           # atÃ© 1% dos clientes com cidade que a referÃªncia nÃ£o conhece
+      dim_produto: {tabela: produtos, chave: produto, atributos: [categoria, subcategoria, marca, preco]}
+      dim_loja:    {tabela: vendas,   chave: loja}
+      dim_motivo:  {tabela: chamados, chave: motivo}
+    fatos:
+      fato_vendas:                        # grÃ£o: 1 item de pedido
+        tabela: vendas
+        grao: [pedido_id, item]
+        data: data
+        dimensoes: [dim_cliente, dim_produto, dim_loja]
+        medidas: [quantidade, desconto, valor_item]
+        degeneradas: [canal, status, pagamento]
+      fato_pedidos:                       # grÃ£o: 1 pedido (o frete mora aqui)
+        tabela: vendas
+        grao: [pedido_id]
+        data: data
+        dimensoes: [dim_cliente, dim_loja]
+        medidas: {valor_item: soma, desconto: soma, frete_pedido: unico, itens: contagem}
+        degeneradas: [canal, status, pagamento]
+      fato_chamados:                      # grÃ£o: 1 chamado do SAC (3Âª fonte)
+        tabela: chamados
+        grao: [protocolo]
+        data: data_abertura
+        dimensoes: [dim_cliente, dim_motivo]     # dim_cliente Ã© a MESMA das vendas: Ã© ela que cruza as fontes
+        medidas: [horas_resolucao, nota_atendimento]
+        degeneradas: [pedido_id, canal_atendimento, status_chamado]
+        limite_orfas_pct: 3                      # cliente do SAC que nÃ£o estÃ¡ no cadastro: atÃ© 3% (vira "NÃ£o informado")
+
+  # ML EXPLICATIVO (fase 7g): "dÃ¡ para prever o valor do item com o que temos? o que mais pesa?"
+  # vira a aba "12. ML explicativo" do aurora_vendas_relatorio_completo.xlsx
+  ml:
+    alvo: valor_item          # o que prever
+    tabela: fato_vendas       # onde estÃ¡: 1 linha = 1 item de pedido
+
+  relatorios:
+    resumo_geral:                         # sem agrupar_por: vira os cartÃµes de KPI do painel
+      descricao: Os nÃºmeros-resumo de todos os pedidos entregues no perÃ­odo
+      fato: fato_pedidos
+      filtro: status == 'Entregue'
+      medidas:
+        pedidos:     {contagem: true, formato: inteiro}
+        faturamento: {soma: valor_item, formato: moeda}
+        frete:       {soma: frete_pedido, formato: moeda}
+      calculadas:
+        ticket_medio: {expressao: faturamento / pedidos, formato: moeda}
+    faturamento_mensal:
+      titulo: Faturamento mensal
+      descricao: Pedidos entregues, por mÃªs e canal de venda
+      fato: fato_pedidos
+      filtro: status == 'Entregue'
+      agrupar_por: [calendario.ano_mes, canal]
+      medidas:
+        pedidos:     {contagem: true, formato: inteiro}
+        faturamento: {soma: valor_item, formato: moeda}
+        frete:       {soma: frete_pedido, formato: moeda}
+      calculadas:
+        ticket_medio: {expressao: faturamento / pedidos, formato: moeda}
+    vendas_por_categoria:
+      titulo: Faturamento por categoria
+      descricao: Pedidos entregues, por categoria de produto
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      agrupar_por: [dim_produto.categoria]
+      medidas:
+        unidades:    {soma: quantidade, formato: inteiro}
+        faturamento: {soma: valor_item, formato: moeda}
+    vendas_por_evento:
+      titulo: Faturamento por dia em cada evento
+      aba: Faturamento por evento
+      descricao: MÃ©dia por dia, porque cada evento tem uma duraÃ§Ã£o diferente
+      fato: fato_pedidos
+      filtro: status == 'Entregue'
+      agrupar_por: [calendario.evento_principal]
+      principal: faturamento_por_dia
+      medidas:
+        dias:        {distintos: data, formato: inteiro}
+        pedidos:     {contagem: true, formato: inteiro}
+        faturamento: {soma: valor_item, formato: moeda}
+      calculadas:
+        faturamento_por_dia: {expressao: faturamento / dias, formato: moeda}
+        ticket_medio:        {expressao: faturamento / pedidos, formato: moeda}
+    vendas_por_estado:
+      titulo: Faturamento por cidade
+      descricao: Pedidos entregues, pela cidade do cliente (a cor Ã© o estado)
+      fato: fato_pedidos
+      filtro: status == 'Entregue'
+      agrupar_por: [dim_cliente.uf, dim_cliente.cidade]
+      medidas:
+        clientes:    {distintos: sk_cliente, formato: inteiro}
+        faturamento: {soma: valor_item, formato: moeda}
+    categoria_por_canal:
+      titulo: Faturamento por categoria e canal
+      descricao: Onde cada categoria vende mais, na loja fÃ­sica ou no e-commerce
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      agrupar_por: [canal, dim_produto.categoria]
+      medidas:
+        unidades:    {soma: quantidade, formato: inteiro}
+        faturamento: {soma: valor_item, formato: moeda}
+    pagamento_por_canal:
+      titulo: Formas de pagamento por canal
+      descricao: ParticipaÃ§Ã£o de cada forma de pagamento nos pedidos entregues (soma 100% em cada barra)
+      fato: fato_pedidos
+      filtro: status == 'Entregue'
+      grafico: empilhado
+      agrupar_por: [canal, pagamento]
+      medidas:
+        pedidos:     {contagem: true, formato: inteiro}
+        faturamento: {soma: valor_item, formato: moeda}
+    pedidos_por_status:
+      titulo: Pedidos por status
+      descricao: Todos os pedidos, inclusive cancelados e devolvidos
+      fato: fato_pedidos
+      agrupar_por: [status]
+      principal: pedidos
+      cores: {Entregue: "#2E8B57", Devolvido: "#E07B39", Cancelado: "#C0392B"}
+      medidas:
+        pedidos:     {contagem: true, formato: inteiro}
+        faturamento: {soma: valor_item, formato: moeda}
+    chamados_por_motivo:
+      titulo: Chamados do SAC por motivo
+      descricao: Por que os clientes procuram o atendimento (fonte - sistema de SAC)
+      fato: fato_chamados
+      agrupar_por: [dim_motivo.motivo]
+      principal: chamados
+      medidas:
+        chamados:        {contagem: true, formato: inteiro}
+        horas_resolucao: {media: horas_resolucao, formato: decimal}
+        nota_atendimento: {media: nota_atendimento, formato: decimal}
+    chamados_mensal:
+      titulo: Chamados por mÃªs e canal de atendimento
+      aba: Chamados por mÃªs e canal
+      descricao: Volume de chamados abertos no SAC
+      fato: fato_chamados
+      agrupar_por: [calendario.ano_mes, canal_atendimento]
+      principal: chamados
+      medidas:
+        chamados:        {contagem: true, formato: inteiro}
+        horas_resolucao: {media: horas_resolucao, formato: decimal}
+    chamados_por_estado:
+      titulo: Chamados por estado do cliente
+      descricao: Cruza o SAC (banco) com o cadastro (Excel) pela dimensÃ£o de cliente
+      fato: fato_chamados
+      agrupar_por: [dim_cliente.uf]
+      principal: chamados
+      medidas:
+        chamados:         {contagem: true, formato: inteiro}
+        clientes:         {distintos: sk_cliente, formato: inteiro}
+        nota_atendimento: {media: nota_atendimento, formato: decimal}
+    mapa_faturamento:                     # 1Âª camada do mapa: bolhas (o tamanho Ã© o faturamento)
+      titulo: Faturamento por cidade
+      aba: Mapa - faturamento
+      descricao: Pedidos entregues, pela cidade do cliente
+      fato: fato_pedidos
+      filtro: status == 'Entregue'
+      grafico: mapa
+      cor: "#1F6FB2"
+      agrupar_por: [dim_cliente.uf, dim_cliente.cidade, dim_cliente.latitude, dim_cliente.longitude]
+      principal: faturamento
+      medidas:
+        faturamento: {soma: valor_item, formato: moeda}
+        pedidos:     {contagem: true, formato: inteiro}
+        clientes:    {distintos: sk_cliente, formato: inteiro}
+    mapa_chamados:                        # 2Âª camada do mapa: anÃ©is (o tamanho Ã© o nÂº de chamados)
+      titulo: Chamados do SAC por cidade
+      aba: Mapa - chamados
+      descricao: Todos os chamados, pela cidade do cliente
+      fato: fato_chamados
+      grafico: mapa
+      cor: "#E07B39"
+      agrupar_por: [dim_cliente.uf, dim_cliente.cidade, dim_cliente.latitude, dim_cliente.longitude]
+      principal: chamados
+      medidas:
+        chamados:         {contagem: true, formato: inteiro}
+        nota_atendimento: {media: nota_atendimento, formato: decimal}
+    produtos_mais_vendidos:
+      titulo: Produtos mais vendidos
+      descricao: Faturamento por produto (role a barra Ã  direita para ver todos)
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      agrupar_por: [dim_produto.produto]
+      medidas:
+        unidades:    {soma: quantidade, formato: inteiro}
+        faturamento: {soma: valor_item, formato: moeda}
+
+
+# =====================================================================
+# PROJETO 2 - Pesquisa de satisfaÃ§Ã£o (NPS)
+# NegÃ³cio completamente diferente, mesmo motor: sÃ³ este bloco foi escrito.
+# =====================================================================
+pesquisa_nps:
+  descricao: Pesquisa NPS com clientes - duas ondas (Excel e CSV)
+  limite_quarentena_pct: 5
+
+  # ZONAS DE LEITURA do NPS: pintam os grÃ¡ficos, a rÃ©gua do painel e a coluna "Zona" do Excel.
+  # Cada valor cai na primeira faixa em que valor <= ate.
+  zonas:
+    medida: nps
+    faixas:
+      - {de: -100, ate: 0,   rotulo: Zona CrÃ­tica,            cor: "#C0392B"}
+      - {de: 0,    ate: 50,  rotulo: Zona de AperfeiÃ§oamento, cor: "#E6A23C"}
+      - {de: 50,   ate: 75,  rotulo: Zona de Qualidade,       cor: "#7CB342"}
+      - {de: 75,   ate: 100, rotulo: Zona de ExcelÃªncia,      cor: "#2E8B57"}
+
+  tabelas:
+    respostas:
+      arquivos: "pesquisa_nps_*"
+      chave: [id_resposta]
+      colunas:
+        id_resposta: {origem: [ID Resp., ID Resposta], tipo: inteiro}
+        data:        {origem: Data da Resposta, tipo: data, obrigatoria: true}
+        marca:       {origem: Marca, tipo: texto, padronizar: true, obrigatoria: true}
+        regiao:      {origem: RegiÃ£o, tipo: texto, padronizar: true}
+        canal:       {origem: Canal de Contato, tipo: texto, padronizar: true}
+        nota:        {origem: Nota (0 a 10), tipo: inteiro, minimo: 0, maximo: 10, obrigatoria: true}
+        cpf:         {origem: CPF, tipo: cpf}
+        comentario:  {origem: ComentÃ¡rio, tipo: texto}
+      derivadas:
+        classificacao:
+          coluna: nota
+          faixas: [{ate: 6, rotulo: Detrator}, {ate: 8, rotulo: Neutro}, {ate: 10, rotulo: Promotor}]
+
+  modelo:
+    dimensoes:
+      dim_marca:  {tabela: respostas, chave: marca}
+      dim_regiao: {tabela: respostas, chave: regiao}
+      dim_canal:  {tabela: respostas, chave: canal}
+    fatos:
+      fato_respostas:                     # grÃ£o: 1 resposta
+        tabela: respostas
+        grao: [id_resposta]
+        data: data
+        dimensoes: [dim_marca, dim_regiao, dim_canal]
+        medidas: [nota]
+        degeneradas: [classificacao]
+
+  relatorios:
+    nps_geral:                            # sem agrupar_por: vira os cartÃµes de KPI do painel
+      titulo: Resultado geral
+      descricao: Os nÃºmeros-resumo de todas as respostas vÃ¡lidas da pesquisa
+      fato: fato_respostas
+      medidas:
+        respostas:  {contagem: true, formato: inteiro}
+        promotores: {percentual: "classificacao == 'Promotor'", formato: percentual}
+        detratores: {percentual: "classificacao == 'Detrator'", formato: percentual}
+        nota_media: {media: nota, formato: decimal}
+      calculadas:
+        nps: {expressao: (promotores - detratores) * 100, formato: decimal}
+    nps_por_marca:
+      titulo: NPS por marca
+      descricao: NPS = % de promotores (9-10) menos % de detratores (0-6)
+      fato: fato_respostas
+      base_minima: {medida: respostas, minimo: 30}   # menos de 30 respostas: leitura com cautela
+      agrupar_por: [dim_marca.marca]
+      medidas:
+        respostas:  {contagem: true, formato: inteiro}
+        promotores: {percentual: "classificacao == 'Promotor'", formato: percentual}
+        detratores: {percentual: "classificacao == 'Detrator'", formato: percentual}
+        nota_media: {media: nota, formato: decimal}
+      calculadas:
+        nps: {expressao: (promotores - detratores) * 100, formato: decimal}
+    nps_mensal:
+      titulo: EvoluÃ§Ã£o do NPS
+      descricao: NPS mensal de cada marca
+      fato: fato_respostas
+      base_minima: {medida: respostas, minimo: 30}   # menos de 30 respostas: leitura com cautela
+      agrupar_por: [calendario.ano_mes, dim_marca.marca]
+      medidas:
+        respostas:  {contagem: true, formato: inteiro}
+        promotores: {percentual: "classificacao == 'Promotor'", formato: percentual}
+        detratores: {percentual: "classificacao == 'Detrator'", formato: percentual}
+      calculadas:
+        nps: {expressao: (promotores - detratores) * 100, formato: decimal}
+    nps_por_regiao_e_canal:
+      titulo: NPS por regiÃ£o e canal
+      descricao: Cruzamento da regiÃ£o do cliente com o canal de contato
+      fato: fato_respostas
+      base_minima: {medida: respostas, minimo: 30}   # menos de 30 respostas: leitura com cautela
+      agrupar_por: [dim_regiao.regiao, dim_canal.canal]
+      medidas:
+        respostas:  {contagem: true, formato: inteiro}
+        promotores: {percentual: "classificacao == 'Promotor'", formato: percentual}
+        detratores: {percentual: "classificacao == 'Detrator'", formato: percentual}
+      calculadas:
+        nps: {expressao: (promotores - detratores) * 100, formato: decimal}
+    nps_por_canal:
+      titulo: NPS por canal de contato
+      descricao: Qual canal deixa o cliente mais (ou menos) disposto a recomendar
+      fato: fato_respostas
+      base_minima: {medida: respostas, minimo: 30}
+      agrupar_por: [dim_canal.canal]
+      medidas:
+        respostas:  {contagem: true, formato: inteiro}
+        promotores: {percentual: "classificacao == 'Promotor'", formato: percentual}
+        detratores: {percentual: "classificacao == 'Detrator'", formato: percentual}
+      calculadas:
+        nps: {expressao: (promotores - detratores) * 100, formato: decimal}
+    composicao_por_marca:
+      titulo: Promotores, neutros e detratores por marca
+      descricao: ComposiÃ§Ã£o das respostas de cada marca (soma 100% em cada barra)
+      fato: fato_respostas
+      grafico: empilhado
+      agrupar_por: [dim_marca.marca, classificacao]
+      cores: {Detrator: "#C0392B", Neutro: "#B8BFC9", Promotor: "#2E8B57"}
+      medidas:
+        respostas: {contagem: true, formato: inteiro}
+    distribuicao_das_notas:
+      titulo: DistribuiÃ§Ã£o das notas (0 a 10)
+      descricao: Quantas respostas cada nota recebeu; a cor Ã© a classificaÃ§Ã£o do NPS
+      fato: fato_respostas
+      agrupar_por: [nota, classificacao]
+      cor_por: classificacao
+      ordem: categoria
+      aba: DistribuiÃ§Ã£o das notas
+      cores: {Detrator: "#C0392B", Neutro: "#B8BFC9", Promotor: "#2E8B57"}
+      medidas:
+        respostas: {contagem: true, formato: inteiro}
+
+
+# =====================================================================
+# PROJETO 3 - CRM da Aurora (fonte de SISTEMA com senha: o seu PostgreSQL)
+# A esteira lÃª o banco sozinha. A senha NÃƒO estÃ¡ aqui: 'conexao: PG' usa as
+# variÃ¡veis PG_HOST, PG_PORT, PG_DB, PG_USER e PG_PASSWORD do arquivo .env.
+# PrÃ©-requisito: PostgreSQL configurado e acessÃ­vel; confira a fonte com `python rodar_sql.py --banco <banco> --plano`.
+# =====================================================================
+aurora_crm:
+  descricao: Perfil da base de clientes da Aurora, lido do CRM (PostgreSQL) pela esteira
+  limite_quarentena_pct: 1
+
+  fontes:
+    crm_clientes:
+      tipo: banco
+      conexao: PG                         # senha no .env, nunca aqui
+      consulta: >
+        SELECT cliente_id, genero, faixa_etaria, cidade, uf, regiao,
+               canal_aquisicao, data_cadastro, pedidos_entregues
+        FROM gold.dim_cliente
+      modo: foto
+
+  tabelas:
+    clientes:
+      fonte: crm_clientes
+      chave: [cliente_id]
+      colunas:
+        cliente_id:        {origem: cliente_id, tipo: inteiro}
+        genero:            {origem: genero, tipo: texto}
+        faixa_etaria:      {origem: faixa_etaria, tipo: texto}
+        cidade:            {origem: cidade, tipo: texto, padronizar: true}
+        uf:                {origem: uf, tipo: texto, maiusculas: true}
+        regiao:            {origem: regiao, tipo: texto}
+        canal_aquisicao:   {origem: canal_aquisicao, tipo: texto, padronizar: true}
+        data_cadastro:     {origem: data_cadastro, tipo: data, obrigatoria: true}
+        pedidos_entregues: {origem: pedidos_entregues, tipo: inteiro, minimo: 0}
+
+  modelo:
+    dimensoes:
+      dim_faixa_etaria: {tabela: clientes, chave: faixa_etaria}
+      dim_local:        {tabela: clientes, chave: uf, atributos: [regiao]}
+      dim_aquisicao:    {tabela: clientes, chave: canal_aquisicao}
+    fatos:
+      fato_clientes:                      # grÃ£o: 1 cliente
+        tabela: clientes
+        grao: [cliente_id]
+        data: data_cadastro
+        dimensoes: [dim_faixa_etaria, dim_local, dim_aquisicao]
+        medidas: [pedidos_entregues]
+        degeneradas: [genero]
+
+  relatorios:
+    resumo_crm:
+      titulo: Resumo da base
+      descricao: Clientes cadastrados e pedidos entregues
+      fato: fato_clientes
+      medidas:
+        clientes: {contagem: true, formato: inteiro}
+        pedidos:  {soma: pedidos_entregues, formato: inteiro}
+        compraram: {percentual: "pedidos_entregues > 0", formato: percentual}
+      calculadas:
+        pedidos_por_cliente: {expressao: pedidos / clientes, formato: decimal}
+    cadastros_mensais:
+      titulo: Novos cadastros por mÃªs
+      descricao: Quando os clientes entraram na base, por regiÃ£o
+      fato: fato_clientes
+      agrupar_por: [calendario.ano_mes, dim_local.regiao]
+      principal: clientes
+      medidas:
+        clientes: {contagem: true, formato: inteiro}
+    clientes_por_aquisicao:
+      titulo: Clientes por canal de aquisiÃ§Ã£o
+      descricao: De onde vieram os clientes e quanto compram
+      fato: fato_clientes
+      agrupar_por: [dim_aquisicao.canal_aquisicao]
+      principal: clientes
+      medidas:
+        clientes:  {contagem: true, formato: inteiro}
+        compraram: {percentual: "pedidos_entregues > 0", formato: percentual}
+        pedidos:   {soma: pedidos_entregues, formato: inteiro}
+      calculadas:
+        pedidos_por_cliente: {expressao: pedidos / clientes, formato: decimal}
+    faixa_por_genero:
+      titulo: GÃªnero em cada faixa etÃ¡ria
+      descricao: ComposiÃ§Ã£o da base (soma 100% em cada barra)
+      fato: fato_clientes
+      grafico: empilhado
+      agrupar_por: [dim_faixa_etaria.faixa_etaria, genero]
+      cores: {Feminino: "#8E44AD", Masculino: "#1F4E78", NÃ£o informado: "#A3ACB9"}
+      medidas:
+        clientes: {contagem: true, formato: inteiro}
+    clientes_por_estado:
+      titulo: Clientes por estado
+      descricao: A cor Ã© a regiÃ£o
+      fato: fato_clientes
+      agrupar_por: [dim_local.regiao, dim_local.uf]
+      cor_por: regiao
+      principal: clientes
+      medidas:
+        clientes: {contagem: true, formato: inteiro}
+        pedidos:  {soma: pedidos_entregues, formato: inteiro}
+
+# Projeto demonstrativo: e-commerce ficticio de eletronicos (>60 mil linhas)
+ecommerce_eletronicos:
+  descricao: Base sintetica de pedidos de um e-commerce ficticio de eletronicos
+  limite_quarentena_pct: 1
+  eventos: regras/eventos.yaml
+  tabelas:
+    pedidos:
+      arquivos: pedidos_eletronicos_2026.xlsx
+      aba: Pedidos
+      cabecalho_linha: 1
+      chave: [pedido_id, item]
+      colunas:
+        pedido_id:          {origem: Pedido ID, tipo: inteiro}
+        item:               {origem: Item, tipo: inteiro}
+        data_pedido:        {origem: Data do Pedido, tipo: data, obrigatoria: true}
+        cliente_id:         {origem: Cliente ID, tipo: inteiro, obrigatoria: true}
+        segmento_cliente:   {origem: Segmento Cliente, tipo: texto, padronizar: true}
+        sku:                {origem: SKU, tipo: texto, obrigatoria: true}
+        produto:            {origem: Produto, tipo: texto, obrigatoria: true}
+        categoria:          {origem: Categoria, tipo: texto, obrigatoria: true, padronizar: true}
+        marca:              {origem: Marca, tipo: texto, obrigatoria: true, padronizar: true}
+        canal:              {origem: Canal, tipo: texto, obrigatoria: true, padronizar: true}
+        uf:                 {origem: UF, tipo: texto, obrigatoria: true, maiusculas: true}
+        cidade:             {origem: Cidade, tipo: texto, obrigatoria: true, padronizar: true}
+        latitude:           {origem: Latitude, tipo: numero, obrigatoria: true, minimo: -34, maximo: 6}
+        longitude:          {origem: Longitude, tipo: numero, obrigatoria: true, minimo: -74, maximo: -28}
+        quantidade:         {origem: Quantidade, tipo: inteiro, obrigatoria: true, minimo: 1, maximo: 50}
+        preco_unitario:     {origem: Preco Unitario, tipo: numero, obrigatoria: true, minimo: 1}
+        desconto:           {origem: Desconto, tipo: numero, minimo: 0, maximo: 0.4}
+        valor_total:        {origem: Valor Total, tipo: numero, obrigatoria: true, minimo: 0}
+        custo_total:        {origem: Custo Total, tipo: numero, obrigatoria: true, minimo: 0}
+        lucro_bruto:        {origem: Lucro Bruto, tipo: numero}
+        status:             {origem: Status, tipo: texto, obrigatoria: true, valores: [Entregue, Cancelado, Devolvido, Em transito]}
+        pagamento:          {origem: Forma de Pagamento, tipo: texto, padronizar: true}
+        transportadora:     {origem: Transportadora, tipo: texto, padronizar: true}
+        prazo_entrega_dias: {origem: Prazo Entrega Dias, tipo: inteiro, minimo: 1, maximo: 30}
+        avaliacao:          {origem: Avaliacao, tipo: inteiro, minimo: 1, maximo: 5}
+  modelo:
+    dimensoes:
+      dim_produto:
+        tabela: pedidos
+        chave: sku
+        atributos: [produto, categoria, marca]
+      dim_local:
+        tabela: pedidos
+        chave: [uf, cidade]
+        atributos: [latitude, longitude]
+      dim_cliente:
+        tabela: pedidos
+        chave: cliente_id
+        atributos: [segmento_cliente]
+    fatos:
+      fato_vendas:
+        tabela: pedidos
+        grao: [pedido_id, item]
+        data: data_pedido
+        dimensoes: [dim_produto, dim_local, dim_cliente]
+        medidas: [quantidade, valor_total, custo_total, lucro_bruto, desconto, prazo_entrega_dias, avaliacao]
+        degeneradas: [canal, status, pagamento, transportadora]
+  relatorios:
+    resumo_vendas:
+      titulo: Resumo de vendas entregues
+      descricao: Pedidos, unidades, faturamento e ticket medio
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      medidas:
+        pedidos: {distintos: pedido_id, formato: inteiro}
+        unidades: {soma: quantidade, formato: inteiro}
+        faturamento: {soma: valor_total, formato: moeda}
+      calculadas:
+        ticket_medio: {expressao: faturamento / pedidos, formato: moeda}
+    faturamento_mensal:
+      titulo: Faturamento mensal por canal
+      descricao: Receita liquida de pedidos entregues ao longo do tempo
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      agrupar_por: [calendario.ano_mes, canal]
+      grafico: linha
+      medidas:
+        pedidos: {distintos: pedido_id, formato: inteiro}
+        faturamento: {soma: valor_total, formato: moeda}
+        lucro_bruto: {soma: lucro_bruto, formato: moeda}
+    pedidos_mensais:
+      titulo: Pedidos unicos por mes
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      agrupar_por: [calendario.ano_mes]
+      grafico: linha
+      principal: pedidos
+      medidas:
+        pedidos: {distintos: pedido_id, formato: inteiro}
+        unidades: {soma: quantidade, formato: inteiro}
+    vendas_por_categoria:
+      titulo: Faturamento e unidades por categoria
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      agrupar_por: [dim_produto.categoria]
+      medidas:
+        unidades: {soma: quantidade, formato: inteiro}
+        faturamento: {soma: valor_total, formato: moeda}
+        lucro_bruto: {soma: lucro_bruto, formato: moeda}
+    vendas_por_evento:
+      titulo: Vendas em eventos comerciais
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      agrupar_por: [calendario.evento_principal]
+      principal: faturamento_dia
+      medidas:
+        dias: {distintos: data, formato: inteiro}
+        pedidos: {distintos: pedido_id, formato: inteiro}
+        faturamento: {soma: valor_total, formato: moeda}
+      calculadas:
+        faturamento_dia: {expressao: faturamento / dias, formato: moeda}
+    vendas_por_estado:
+      titulo: Faturamento por estado
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      agrupar_por: [dim_local.uf]
+      medidas:
+        pedidos: {distintos: pedido_id, formato: inteiro}
+        faturamento: {soma: valor_total, formato: moeda}
+        clientes: {distintos: sk_cliente, formato: inteiro}
+    categoria_por_canal:
+      titulo: Categorias por canal de venda
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      grafico: empilhado
+      agrupar_por: [canal, dim_produto.categoria]
+      medidas:
+        unidades: {soma: quantidade, formato: inteiro}
+        faturamento: {soma: valor_total, formato: moeda}
+    pagamento_por_canal:
+      titulo: Formas de pagamento por canal
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      grafico: empilhado
+      agrupar_por: [canal, pagamento]
+      medidas:
+        pedidos: {distintos: pedido_id, formato: inteiro}
+        faturamento: {soma: valor_total, formato: moeda}
+    pedidos_por_status:
+      titulo: Pedidos por status
+      fato: fato_vendas
+      agrupar_por: [status]
+      principal: pedidos
+      cores: {Entregue: "#2E8B57", Devolvido: "#E07B39", Cancelado: "#C0392B", Em transito: "#4472C4"}
+      medidas:
+        pedidos: {distintos: pedido_id, formato: inteiro}
+        faturamento: {soma: valor_total, formato: moeda}
+    vendas_por_segmento:
+      titulo: Vendas por segmento de cliente
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      agrupar_por: [dim_cliente.segmento_cliente]
+      medidas:
+        clientes: {distintos: sk_cliente, formato: inteiro}
+        pedidos: {distintos: pedido_id, formato: inteiro}
+        faturamento: {soma: valor_total, formato: moeda}
+    entregas_por_transportadora:
+      titulo: Prazo e avaliacao por transportadora
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      agrupar_por: [transportadora]
+      principal: prazo_medio
+      medidas:
+        pedidos: {distintos: pedido_id, formato: inteiro}
+        prazo_medio: {media: prazo_entrega_dias, formato: decimal}
+        avaliacao_media: {media: avaliacao, formato: decimal}
+    produtos_mais_vendidos:
+      titulo: Produtos mais vendidos
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      agrupar_por: [dim_produto.produto]
+      medidas:
+        unidades: {soma: quantidade, formato: inteiro}
+        faturamento: {soma: valor_total, formato: moeda}
+    avaliacao_por_categoria:
+      titulo: Avaliacao media por categoria
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      agrupar_por: [dim_produto.categoria]
+      principal: avaliacao_media
+      medidas:
+        avaliacao_media: {media: avaliacao, formato: decimal}
+        pedidos: {distintos: pedido_id, formato: inteiro}
+    mapa_faturamento:
+      titulo: Faturamento por cidade
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      grafico: mapa
+      cor: "#1F6FB2"
+      agrupar_por: [dim_local.uf, dim_local.cidade, dim_local.latitude, dim_local.longitude]
+      medidas:
+        faturamento: {soma: valor_total, formato: moeda}
+        pedidos: {distintos: pedido_id, formato: inteiro}
+    mapa_pedidos:
+      titulo: Pedidos por cidade
+      fato: fato_vendas
+      filtro: status == 'Entregue'
+      grafico: mapa
+      cor: "#E07B39"
+      agrupar_por: [dim_local.uf, dim_local.cidade, dim_local.latitude, dim_local.longitude]
+      medidas:
+        pedidos: {distintos: pedido_id, formato: inteiro}
+        avaliacao_media: {media: avaliacao, formato: decimal}
+
+

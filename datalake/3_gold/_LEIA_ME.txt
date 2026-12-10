@@ -1,0 +1,1 @@
+﻿Modelo dimensional, Parquet para Power BI e relatorio Excel completo de 12 abas.

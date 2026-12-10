@@ -1,0 +1,545 @@
+{
+  "projeto": "ecommerce_eletronicos",
+  "titulo": "Ecommerce eletronicos",
+  "descricao": "Base sintetica de pedidos de um e-commerce ficticio de eletronicos",
+  "gerado_em": "10/12/2026 17:06",
+  "zonas": null,
+  "kpis": [
+    {
+      "nome": "pedidos",
+      "titulo": "Pedidos",
+      "valor": 30038,
+      "formato": "inteiro"
+    },
+    {
+      "nome": "unidades",
+      "titulo": "Unidades",
+      "valor": 93584,
+      "formato": "inteiro"
+    },
+    {
+      "nome": "faturamento",
+      "titulo": "Faturamento",
+      "valor": 141938532.48,
+      "formato": "moeda"
+    },
+    {
+      "nome": "ticket_medio",
+      "titulo": "Ticket medio",
+      "valor": 4725.2990372195,
+      "formato": "moeda"
+    }
+  ],
+  "relatorios": [
+    {
+      "id": "faturamento_mensal",
+      "titulo": "Faturamento mensal por canal",
+      "descricao": "Receita liquida de pedidos entregues ao longo do tempo",
+      "arquivo": "dados/faturamento_mensal.json",
+      "grafico": "linha",
+      "largo": true,
+      "agrupar_por": [
+        "ano_mes",
+        "canal"
+      ],
+      "x": "ano_mes",
+      "serie": "canal",
+      "principal": "faturamento",
+      "medidas": [
+        {
+          "nome": "pedidos",
+          "rotulo": "Pedidos",
+          "formato": "inteiro",
+          "aditiva": false
+        },
+        {
+          "nome": "faturamento",
+          "rotulo": "Faturamento",
+          "formato": "moeda",
+          "aditiva": true
+        },
+        {
+          "nome": "lucro_bruto",
+          "rotulo": "Lucro bruto",
+          "formato": "moeda",
+          "aditiva": true
+        }
+      ],
+      "cores": {},
+      "cor_por": null,
+      "ordem": null,
+      "base_minima": null,
+      "filtro": "status == 'Entregue'"
+    },
+    {
+      "id": "pedidos_mensais",
+      "titulo": "Pedidos unicos por mes",
+      "descricao": "",
+      "arquivo": "dados/pedidos_mensais.json",
+      "grafico": "linha",
+      "largo": true,
+      "agrupar_por": [
+        "ano_mes"
+      ],
+      "x": "ano_mes",
+      "serie": null,
+      "principal": "pedidos",
+      "medidas": [
+        {
+          "nome": "pedidos",
+          "rotulo": "Pedidos",
+          "formato": "inteiro",
+          "aditiva": false
+        },
+        {
+          "nome": "unidades",
+          "rotulo": "Unidades",
+          "formato": "inteiro",
+          "aditiva": true
+        }
+      ],
+      "cores": {},
+      "cor_por": null,
+      "ordem": null,
+      "base_minima": null,
+      "filtro": "status == 'Entregue'"
+    },
+    {
+      "id": "vendas_por_categoria",
+      "titulo": "Faturamento e unidades por categoria",
+      "descricao": "",
+      "arquivo": "dados/vendas_por_categoria.json",
+      "grafico": "barras",
+      "largo": false,
+      "agrupar_por": [
+        "categoria"
+      ],
+      "x": "categoria",
+      "serie": null,
+      "principal": "faturamento",
+      "medidas": [
+        {
+          "nome": "unidades",
+          "rotulo": "Unidades",
+          "formato": "inteiro",
+          "aditiva": true
+        },
+        {
+          "nome": "faturamento",
+          "rotulo": "Faturamento",
+          "formato": "moeda",
+          "aditiva": true
+        },
+        {
+          "nome": "lucro_bruto",
+          "rotulo": "Lucro bruto",
+          "formato": "moeda",
+          "aditiva": true
+        }
+      ],
+      "cores": {},
+      "cor_por": null,
+      "ordem": null,
+      "base_minima": null,
+      "filtro": "status == 'Entregue'"
+    },
+    {
+      "id": "vendas_por_evento",
+      "titulo": "Vendas em eventos comerciais",
+      "descricao": "",
+      "arquivo": "dados/vendas_por_evento.json",
+      "grafico": "barras",
+      "largo": false,
+      "agrupar_por": [
+        "evento_principal"
+      ],
+      "x": "evento_principal",
+      "serie": null,
+      "principal": "faturamento_dia",
+      "medidas": [
+        {
+          "nome": "dias",
+          "rotulo": "Dias",
+          "formato": "inteiro",
+          "aditiva": false
+        },
+        {
+          "nome": "pedidos",
+          "rotulo": "Pedidos",
+          "formato": "inteiro",
+          "aditiva": false
+        },
+        {
+          "nome": "faturamento",
+          "rotulo": "Faturamento",
+          "formato": "moeda",
+          "aditiva": true
+        },
+        {
+          "nome": "faturamento_dia",
+          "rotulo": "Faturamento dia",
+          "formato": "moeda",
+          "aditiva": false
+        }
+      ],
+      "cores": {},
+      "cor_por": null,
+      "ordem": null,
+      "base_minima": null,
+      "filtro": "status == 'Entregue'"
+    },
+    {
+      "id": "vendas_por_estado",
+      "titulo": "Faturamento por estado",
+      "descricao": "",
+      "arquivo": "dados/vendas_por_estado.json",
+      "grafico": "barras",
+      "largo": false,
+      "agrupar_por": [
+        "uf"
+      ],
+      "x": "uf",
+      "serie": null,
+      "principal": "faturamento",
+      "medidas": [
+        {
+          "nome": "pedidos",
+          "rotulo": "Pedidos",
+          "formato": "inteiro",
+          "aditiva": false
+        },
+        {
+          "nome": "faturamento",
+          "rotulo": "Faturamento",
+          "formato": "moeda",
+          "aditiva": true
+        },
+        {
+          "nome": "clientes",
+          "rotulo": "Clientes",
+          "formato": "inteiro",
+          "aditiva": false
+        }
+      ],
+      "cores": {},
+      "cor_por": null,
+      "ordem": null,
+      "base_minima": null,
+      "filtro": "status == 'Entregue'"
+    },
+    {
+      "id": "categoria_por_canal",
+      "titulo": "Categorias por canal de venda",
+      "descricao": "",
+      "arquivo": "dados/categoria_por_canal.json",
+      "grafico": "empilhado",
+      "largo": false,
+      "agrupar_por": [
+        "canal",
+        "categoria"
+      ],
+      "x": "canal",
+      "serie": "categoria",
+      "principal": "faturamento",
+      "medidas": [
+        {
+          "nome": "unidades",
+          "rotulo": "Unidades",
+          "formato": "inteiro",
+          "aditiva": true
+        },
+        {
+          "nome": "faturamento",
+          "rotulo": "Faturamento",
+          "formato": "moeda",
+          "aditiva": true
+        }
+      ],
+      "cores": {},
+      "cor_por": null,
+      "ordem": null,
+      "base_minima": null,
+      "filtro": "status == 'Entregue'"
+    },
+    {
+      "id": "pagamento_por_canal",
+      "titulo": "Formas de pagamento por canal",
+      "descricao": "",
+      "arquivo": "dados/pagamento_por_canal.json",
+      "grafico": "empilhado",
+      "largo": false,
+      "agrupar_por": [
+        "canal",
+        "pagamento"
+      ],
+      "x": "canal",
+      "serie": "pagamento",
+      "principal": "faturamento",
+      "medidas": [
+        {
+          "nome": "pedidos",
+          "rotulo": "Pedidos",
+          "formato": "inteiro",
+          "aditiva": false
+        },
+        {
+          "nome": "faturamento",
+          "rotulo": "Faturamento",
+          "formato": "moeda",
+          "aditiva": true
+        }
+      ],
+      "cores": {},
+      "cor_por": null,
+      "ordem": null,
+      "base_minima": null,
+      "filtro": "status == 'Entregue'"
+    },
+    {
+      "id": "pedidos_por_status",
+      "titulo": "Pedidos por status",
+      "descricao": "",
+      "arquivo": "dados/pedidos_por_status.json",
+      "grafico": "barras",
+      "largo": false,
+      "agrupar_por": [
+        "status"
+      ],
+      "x": "status",
+      "serie": null,
+      "principal": "pedidos",
+      "medidas": [
+        {
+          "nome": "pedidos",
+          "rotulo": "Pedidos",
+          "formato": "inteiro",
+          "aditiva": false
+        },
+        {
+          "nome": "faturamento",
+          "rotulo": "Faturamento",
+          "formato": "moeda",
+          "aditiva": true
+        }
+      ],
+      "cores": {
+        "Entregue": "#2E8B57",
+        "Devolvido": "#E07B39",
+        "Cancelado": "#C0392B",
+        "Em transito": "#4472C4"
+      },
+      "cor_por": null,
+      "ordem": null,
+      "base_minima": null,
+      "filtro": null
+    },
+    {
+      "id": "vendas_por_segmento",
+      "titulo": "Vendas por segmento de cliente",
+      "descricao": "",
+      "arquivo": "dados/vendas_por_segmento.json",
+      "grafico": "barras",
+      "largo": false,
+      "agrupar_por": [
+        "segmento_cliente"
+      ],
+      "x": "segmento_cliente",
+      "serie": null,
+      "principal": "faturamento",
+      "medidas": [
+        {
+          "nome": "clientes",
+          "rotulo": "Clientes",
+          "formato": "inteiro",
+          "aditiva": false
+        },
+        {
+          "nome": "pedidos",
+          "rotulo": "Pedidos",
+          "formato": "inteiro",
+          "aditiva": false
+        },
+        {
+          "nome": "faturamento",
+          "rotulo": "Faturamento",
+          "formato": "moeda",
+          "aditiva": true
+        }
+      ],
+      "cores": {},
+      "cor_por": null,
+      "ordem": null,
+      "base_minima": null,
+      "filtro": "status == 'Entregue'"
+    },
+    {
+      "id": "entregas_por_transportadora",
+      "titulo": "Prazo e avaliacao por transportadora",
+      "descricao": "",
+      "arquivo": "dados/entregas_por_transportadora.json",
+      "grafico": "barras",
+      "largo": false,
+      "agrupar_por": [
+        "transportadora"
+      ],
+      "x": "transportadora",
+      "serie": null,
+      "principal": "prazo_medio",
+      "medidas": [
+        {
+          "nome": "pedidos",
+          "rotulo": "Pedidos",
+          "formato": "inteiro",
+          "aditiva": false
+        },
+        {
+          "nome": "prazo_medio",
+          "rotulo": "Prazo medio",
+          "formato": "decimal",
+          "aditiva": false
+        },
+        {
+          "nome": "avaliacao_media",
+          "rotulo": "Avaliacao media",
+          "formato": "decimal",
+          "aditiva": false
+        }
+      ],
+      "cores": {},
+      "cor_por": null,
+      "ordem": null,
+      "base_minima": null,
+      "filtro": "status == 'Entregue'"
+    },
+    {
+      "id": "produtos_mais_vendidos",
+      "titulo": "Produtos mais vendidos",
+      "descricao": "",
+      "arquivo": "dados/produtos_mais_vendidos.json",
+      "grafico": "barras",
+      "largo": false,
+      "agrupar_por": [
+        "produto"
+      ],
+      "x": "produto",
+      "serie": null,
+      "principal": "faturamento",
+      "medidas": [
+        {
+          "nome": "unidades",
+          "rotulo": "Unidades",
+          "formato": "inteiro",
+          "aditiva": true
+        },
+        {
+          "nome": "faturamento",
+          "rotulo": "Faturamento",
+          "formato": "moeda",
+          "aditiva": true
+        }
+      ],
+      "cores": {},
+      "cor_por": null,
+      "ordem": null,
+      "base_minima": null,
+      "filtro": "status == 'Entregue'"
+    },
+    {
+      "id": "avaliacao_por_categoria",
+      "titulo": "Avaliacao media por categoria",
+      "descricao": "",
+      "arquivo": "dados/avaliacao_por_categoria.json",
+      "grafico": "barras",
+      "largo": false,
+      "agrupar_por": [
+        "categoria"
+      ],
+      "x": "categoria",
+      "serie": null,
+      "principal": "avaliacao_media",
+      "medidas": [
+        {
+          "nome": "avaliacao_media",
+          "rotulo": "Avaliacao media",
+          "formato": "decimal",
+          "aditiva": false
+        },
+        {
+          "nome": "pedidos",
+          "rotulo": "Pedidos",
+          "formato": "inteiro",
+          "aditiva": false
+        }
+      ],
+      "cores": {},
+      "cor_por": null,
+      "ordem": null,
+      "base_minima": null,
+      "filtro": "status == 'Entregue'"
+    }
+  ],
+  "mapa": {
+    "camadas": [
+      {
+        "id": "mapa_faturamento",
+        "titulo": "Faturamento por cidade",
+        "descricao": "",
+        "arquivo": "dados/mapa_faturamento.json",
+        "cor": "#1F6FB2",
+        "estilo": "bolha",
+        "lat": "latitude",
+        "lon": "longitude",
+        "rotulos": [
+          "uf",
+          "cidade"
+        ],
+        "principal": "faturamento",
+        "medidas": [
+          {
+            "nome": "faturamento",
+            "rotulo": "Faturamento",
+            "formato": "moeda",
+            "aditiva": true
+          },
+          {
+            "nome": "pedidos",
+            "rotulo": "Pedidos",
+            "formato": "inteiro",
+            "aditiva": false
+          }
+        ]
+      },
+      {
+        "id": "mapa_pedidos",
+        "titulo": "Pedidos por cidade",
+        "descricao": "",
+        "arquivo": "dados/mapa_pedidos.json",
+        "cor": "#E07B39",
+        "estilo": "anel",
+        "lat": "latitude",
+        "lon": "longitude",
+        "rotulos": [
+          "uf",
+          "cidade"
+        ],
+        "principal": "pedidos",
+        "medidas": [
+          {
+            "nome": "pedidos",
+            "rotulo": "Pedidos",
+            "formato": "inteiro",
+            "aditiva": false
+          },
+          {
+            "nome": "avaliacao_media",
+            "rotulo": "Avaliacao media",
+            "formato": "decimal",
+            "aditiva": false
+          }
+        ]
+      }
+    ]
+  },
+  "fluxo": "dados/_fluxo.json",
+  "star_schema": "ecommerce_eletronicos_star_schema.html"
+}

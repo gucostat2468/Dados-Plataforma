@@ -1,0 +1,3 @@
+Coloque aqui regras de negócio em SQL (<tabela>.sql ou <banco>/<tabela>.sql).
+A query deve ler de {schema_silver}.{tabela} e retornar o SELECT final limpo.
+Exemplo: filtrar pedidos cancelados, calcular receita líquida, criar faixas ou categorias de negócio.

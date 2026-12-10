@@ -1,0 +1,55 @@
+{
+ "agrupar_por": [
+  "evento_principal"
+ ],
+ "temporal": [],
+ "medidas": [
+  {
+   "nome": "dias",
+   "formato": "inteiro"
+  },
+  {
+   "nome": "pedidos",
+   "formato": "inteiro"
+  },
+  {
+   "nome": "faturamento",
+   "formato": "moeda"
+  },
+  {
+   "nome": "faturamento_dia",
+   "formato": "moeda"
+  }
+ ],
+ "filtro": "status == 'Entregue'",
+ "linhas": [
+  {
+   "evento_principal": "Sem evento",
+   "dias": 680,
+   "pedidos": 28046,
+   "faturamento": 132323029.99,
+   "faturamento_dia": 194592.6911617647
+  },
+  {
+   "evento_principal": "Natal",
+   "dias": 22,
+   "pedidos": 921,
+   "faturamento": 4245936.02,
+   "faturamento_dia": 192997.0918181818
+  },
+  {
+   "evento_principal": "Black Friday",
+   "dias": 12,
+   "pedidos": 492,
+   "faturamento": 2315958.36,
+   "faturamento_dia": 192996.53
+  },
+  {
+   "evento_principal": "Dia das Mães",
+   "dias": 16,
+   "pedidos": 701,
+   "faturamento": 3053608.11,
+   "faturamento_dia": 190850.506875
+  }
+ ]
+}

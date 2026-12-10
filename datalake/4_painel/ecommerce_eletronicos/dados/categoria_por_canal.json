@@ -1,0 +1,128 @@
+{
+ "agrupar_por": [
+  "canal",
+  "categoria"
+ ],
+ "temporal": [],
+ "medidas": [
+  {
+   "nome": "unidades",
+   "formato": "inteiro"
+  },
+  {
+   "nome": "faturamento",
+   "formato": "moeda"
+  }
+ ],
+ "filtro": "status == 'Entregue'",
+ "linhas": [
+  {
+   "canal": "E-commerce",
+   "categoria": "Computadores",
+   "unidades": 6699,
+   "faturamento": 20372618.93
+  },
+  {
+   "canal": "Marketplace",
+   "categoria": "Computadores",
+   "unidades": 6681,
+   "faturamento": 20253559.03
+  },
+  {
+   "canal": "Loja fisica",
+   "categoria": "Computadores",
+   "unidades": 6503,
+   "faturamento": 19726043.66
+  },
+  {
+   "canal": "Loja fisica",
+   "categoria": "TVs",
+   "unidades": 4897,
+   "faturamento": 12710660.2
+  },
+  {
+   "canal": "E-commerce",
+   "categoria": "TVs",
+   "unidades": 4892,
+   "faturamento": 12695237.14
+  },
+  {
+   "canal": "Marketplace",
+   "categoria": "TVs",
+   "unidades": 4847,
+   "faturamento": 12545190.79
+  },
+  {
+   "canal": "Loja fisica",
+   "categoria": "Smartphones",
+   "unidades": 4970,
+   "faturamento": 9493152.91
+  },
+  {
+   "canal": "E-commerce",
+   "categoria": "Smartphones",
+   "unidades": 4937,
+   "faturamento": 9384313.12
+  },
+  {
+   "canal": "Marketplace",
+   "categoria": "Smartphones",
+   "unidades": 4905,
+   "faturamento": 9368649.42
+  },
+  {
+   "canal": "E-commerce",
+   "categoria": "Audio",
+   "unidades": 4930,
+   "faturamento": 2229626.59
+  },
+  {
+   "canal": "Loja fisica",
+   "categoria": "Audio",
+   "unidades": 4928,
+   "faturamento": 2225450.96
+  },
+  {
+   "canal": "Marketplace",
+   "categoria": "Audio",
+   "unidades": 4911,
+   "faturamento": 2211307.61
+  },
+  {
+   "canal": "E-commerce",
+   "categoria": "Games",
+   "unidades": 5001,
+   "faturamento": 1820795.59
+  },
+  {
+   "canal": "Marketplace",
+   "categoria": "Games",
+   "unidades": 4925,
+   "faturamento": 1800830.81
+  },
+  {
+   "canal": "Loja fisica",
+   "categoria": "Games",
+   "unidades": 4885,
+   "faturamento": 1780700.82
+  },
+  {
+   "canal": "Marketplace",
+   "categoria": "Perifericos",
+   "unidades": 4912,
+   "faturamento": 1116317.85
+  },
+  {
+   "canal": "Loja fisica",
+   "categoria": "Perifericos",
+   "unidades": 4888,
+   "faturamento": 1103718.3
+  },
+  {
+   "canal": "E-commerce",
+   "categoria": "Perifericos",
+   "unidades": 4873,
+   "faturamento": 1100358.75
+  }
+ ]
+}

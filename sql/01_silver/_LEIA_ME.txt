@@ -1,0 +1,1 @@
+Coloque aqui arquivos <tabela>.sql (ou <banco>/<tabela>.sql) APENAS se quiser substituir a limpeza automática da camada Silver.

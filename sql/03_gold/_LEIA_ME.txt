@@ -1,0 +1,1 @@
+Coloque aqui views ou tabelas adicionais da camada Gold (<nome>.sql) se quiser agregações extras além do Star Schema automático.

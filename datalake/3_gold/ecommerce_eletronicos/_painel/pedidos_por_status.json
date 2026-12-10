@@ -1,0 +1,39 @@
+{
+ "agrupar_por": [
+  "status"
+ ],
+ "temporal": [],
+ "medidas": [
+  {
+   "nome": "pedidos",
+   "formato": "inteiro"
+  },
+  {
+   "nome": "faturamento",
+   "formato": "moeda"
+  }
+ ],
+ "filtro": null,
+ "linhas": [
+  {
+   "status": "Entregue",
+   "pedidos": 30038,
+   "faturamento": 141938532.48
+  },
+  {
+   "status": "Cancelado",
+   "pedidos": 7513,
+   "faturamento": 27638135.68
+  },
+  {
+   "status": "Em transito",
+   "pedidos": 7513,
+   "faturamento": 28618627.8
+  },
+  {
+   "status": "Devolvido",
+   "pedidos": 7512,
+   "faturamento": 28179384.46
+  }
+ ]
+}

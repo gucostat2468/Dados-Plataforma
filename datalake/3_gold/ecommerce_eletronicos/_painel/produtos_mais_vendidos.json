@@ -1,0 +1,259 @@
+{
+ "agrupar_por": [
+  "produto"
+ ],
+ "temporal": [],
+ "medidas": [
+  {
+   "nome": "unidades",
+   "formato": "inteiro"
+  },
+  {
+   "nome": "faturamento",
+   "formato": "moeda"
+  }
+ ],
+ "filtro": "status == 'Entregue'",
+ "linhas": [
+  {
+   "produto": "Computadores Modelo 31",
+   "unidades": 2925,
+   "faturamento": 10609981.25
+  },
+  {
+   "produto": "Computadores Modelo 13",
+   "unidades": 3052,
+   "faturamento": 9312546.1
+  },
+  {
+   "produto": "TVs Modelo 28",
+   "unidades": 2946,
+   "faturamento": 8611267.44
+  },
+  {
+   "produto": "Computadores Modelo 43",
+   "unidades": 3002,
+   "faturamento": 8472370.35
+  },
+  {
+   "produto": "Computadores Modelo 01",
+   "unidades": 2985,
+   "faturamento": 7901672.85
+  },
+  {
+   "produto": "TVs Modelo 16",
+   "unidades": 2958,
+   "faturamento": 7715616.45
+  },
+  {
+   "produto": "Computadores Modelo 25",
+   "unidades": 1956,
+   "faturamento": 6709906.7
+  },
+  {
+   "produto": "Computadores Modelo 19",
+   "unidades": 1999,
+   "faturamento": 6484597.34
+  },
+  {
+   "produto": "Smartphones Modelo 26",
+   "unidades": 2923,
+   "faturamento": 6400885.13
+  },
+  {
+   "produto": "Computadores Modelo 07",
+   "unidades": 2001,
+   "faturamento": 5689694.65
+  },
+  {
+   "produto": "Computadores Modelo 37",
+   "unidades": 1963,
+   "faturamento": 5171452.38
+  },
+  {
+   "produto": "Smartphones Modelo 38",
+   "unidades": 3010,
+   "faturamento": 4995808.47
+  },
+  {
+   "produto": "TVs Modelo 46",
+   "unidades": 1896,
+   "faturamento": 4591967.32
+  },
+  {
+   "produto": "TVs Modelo 04",
+   "unidades": 1973,
+   "faturamento": 4497143.19
+  },
+  {
+   "produto": "TVs Modelo 40",
+   "unidades": 1898,
+   "faturamento": 4321356.85
+  },
+  {
+   "produto": "Smartphones Modelo 14",
+   "unidades": 1952,
+   "faturamento": 3791177.66
+  },
+  {
+   "produto": "Smartphones Modelo 08",
+   "unidades": 1994,
+   "faturamento": 3620760.32
+  },
+  {
+   "produto": "Smartphones Modelo 02",
+   "unidades": 1963,
+   "faturamento": 3322375.29
+  },
+  {
+   "produto": "TVs Modelo 34",
+   "unidades": 993,
+   "faturamento": 3048852.68
+  },
+  {
+   "produto": "TVs Modelo 22",
+   "unidades": 1005,
+   "faturamento": 2772969.45
+  },
+  {
+   "produto": "TVs Modelo 10",
+   "unidades": 967,
+   "faturamento": 2391914.75
+  },
+  {
+   "produto": "Smartphones Modelo 32",
+   "unidades": 1027,
+   "faturamento": 2366194.1799999997
+  },
+  {
+   "produto": "Smartphones Modelo 20",
+   "unidades": 982,
+   "faturamento": 2023212.56
+  },
+  {
+   "produto": "Smartphones Modelo 44",
+   "unidades": 961,
+   "faturamento": 1725701.84
+  },
+  {
+   "produto": "Audio Modelo 33",
+   "unidades": 3052,
+   "faturamento": 1609232.89
+  },
+  {
+   "produto": "Audio Modelo 21",
+   "unidades": 2931,
+   "faturamento": 1384307.56
+  },
+  {
+   "produto": "Games Modelo 18",
+   "unidades": 2962,
+   "faturamento": 1086887.2
+  },
+  {
+   "produto": "Games Modelo 06",
+   "unidades": 2969,
+   "faturamento": 959288.92
+  },
+  {
+   "produto": "Games Modelo 36",
+   "unidades": 2014,
+   "faturamento": 872553.21
+  },
+  {
+   "produto": "Audio Modelo 09",
+   "unidades": 1960,
+   "faturamento": 817473.28
+  },
+  {
+   "produto": "Games Modelo 30",
+   "unidades": 1970,
+   "faturamento": 808799.69
+  },
+  {
+   "produto": "Audio Modelo 45",
+   "unidades": 1960,
+   "faturamento": 803246.65
+  },
+  {
+   "produto": "Audio Modelo 03",
+   "unidades": 1958,
+   "faturamento": 764158.14
+  },
+  {
+   "produto": "Perifericos Modelo 23",
+   "unidades": 2956,
+   "faturamento": 709542.72
+  },
+  {
+   "produto": "Perifericos Modelo 11",
+   "unidades": 2990,
+   "faturamento": 637501.61
+  },
+  {
+   "produto": "Games Modelo 42",
+   "unidades": 1930,
+   "faturamento": 615783.3
+  },
+  {
+   "produto": "Perifericos Modelo 35",
+   "unidades": 1965,
+   "faturamento": 527789.38
+  },
+  {
+   "produto": "Audio Modelo 27",
+   "unidades": 985,
+   "faturamento": 491981.21
+  },
+  {
+   "produto": "Audio Modelo 15",
+   "unidades": 959,
+   "faturamento": 428093.53
+  },
+  {
+   "produto": "Perifericos Modelo 47",
+   "unidades": 1988,
+   "faturamento": 419873.19
+  },
+  {
+   "produto": "Games Modelo 24",
+   "unidades": 967,
+   "faturamento": 376753.44
+  },
+  {
+   "produto": "Perifericos Modelo 41",
+   "unidades": 1910,
+   "faturamento": 375856.17
+  },
+  {
+   "produto": "Audio Modelo 39",
+   "unidades": 964,
+   "faturamento": 367891.9
+  },
+  {
+   "produto": "Games Modelo 48",
+   "unidades": 1027,
+   "faturamento": 347419.68
+  },
+  {
+   "produto": "Games Modelo 12",
+   "unidades": 972,
+   "faturamento": 334841.78
+  },
+  {
+   "produto": "Perifericos Modelo 29",
+   "unidades": 967,
+   "faturamento": 246155.54
+  },
+  {
+   "produto": "Perifericos Modelo 17",
+   "unidades": 960,
+   "faturamento": 217551.19
+  },
+  {
+   "produto": "Perifericos Modelo 05",
+   "unidades": 937,
+   "faturamento": 186125.1
+  }
+ ]
+}

@@ -1,0 +1,1 @@
+﻿Solte aqui as fontes compatíveis. A descoberta le todas as abas e organiza arquivos soltos em subpastas candidatas.

@@ -1,0 +1,41 @@
+{
+ "agrupar_por": [
+  "segmento_cliente"
+ ],
+ "temporal": [],
+ "medidas": [
+  {
+   "nome": "clientes",
+   "formato": "inteiro"
+  },
+  {
+   "nome": "pedidos",
+   "formato": "inteiro"
+  },
+  {
+   "nome": "faturamento",
+   "formato": "moeda"
+  }
+ ],
+ "filtro": "status == 'Entregue'",
+ "linhas": [
+  {
+   "segmento_cliente": "Recorrente",
+   "clientes": 11293,
+   "pedidos": 18849,
+   "faturamento": 88778834.85
+  },
+  {
+   "segmento_cliente": "Novo",
+   "clientes": 5646,
+   "pedidos": 9423,
+   "faturamento": 44689687.13
+  },
+  {
+   "segmento_cliente": "VIP",
+   "clientes": 1058,
+   "pedidos": 1766,
+   "faturamento": 8470010.5
+  }
+ ]
+}

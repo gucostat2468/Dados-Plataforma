@@ -1,0 +1,16 @@
+- evento: Dia das Mães
+  tipo: sazonal
+  prioridade: 2
+  regra: {tipo: dia_da_semana_do_mes, mes: 5, dia_semana: domingo, ocorrencia: 2}
+  janela: {dias_antes: 7, dias_depois: 0}
+
+- evento: Black Friday
+  tipo: promocional
+  prioridade: 1
+  regra: {tipo: dia_da_semana_do_mes, mes: 11, dia_semana: sexta, ocorrencia: 4}
+  janela: {dias_antes: 3, dias_depois: 2}
+
+- evento: Natal
+  tipo: sazonal
+  prioridade: 2
+  regra: {tipo: intervalo_anual, inicio: "12-15", fim: "12-25"}

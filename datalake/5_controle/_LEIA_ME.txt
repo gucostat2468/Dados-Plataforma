@@ -1,0 +1,1 @@
+﻿Descoberta, relatorios Erros_*.xlsx, catalogo SHA-256 de duplicatas e historico de execucoes.

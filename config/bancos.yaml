@@ -1,0 +1,43 @@
+# Configuração das fontes PostgreSQL.
+# As senhas ficam protegidas no arquivo .env (referenciadas por conexao_env).
+
+bancos:
+  treino_erp:
+    descricao: "Banco de treino local (criado com python criar_banco_treino.py)"
+    conexao_env: PG_TREINO_URL
+    schema_origem: public
+    schema_silver: dw_silver
+    schema_gold: dw_gold
+    # Escolha "*" para o banco inteiro OU liste exatamente as tabelas desejadas:
+    # tabelas: [vendas, clientes, produtos]
+    tabelas: "*"
+    ignorar:
+      - "log_*"
+      - "tmp_*"
+      - "alembic_version"
+      - "spatial_ref_sys"
+    particionar_fato_acima_de: 100000   # particiona por ano=AAAA no Parquet se o FATO passar desse volume
+    quarentena_fator_iqr: 10.0          # isola erros grosseiros (ex: R$ 300M numa base de R$ 500)
+    regras_tabelas:
+      vendas:
+        chave: id_venda
+        coluna_data: data_venda
+        coluna_incremental: atualizado_em
+        obrigatorias: [id_venda, valor_bruto]
+        positivas: [valor_bruto, quantidade]
+      clientes:
+        chave: id_cliente
+      produtos:
+        chave: id_produto
+
+  # Exemplo de segundo banco selecionando apenas 3 tabelas específicas:
+  # meu_erp:
+  #   descricao: "ERP Produção (somente leitura na origem)"
+  #   conexao_env: PG_ERP_URL
+  #   schema_origem: public
+  #   schema_silver: dw_silver
+  #   schema_gold: dw_gold
+  #   tabelas:
+  #     - pedidos
+  #     - clientes
+  #     - produtos
