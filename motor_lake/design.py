@@ -25,7 +25,10 @@ BRANCO = "#FFFFFF"
 VERDE, VERDE_CLARO = "#548235", "#E2EFDA"
 AMBAR, AMBAR_CLARO = "#BF8F00", "#FFF2CC"
 VERMELHO, VERMELHO_CLARO = "#C00000", "#FCE4E4"
-SERIE_GRAFICO = [AZUL, TEAL, LARANJA, ROXO, "#4B7BEC", VERDE, "#B45F06", "#7F7F7F"]
+# Paleta categórica acessível (contraste + daltonismo); a mesma categoria
+# mantém a mesma cor em todo o relatório (ver motor_lake/dashboards.py).
+SERIE_GRAFICO = ["#2E75B6", "#E07B39", "#0F766E", "#7C5CBF", "#C0504D",
+                 "#548235", "#C55A8A", "#8C6D31", "#1F7A8C", "#6B7280"]
 
 FONTE = "Calibri"
 

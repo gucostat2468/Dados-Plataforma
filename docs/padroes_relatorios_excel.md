@@ -50,3 +50,23 @@ Este padrao aplica-se aos relatorios completos de projetos de arquivos e SQL. O 
 ## Aplicacao e limite
 
 O motor aplica uma estrutura visual comum, inferencia de formatos numericos semanticamente segura, narrativas rastreaveis e detalhamento dos agrupamentos declarados. Cada projeto ainda precisa declarar perguntas, metricas, dimensoes, filtros e limites relevantes. O sistema nao inventa cruzamentos ou interpretacoes para colunas sem contexto de negocio.
+
+## Dashboard (aba 2 do relatório completo)
+
+- Grade de painéis: cada painel responde uma pergunta em linguagem leiga, com
+  gráfico nativo editável, leitura de uma frase e tabela de apoio com os
+  números (horizontal quando o tempo corre nas colunas, vertical no ranking).
+- O gráfico é escolhido pelo formato do dado declarado: tendência = linha com
+  média móvel; ranking = barras horizontais; participação = pizza/rosca com
+  poucas fatias (o resto vira "Outros"); comparativo/fluxo = colunas verticais;
+  composição = colunas empilhadas; acumulado = área; duas medidas por
+  categoria = dispersão. Tipo que não cabe não entra — e a aba explica por quê.
+- Cores com significado: paleta categórica acessível, a mesma categoria sempre
+  com a mesma cor em todo o relatório, e cor por família de análise na faixa
+  do painel (azul tendência, roxo ranking, teal participação, laranja
+  composição, verde/vermelho fluxo, rosa dispersão, âmbar qualidade).
+  "Não informado"/"Outros" é cinza. Cor nunca é a única informação: há sempre
+  rótulo, legenda ou valor.
+- Tabelas de apoio com zebra suave, total, participação e barras de dados;
+  cruzamento dimensão × dimensão também vira mapa de calor com fonte branca
+  nas células quentes.

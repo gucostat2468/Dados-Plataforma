@@ -1,0 +1,514 @@
+"""Camada de dashboards do relatório completo: painéis ricos, genéricos e coloridos com critério.
+
+O motor escolhe o gráfico pelo formato do dado declarado (tendência vira linha,
+ranking vira barra horizontal, participação vira pizza/rosca, composição vira
+empilhado, duas medidas viram dispersão) e explica a ausência quando um tipo
+não cabe — em vez de enfeitar com gráfico errado.
+
+Sistema de cores (profissional e acessível):
+- paleta categórica com contraste sobre branco e distinguível para daltonismo
+  comum (azul/laranja/teal/roxo/tijolo/verde/rosa/marrom/ciano/cinza);
+- a mesma categoria tem SEMPRE a mesma cor em todos os gráficos do relatório
+  (SP é azul no ranking, na pizza e no empilhado);
+- cor por família de análise diferencia as seções (tendência azul, ranking
+  roxo, participação teal, composição laranja, fluxo verde/vermelho,
+  dispersão rosa, qualidade âmbar) sem virar arco-íris aleatório;
+- cor nunca carrega a informação sozinha: sempre há rótulo, legenda ou valor.
+"""
+import numpy as np
+import pandas as pd
+
+from motor_lake import config as cfg
+from motor_lake.analise_descritiva import fmt_pct, fmt_valor
+from motor_lake.design import rotulo_valor
+from motor_lake.excel_saida import _legivel
+
+PALETA_CATEGORICA = ["#2E75B6", "#E07B39", "#0F766E", "#7C5CBF", "#C0504D",
+                     "#548235", "#C55A8A", "#8C6D31", "#1F7A8C", "#6B7280"]
+COR_NEUTRA = "#9AA3AD"          # "Não informado" / "Outros": cinza, sem competir
+FAMILIAS = {                    # família de análise -> (cor da faixa, fundo suave)
+    "tendencia": ("#2E75B6", "#EAF1FA"),
+    "ranking": ("#7C5CBF", "#F1EBFA"),
+    "participacao": ("#0F766E", "#E6F4F1"),
+    "composicao": ("#C46A1B", "#FBF0E2"),
+    "fluxo": ("#548235", "#EEF4E6"),
+    "dispersao": ("#C55A8A", "#FAEEF3"),
+    "qualidade": ("#BF8F00", "#FBF3D9"),
+    "cruzamento": ("#1F7A8C", "#E8F3F6"),
+}
+MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
+NEUTRAS = {"não informado", "outros", "outras", "demais"}
+
+
+class RegistroCores:
+    """Categoria -> cor, estável durante todo o relatório."""
+
+    def __init__(self):
+        self._cores = {}
+
+    def cor(self, categoria):
+        nome = rotulo_valor(categoria)
+        if nome.lower() in NEUTRAS:
+            return COR_NEUTRA
+        if nome not in self._cores:
+            self._cores[nome] = PALETA_CATEGORICA[len(self._cores) % len(PALETA_CATEGORICA)]
+        return self._cores[nome]
+
+    def cores(self, categorias):
+        return [self.cor(c) for c in categorias]
+
+    @property
+    def mapa(self):
+        return dict(self._cores)
+
+
+def _dim_texto(dimensao):
+    rotulo = _legivel(dimensao)
+    return rotulo if rotulo.isupper() else rotulo.lower()
+
+
+def _rotulo_periodo(valor):
+    texto = str(valor)
+    if len(texto) == 7 and texto[4] == "-" and texto[5:7].isdigit():
+        return f"{MESES[int(texto[5:7]) - 1]}/{texto[2:4]}"
+    return rotulo_valor(valor)
+
+
+def _painel(pid, familia, pergunta, leitura, tipo, categorias, series, formato,
+            tabela, tipos_tabela, largura="metade", orientacao="vertical",
+            barra_dados=None, mapa_calor=False, eixo_x=None, eixo_y=None):
+    return {"id": pid, "familia": familia, "pergunta": pergunta, "leitura": leitura,
+            "tipo": tipo, "categorias": categorias, "series": series, "formato": formato,
+            "tabela": tabela, "tipos_tabela": tipos_tabela, "largura": largura,
+            "orientacao": orientacao, "barra_dados": barra_dados, "mapa_calor": mapa_calor,
+            "eixo_x": eixo_x, "eixo_y": eixo_y}
+
+
+def _serie(nome, valores, cor, pontos=None, tracejada=False):
+    return {"nome": nome, "valores": [None if v is None or (isinstance(v, float) and np.isnan(v))
+                                       else float(v) for v in valores],
+            "cor": cor, "pontos": pontos, "tracejada": tracejada}
+
+
+# ------------------------------------------------------------------ painéis
+
+def _painel_tendencia(t, cores):
+    serie = t["serie"].tail(24)
+    rotulos = [_rotulo_periodo(v) for v in serie.index]
+    movel = serie.rolling(3, min_periods=1).mean()
+    med = _legivel(t["medida"])
+    ultimo, primeiro = float(serie.iloc[-1]), float(serie.iloc[0])
+    var = ultimo / primeiro - 1 if primeiro else None
+    leitura = (f"De {fmt_valor(primeiro, t['formato'])} ({rotulos[0]}) para "
+               f"{fmt_valor(ultimo, t['formato'])} ({rotulos[-1]})"
+               + (f", variação de {fmt_pct(var, sinal=True)} no período. " if var is not None else ". ")
+               + "A linha tracejada é a média móvel de 3 períodos: ela mostra a direção sem o ruído de cada mês.")
+    ult12 = serie.tail(11)
+    tabela = pd.DataFrame([{"Leitura": med, **{_rotulo_periodo(k): float(v) for k, v in ult12.items()}},
+                           {"Leitura": "Média móvel (3)",
+                            **{_rotulo_periodo(k): float(v) for k, v in movel.tail(11).items()}}])
+    tipos = {c: t["formato"] for c in tabela.columns if c != "Leitura"}
+    return _painel("tendencia", "tendencia", f"Como {med.lower()} evoluiu período a período?",
+                   leitura, "line", rotulos,
+                   [_serie(med, serie.values, FAMILIAS["tendencia"][0]),
+                    _serie("Média móvel (3 períodos)", movel.values, "#E07B39", tracejada=True)],
+                   t["formato"], tabela, tipos, largura="inteira", orientacao="horizontal",
+                   eixo_y=med)
+
+
+def _painel_acumulado(t):
+    serie = t["serie"].tail(24)
+    if (serie < 0).any():
+        return None
+    acumulado = serie.cumsum()
+    med = _legivel(t["medida"])
+    rotulos = [_rotulo_periodo(v) for v in serie.index]
+    tabela = pd.DataFrame({"Período": rotulos[:: max(1, len(rotulos) // 8)],
+                           f"{med} acumulado": acumulado.values[:: max(1, len(rotulos) // 8)]})
+    leitura = (f"Somando período a período, o acumulado chega a "
+               f"{fmt_valor(float(acumulado.iloc[-1]), t['formato'])}. A inclinação da área mostra "
+               "onde o ritmo acelerou ou desacelerou.")
+    rotulos_grafico = [r if i % 3 == 0 or i == len(rotulos) - 1 else ""
+                       for i, r in enumerate(rotulos)]
+    return _painel("acumulado", "tendencia", f"Quanto {med.lower()} já acumulou no período?",
+                   leitura, "area", rotulos_grafico,
+                   [_serie(f"{med} acumulado", acumulado.values, FAMILIAS["tendencia"][0])],
+                   t["formato"], tabela, {f"{med} acumulado": t["formato"]}, eixo_y=med)
+
+
+def _tabela_ranking(r, limite=10):
+    tab = r["tabela"].head(limite).copy()
+    total = pd.DataFrame([{tab.columns[0]: "Total (todos)", tab.columns[1]: r["total"],
+                           "Participação": 1.0, "Acumulado": np.nan}])
+    return pd.concat([tab, total], ignore_index=True)
+
+
+def _painel_ranking(r, cores):
+    tab = r["tabela"].head(10)
+    categorias = tab.iloc[:, 0].astype(str).tolist()
+    med, dim = _legivel(r["medida"]), _dim_texto(r["dimensao"])
+    lider = tab.iloc[0]
+    leitura = (f"{lider.iloc[0]} lidera com {fmt_valor(float(lider.iloc[1]), r['formato'])} "
+               f"({fmt_pct(float(lider['Participação']))} do total); os 3 primeiros somam "
+               f"{fmt_pct(r['top3_share'])}. Cada barra tem a cor fixa da categoria em todo o relatório.")
+    tipos = {med: r["formato"], "Participação": "percentual", "Acumulado": "percentual"}
+    return _painel(f"ranking-{r['dimensao']}", "ranking",
+                   f"Quem mais pesa em {med.lower()} por {dim}?", leitura, "bar", categorias,
+                   [_serie(med, tab.iloc[:, 1].astype(float), FAMILIAS["ranking"][0],
+                           pontos=cores.cores(categorias))],
+                   r["formato"], _tabela_ranking(r), tipos, barra_dados=med, eixo_x=med)
+
+
+def _agrupar_outros(tab, limite=5):
+    """Top N + 'Outros' para pizza/rosca legível (nunca 20 fatias)."""
+    if len(tab) <= limite + 1:
+        return tab.iloc[:, 0].astype(str).tolist(), tab.iloc[:, 1].astype(float).tolist()
+    topo = tab.head(limite)
+    categorias = topo.iloc[:, 0].astype(str).tolist() + ["Outros"]
+    valores = topo.iloc[:, 1].astype(float).tolist() + [float(tab.iloc[limite:, 1].sum())]
+    return categorias, valores
+
+
+def _painel_participacao(r, cores, tipo, pid):
+    categorias, valores = _agrupar_outros(r["tabela"])
+    med, dim = _legivel(r["medida"]), _dim_texto(r["dimensao"])
+    total = sum(valores) or 1
+    lider_i = int(np.argmax(valores))
+    agrupou = "Outros" in categorias
+    leitura = (f"{categorias[lider_i]} fica com {fmt_pct(valores[lider_i] / total)} de {med.lower()}. "
+               + ("Fatias pequenas foram agrupadas em 'Outros' para a leitura não virar confete; "
+                  if agrupou else "")
+               + "o detalhe está na tabela ao lado.")
+    tabela = pd.DataFrame({_legivel(r["dimensao"]): categorias, med: valores,
+                           "Participação": [v / total for v in valores]})
+    total_linha = pd.DataFrame([{_legivel(r["dimensao"]): "Total", med: total, "Participação": 1.0}])
+    tabela = pd.concat([tabela, total_linha], ignore_index=True)
+    nome_grafico = "pizza" if tipo == "pie" else "rosca"
+    return _painel(pid, "participacao", f"De onde vem {med.lower()}? Participação por {dim}?",
+                   leitura, tipo, categorias,
+                   [_serie(med, valores, FAMILIAS["participacao"][0],
+                           pontos=cores.cores(categorias))],
+                   r["formato"], tabela, {med: r["formato"], "Participação": "percentual"},
+                   barra_dados=None)
+
+
+def _painel_colunas_ranking(r, cores):
+    tab = r["tabela"].head(8)
+    categorias = tab.iloc[:, 0].astype(str).tolist()
+    med, dim = _legivel(r["medida"]), _dim_texto(r["dimensao"])
+    leitura = (f"Comparação direta por {dim}: a altura da coluna é {med.lower()}; "
+               f"{categorias[0]} está na frente e {categorias[-1]} fecha a lista mostrada.")
+    tipos = {med: r["formato"], "Participação": "percentual", "Acumulado": "percentual"}
+    return _painel(f"colunas-{r['dimensao']}", "ranking",
+                   f"Como {med.lower()} se compara entre {dim}?", leitura, "column", categorias,
+                   [_serie(med, tab.iloc[:, 1].astype(float), FAMILIAS["ranking"][0],
+                           pontos=cores.cores(categorias))],
+                   r["formato"], _tabela_ranking(r, 8), tipos, barra_dados=med, eixo_y=med)
+
+
+def _painel_fluxo(fluxo_dados, cores):
+    por_ano = fluxo_dados["por_ano"]
+    rot_e, rot_s = fluxo_dados["rotulo_entrada"], fluxo_dados["rotulo_saida"]
+    ultimo = por_ano.iloc[-1]
+    leitura = (f"Em {int(ultimo['Ano'])}: {int(ultimo[rot_e])} {rot_e.lower()} (verde) e "
+               f"{int(ultimo[rot_s])} {rot_s.lower()} (vermelho); saldo {int(ultimo['Saldo']):+d} e "
+               f"quadro de {int(ultimo['Quadro no fim do ano'])} no fim do ano.")
+    tabela = pd.DataFrame([{"Leitura": nome, **{str(int(a)): float(v) for a, v in
+                                                 zip(por_ano["Ano"], por_ano[nome])}}
+                           for nome in (rot_e, rot_s, "Saldo", "Quadro no fim do ano")])
+    tipos = {c: "inteiro" for c in tabela.columns if c != "Leitura"}
+    return _painel("fluxo", "fluxo", f"{rot_e} e {rot_s}: o quadro está crescendo?",
+                   leitura, "column", por_ano["Ano"].astype(int).astype(str).tolist(),
+                   [_serie(rot_e, por_ano[rot_e].astype(float), "#548235"),
+                    _serie(rot_s, por_ano[rot_s].astype(float), "#C0504D")],
+                   "inteiro", tabela, tipos, orientacao="horizontal", eixo_y="Pessoas")
+
+
+def _painel_saldo(fluxo_dados):
+    por_ano = fluxo_dados["por_ano"]
+    if len(por_ano) < 3:
+        return None
+    rot_e, rot_s = fluxo_dados["rotulo_entrada"], fluxo_dados["rotulo_saida"]
+    saldo = por_ano["Saldo"].astype(float)
+    pontos = ["#548235" if v >= 0 else "#C0504D" for v in saldo]
+    leitura = (f"Saldo de cada ano ({rot_e.lower()} menos {rot_s.lower()}): verde é crescimento, "
+               "vermelho é encolhimento. A linha mostra o quadro no fim de cada ano.")
+    tabela = por_ano[["Ano", rot_e, rot_s, "Saldo", "Quadro no fim do ano",
+                      "Rotatividade (saídas ÷ quadro médio)"]].copy()
+    tipos = {"Ano": "ano", rot_e: "inteiro", rot_s: "inteiro", "Saldo": "inteiro",
+             "Quadro no fim do ano": "inteiro",
+             "Rotatividade (saídas ÷ quadro médio)": "percentual"}
+    return _painel("saldo", "fluxo", "Em quais anos o quadro cresceu ou encolheu?",
+                   leitura, "column_line", por_ano["Ano"].astype(int).astype(str).tolist(),
+                   [_serie("Saldo do ano", saldo, "#548235", pontos=pontos),
+                    _serie("Quadro no fim do ano", por_ano["Quadro no fim do ano"].astype(float),
+                           "#1F3864")],
+                   "inteiro", tabela, tipos, eixo_y="Pessoas")
+
+
+def _composicao_tempo(contexto, cores):
+    """Tempo × dimensão declarado: colunas empilhadas da composição por período."""
+    projeto = contexto["projeto"]
+    for nome, (df, formatos) in (contexto.get("relatorios") or {}).items():
+        regra = (projeto.get("relatorios") or {}).get(nome, {})
+        grupos = [str(g).rsplit(".", 1)[-1] for g in cfg._lista(regra.get("agrupar_por"))]
+        if len(grupos) != 2 or grupos[0] not in ("ano_mes", "ano", "mes") \
+                or any(g not in df for g in grupos):
+            continue
+        medida = next((m for m in formatos if m in df), None)
+        if not medida:
+            continue
+        dados = df[grupos + [medida]].copy()
+        dados[medida] = pd.to_numeric(dados[medida], errors="coerce")
+        dados = dados.dropna(subset=[medida])
+        dados[grupos[1]] = dados[grupos[1]].map(rotulo_valor)
+        pivo = dados.pivot_table(index=grupos[0], columns=grupos[1], values=medida,
+                                 aggfunc="sum", fill_value=0)
+        ordem = pd.to_datetime(pivo.index.astype(str), errors="coerce")
+        if ordem.notna().all():
+            pivo = pivo.iloc[ordem.argsort()]
+        else:
+            pivo = pivo.sort_index()
+        pivo = pivo.tail(12)
+        principais = pivo.sum().sort_values(ascending=False).head(5).index.tolist()
+        resto = [c for c in pivo.columns if c not in principais]
+        if resto:
+            pivo["Outros"] = pivo[resto].sum(axis=1)
+            principais = principais + ["Outros"]
+        if len(pivo) < 3 or len(principais) < 2:
+            continue
+        categorias = [_rotulo_periodo(v) for v in pivo.index]
+        series = [_serie(str(c), pivo[c].astype(float), cores.cor(c)) for c in principais]
+        med, dim = _legivel(medida), _dim_texto(grupos[1])
+        total_periodo = pivo[principais].sum(axis=1)
+        lider = principais[int(np.argmax([pivo[c].sum() for c in principais]))]
+        leitura = (f"Cada coluna é um período e cada cor é um {dim} (a mesma cor em todo o relatório). "
+                   f"{lider} é a maior fatia da composição; compare a altura total e a mistura de cores "
+                   "entre o primeiro e o último período.")
+        tabela = pd.DataFrame({"Período": categorias, **{str(c): pivo[c].astype(float).values
+                                                         for c in principais},
+                               "Total": total_periodo.values})
+        tipos = {c: formatos.get(medida, "decimal") for c in tabela.columns if c != "Período"}
+        return _painel("composicao-tempo", "composicao",
+                       f"Como a mistura de {dim} em {med.lower()} mudou no tempo?",
+                       leitura, "column_stacked", categorias, series,
+                       formatos.get(medida, "decimal"), tabela, tipos,
+                       largura="inteira", eixo_y=med)
+    return None
+
+
+def _pivo_cruzamento(contexto, cz):
+    """Pivot completo dimensão × dimensão a partir do relatório declarado."""
+    grupos, medida = cz["grupos"], cz["medida"]
+    entrada = (contexto.get("relatorios") or {}).get(cz.get("relatorio"))
+    if entrada is None:
+        return None
+    df = entrada[0]
+    if any(g not in df for g in grupos) or medida not in df:
+        return None
+    dados = df[grupos + [medida]].copy()
+    dados[medida] = pd.to_numeric(dados[medida], errors="coerce")
+    dados = dados.dropna(subset=[medida])
+    for g in grupos:
+        dados[g] = dados[g].map(rotulo_valor)
+    pivo = dados.pivot_table(index=grupos[0], columns=grupos[1], values=medida,
+                             aggfunc="sum", fill_value=0)
+    pivo.index.name, pivo.columns.name = _legivel(grupos[0]), _legivel(grupos[1])
+    return pivo
+
+
+def _composicao_cruzamento(contexto, cz, cores):
+    """Dimensão × dimensão: empilhado por categoria (composição dentro de cada grupo)."""
+    grupos, medida = cz["grupos"], cz["medida"]
+    col_dim = [_legivel(g) for g in grupos]
+    col_med = _legivel(medida)
+    pivo = _pivo_cruzamento(contexto, cz)
+    if pivo is None:
+        return None
+    pivo = pivo.loc[pivo.sum(axis=1).sort_values(ascending=False).head(8).index]
+    principais = pivo.sum().sort_values(ascending=False).head(5).index.tolist()
+    resto = [c for c in pivo.columns if c not in principais]
+    if resto:
+        pivo["Outros"] = pivo[resto].sum(axis=1)
+        principais = principais + ["Outros"]
+    if len(pivo) < 2 or len(principais) < 2:
+        return None
+    categorias = [str(v) for v in pivo.index]
+    series = [_serie(str(c), pivo[c].astype(float), cores.cor(c)) for c in principais]
+    leitura = (f"Dentro de cada {_legivel(grupos[0]).lower()}, as cores mostram quanto vem de cada "
+               f"{_dim_texto(grupos[1])}. Coluna alta com uma cor só é dependência; "
+               "coluna misturada é diversificação.")
+    tabela = pd.DataFrame({col_dim[0]: categorias,
+                           **{str(c): pivo[c].astype(float).values for c in principais},
+                           "Total": pivo[principais].sum(axis=1).values})
+    tipos = {c: cz["formato"] for c in tabela.columns if c != col_dim[0]}
+    return _painel("composicao-cruzamento", "composicao",
+                   f"Do que é feito {col_med.lower()} em cada {_dim_texto(grupos[0])}?",
+                   leitura, "column_stacked", categorias, series, cz["formato"],
+                   tabela, tipos, largura="inteira", eixo_y=col_med)
+
+
+def _painel_heatmap(contexto, cz):
+    grupos, medida = cz["grupos"], cz["medida"]
+    col_dim = [_legivel(g) for g in grupos]
+    col_med = _legivel(medida)
+    pivo = _pivo_cruzamento(contexto, cz)
+    if pivo is None:
+        return None
+    pivo = pivo.loc[pivo.sum(axis=1).sort_values(ascending=False).head(10).index,
+                    pivo.sum().sort_values(ascending=False).head(8).index]
+    if pivo.shape[0] < 2 or pivo.shape[1] < 2:
+        return None
+    melhor = pivo.stack().idxmax()
+    leitura = (f"Mapa de calor: quanto mais forte a cor, maior {col_med.lower()}. "
+               f"O ponto mais quente é {melhor[0]} + {melhor[1]} "
+               f"({fmt_valor(float(pivo.loc[melhor]), cz['formato'])}). "
+               "Linhas e colunas frias são combinações fracas ou não exploradas.")
+    tabela = pivo.reset_index().rename(columns={col_dim[0]: col_dim[0]})
+    tabela["Total"] = pivo.sum(axis=1).values
+    tipos = {c: cz["formato"] for c in tabela.columns if c != col_dim[0]}
+    return _painel("heatmap", "cruzamento",
+                   f"Onde {_dim_texto(grupos[0])} × {_dim_texto(grupos[1])} esquenta?",
+                   leitura, "heatmap", [str(v) for v in pivo.index], [], cz["formato"],
+                   tabela, tipos, largura="inteira", mapa_calor=True) | {
+                       "mapa_calor_limiar": float(pivo.values.max()) * 0.55}
+
+
+def _painel_dispersao(contexto, cores):
+    """Duas medidas por categoria: preço/volume × resultado (associação, não causa)."""
+    projeto = contexto["projeto"]
+    for nome, (df, formatos) in (contexto.get("relatorios") or {}).items():
+        regra = (projeto.get("relatorios") or {}).get(nome, {})
+        grupos = [str(g).rsplit(".", 1)[-1] for g in cfg._lista(regra.get("agrupar_por"))]
+        medidas = [m for m in formatos if m in df]
+        if len(grupos) != 1 or len(medidas) < 2 or grupos[0] not in df or len(df) < 4:
+            continue
+        y = next((m for m in medidas if formatos.get(m) == "moeda"), medidas[0])
+        x = next((m for m in medidas if m != y), None)
+        if not x:
+            continue
+        dados = df[[grupos[0], x, y]].copy()
+        for c in (x, y):
+            dados[c] = pd.to_numeric(dados[c], errors="coerce")
+        dados = dados.dropna()
+        if len(dados) < 4 or dados[x].nunique() < 3:
+            continue
+        dados = dados.sort_values(y, ascending=False).head(15)
+        categorias = [rotulo_valor(v) for v in dados[grupos[0]]]
+        correlacao = float(dados[x].corr(dados[y])) if dados[y].nunique() > 1 else 0.0
+        forca = ("forte" if abs(correlacao) >= 0.7 else "moderada" if abs(correlacao) >= 0.4
+                 else "fraca")
+        leitura = (f"Cada ponto é um {_legivel(grupos[0]).lower()}: horizontal é {_legivel(x).lower()}, "
+                   f"vertical é {_legivel(y).lower()}. A associação é {forca} "
+                   f"(correlação {correlacao:.2f}".replace(".", ",") + ") — associação não prova causa; "
+                   "pontos isolados no alto são os que mais entregam com menos volume.")
+        tabela = pd.DataFrame({_legivel(grupos[0]): categorias,
+                               _legivel(x): dados[x].astype(float).values,
+                               _legivel(y): dados[y].astype(float).values})
+        tipos = {_legivel(x): formatos.get(x, "decimal"), _legivel(y): formatos.get(y, "decimal")}
+        return _painel("dispersao", "dispersao",
+                       f"Quem entrega mais {_legivel(y).lower()} com menos {_legivel(x).lower()}?",
+                       leitura, "scatter", categorias,
+                       [_serie(_legivel(y), dados[y].astype(float), FAMILIAS["dispersao"][0],
+                               pontos=cores.cores(categorias))],
+                       formatos.get(y, "decimal"), tabela, tipos,
+                       eixo_x=_legivel(x), eixo_y=_legivel(y),
+                       ) | {"valores_x": dados[x].astype(float).tolist(),
+                            "formato_x": formatos.get(x, "decimal")}
+    return None
+
+
+def _painel_qualidade(score):
+    componentes = score["componentes"]
+    categorias = [c[0] for c in componentes]
+    notas = [float(c[2]) for c in componentes]
+    pontos = ["#548235" if n >= score["limiar_verde"] else "#BF8F00" if n >= score["limiar_ambar"]
+              else "#C0504D" for n in notas]
+    pior = categorias[int(np.argmin(notas))]
+    leitura = (f"Nota geral {score['nota']:.0f}/100. O componente mais fraco é {pior} "
+               f"({min(notas):.0f}/100) — é onde corrigir a fonte rende mais confiança. "
+               "Verde, âmbar e vermelho sempre vêm com o número ao lado.")
+    tabela = pd.DataFrame({"Componente": categorias, "Nota (0 a 100)": notas,
+                           "Peso": [c[3] for c in componentes]})
+    return _painel("qualidade", "qualidade", "Dá para confiar nestes números?",
+                   leitura, "bar", categorias,
+                   [_serie("Nota (0 a 100)", notas, FAMILIAS["qualidade"][0], pontos=pontos)],
+                   "decimal", tabela, {"Nota (0 a 100)": "decimal", "Peso": "inteiro"},
+                   barra_dados="Nota (0 a 100)", eixo_x="Nota (0 a 100)") | {
+                       "eixo_min": 0, "eixo_max": 100}
+
+
+# ------------------------------------------------------------------ montagem
+
+def montar_paineis(contexto, analise):
+    """Painéis do dashboard na ordem de leitura + ausências explicadas."""
+    cores = RegistroCores()
+    paineis, ausencias = [], []
+    if not analise:
+        return {"paineis": [], "ausencias": ["Sem análise descritiva: declare dimensões e "
+                                             "medidas nos relatórios do projeto."], "cores": {}}
+    tends = analise.get("tendencias") or []
+    ranks = analise.get("rankings") or []
+    cruzes = analise.get("cruzamentos") or []
+    fluxo_dados = analise.get("fluxo")
+
+    # registra as cores das categorias principais primeiro: a cor nasce no ranking
+    # e se repete igual na pizza, no empilhado e na dispersão
+    for r in ranks[:4]:
+        cores.cores(r["tabela"].iloc[:10, 0].astype(str).tolist())
+
+    if tends:
+        paineis.append(_painel_tendencia(tends[0], cores))
+    else:
+        ausencias.append("Linha de tendência e área acumulada: o projeto não declarou relatório "
+                         "por período (ano-mês/ano), então não há evolução para desenhar.")
+    if ranks:
+        paineis.append(_painel_ranking(ranks[0], cores))
+        paineis.append(_painel_participacao(ranks[1] if len(ranks) > 1 else ranks[0],
+                                            cores, "pie", "participacao-pizza"))
+    else:
+        ausencias.append("Barras de ranking e pizza de participação: nenhuma dimensão declarada "
+                         "com medida somável para ranquear.")
+    if fluxo_dados:
+        paineis.append(_painel_fluxo(fluxo_dados, cores))
+        saldo = _painel_saldo(fluxo_dados)
+        if saldo:
+            paineis.append(saldo)
+    elif len(ranks) > 1:
+        paineis.append(_painel_colunas_ranking(ranks[1], cores))
+    if len(ranks) > 2:
+        paineis.append(_painel_participacao(ranks[2], cores, "doughnut", "participacao-rosca"))
+    elif fluxo_dados and fluxo_dados.get("recortes"):
+        nome_recorte, tabela_recorte = next(iter(fluxo_dados["recortes"].items()))
+        rot_s = fluxo_dados["rotulo_saida"]
+        if rot_s in tabela_recorte and len(tabela_recorte) >= 2:
+            fake = {"dimensao": nome_recorte.lower(), "medida": rot_s.lower(), "formato": "inteiro",
+                    "tabela": pd.DataFrame({nome_recorte: tabela_recorte.iloc[:, 0],
+                                            rot_s: tabela_recorte[rot_s].astype(float),
+                                            "Participação": tabela_recorte[rot_s] /
+                                            max(tabela_recorte[rot_s].sum(), 1)})}
+            paineis.append(_painel_participacao(fake, cores, "doughnut", "participacao-rosca"))
+    composicao = _composicao_tempo(contexto, cores) or (
+        _composicao_cruzamento(contexto, cruzes[0], cores) if cruzes else None)
+    if composicao:
+        paineis.append(composicao)
+    else:
+        ausencias.append("Colunas empilhadas de composição: falta um cruzamento período × dimensão "
+                         "ou dimensão × dimensão declarado.")
+    if tends:
+        acumulado = _painel_acumulado(tends[0])
+        if acumulado:
+            paineis.append(acumulado)
+    dispersao = _painel_dispersao(contexto, cores)
+    if dispersao:
+        paineis.append(dispersao)
+    else:
+        ausencias.append("Dispersão: nenhum relatório por categoria com duas medidas comparáveis "
+                         "(ex.: unidades × faturamento).")
+    if cruzes:
+        heatmap = _painel_heatmap(contexto, cruzes[0])
+        if heatmap:
+            paineis.append(heatmap)
+    if analise.get("score"):
+        paineis.append(_painel_qualidade(analise["score"]))
+    return {"paineis": paineis, "ausencias": ausencias, "cores": cores.mapa}
