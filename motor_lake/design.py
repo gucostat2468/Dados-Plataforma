@@ -32,15 +32,19 @@ FONTE = "Calibri"
 # Formatos pt-BR explícitos: o código de localidade 416 (português/Brasil)
 # força milhar com ponto e decimal com vírgula em Excel e LibreOffice,
 # em qualquer idioma de instalação.
+# O prefixo [$-416] fixa o locale pt-BR: milhar com ponto e decimal com
+# vírgula em Excel e LibreOffice, qualquer que seja o idioma instalado.
+# (Os tokens do formato são universais: "," = milhar, "." = decimal.)
 FORMATO_EXCEL = {
-    "moeda": "[$R$ -416] #.##0,00",
-    "moeda0": "[$R$ -416] #.##0",
-    "percentual": "0,0%",
-    "percentual0": "0%",
-    "inteiro": "#.##0",
-    "decimal": "#.##0,0",
-    "decimal2": "#.##0,00",
+    "moeda": '[$-416]"R$" #,##0.00',
+    "moeda0": '[$-416]"R$" #,##0',
+    "percentual": "[$-416]0.0%",
+    "percentual0": "[$-416]0%",
+    "inteiro": "[$-416]#,##0",
+    "decimal": "[$-416]#,##0.0",
+    "decimal2": "[$-416]#,##0.00",
     "data": "dd/mm/yyyy",
+    "ano": "0",
 }
 
 ROTULOS_ESPECIAIS = {

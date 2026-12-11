@@ -17,7 +17,8 @@ import pandas as pd
 import xlsxwriter
 
 from motor_lake import config as cfg
-from motor_lake.design import FORMATO_EXCEL, nome_exibicao, rotulo_valor
+from motor_lake.design import (FORMATO_EXCEL, SERIE_GRAFICO, nome_exibicao, rotulo_valor,
+                               semaforo)
 from motor_lake.excel_saida import _legivel, ordem_de_leitura
 from motor_lake.star_schema_html import escrever_star_schema_html
 
@@ -27,8 +28,9 @@ VERDE, AMBAR, VERMELHO = "#548235", "#BF8F00", "#C00000"
 VERDE_CLARO, AZUL_DIM, LILAS, AMARELO_CLARO = "#E2EFDA", "#DDEBF7", "#F0E6FF", "#FFF4E5"
 TEXTO_SUAVE = "#605E5C"
 
-ABAS = ["1. Visão Executiva", "2. Indicadores", "3. Tendências", "4. Segmentos",
-        "5. Insights e Oportunidades", "6. Inteligência Preditiva"]
+ABAS = ["1. Visão Executiva", "2. Indicadores", "3. Tendências", "4. Segmentos e Rankings",
+        "5. Cruzamentos e Distribuição", "6. Descobertas e Soluções",
+        "7. Qualidade e Confiança", "8. Como Ler e Glossário", "9. Inteligência Preditiva"]
 O_QUE_TEM = {
     "2. Qualidade": "o estado de cada coluna: preenchida, inválida, padronizada",
     "3. Descritiva": "média, mediana e a faixa do valor típico de cada número, com a leitura pronta",
@@ -43,7 +45,7 @@ O_QUE_TEM = {
     "11. Glossário": "os termos técnicos explicados",
     "12. ML explicativo": "dá para prever o alvo com o que temos? o veredito, o que mais pesa e como melhorar",
 }
-ABA_ML = "6. Inteligência Preditiva"
+ABA_ML = "9. Inteligência Preditiva"
 TIPOS_PESSOAIS = {"email", "telefone", "cpf"}
 PALAVRAS_PESSOAIS = {"nome", "email", "e_mail", "cpf", "telefone", "celular", "endereco", "rg", "whatsapp"}
 PALAVRAS_MOEDA = {"valor", "preco", "receita", "faturamento", "custo", "salario", "frete", "desconto",
@@ -147,7 +149,7 @@ class Livro:
             if tipo in FORMATO_EXCEL:
                 props["num_format"] = FORMATO_EXCEL[tipo]
             if tipo == "decimal2":
-                props["num_format"] = "#.##0,00"
+                props["num_format"] = "[$-416]#,##0.00"
             if tipo == "texto":
                 props["text_wrap"] = True
             props.update(extra)
@@ -537,7 +539,7 @@ def _descritiva(lv, c):
         valores = ("Média", "Mediana", "Menor", "Metade do meio: de", "até", "Maior", "Variação (desvio padrão)")
         for i, (eh_moeda, assim) in enumerate(zip(df["_moeda"], df["Assimetria"])):
             for col in valores:
-                destaques[(i, col)] = {"num_format": FORMATO_EXCEL["moeda"] if eh_moeda else "#.##0,00",
+                destaques[(i, col)] = {"num_format": FORMATO_EXCEL["moeda"] if eh_moeda else "[$-416]#,##0.00",
                                        **({"bold": True} if col == "Mediana" else {})}
             if abs(assim) > 1:
                 destaques[(i, "Assimetria")] = {"bg_color": AMBAR}
@@ -728,7 +730,7 @@ CINZA_BARRA, AZUL_DESTAQUE, CINZA_TEXTO = "#C9CED6", "#2F5597", "#404040"
 FONTE_GRAFICO = "Segoe UI"
 
 
-def _grafico_limpo(g, eixo_categorias=None, mostrar_valores=False, formato_valores="#.##0"):
+def _grafico_limpo(g, eixo_categorias=None, mostrar_valores=False, formato_valores="[$-416]#,##0"):
     """Tira a moldura do Excel: borda, grade, legenda, título e (opcional) o eixo dos números."""
     g.set_title({"none": True})
     g.set_legend({"none": True})
@@ -741,7 +743,7 @@ def _grafico_limpo(g, eixo_categorias=None, mostrar_valores=False, formato_valor
                   "line": {"none": True}, **({"num_format": formato_valores} if not mostrar_valores else {})})
 
 
-def _rotulos(formato="#.##0"):
+def _rotulos(formato="[$-416]#,##0"):
     return {"value": True, "num_format": formato, "position": "outside_end",
             "font": {"name": FONTE_GRAFICO, "size": 8, "color": CINZA_TEXTO}}
 
@@ -871,14 +873,14 @@ def _distribuicoes(lv, c):
         # 2) três indicadores
         q1, q3, mediana, media = s.quantile(0.25), s.quantile(0.75), s.median(), s.mean()
         assim = float(s.skew()) if len(s) > 2 else 0.0
-        fmt_num = FORMATO_EXCEL["moeda"] if moeda else ("#.##0" if inteiros else "#.##0,00")
+        fmt_num = FORMATO_EXCEL["moeda"] if moeda else ("[$-416]#,##0" if inteiros else "[$-416]#,##0.00")
         f_kpi = lv.fmt("texto", bold=True, font_size=15, font_color=NAVY, border=0, bg_color="#F3F5F8",
                        align="center", num_format=fmt_num)
         f_kpi_azul = lv.fmt("texto", bold=True, font_size=12, font_color=AZUL_DESTAQUE, border=0, bg_color="#F3F5F8",
                             align="center")
         f_kpi_media = lv.fmt("texto", bold=True, font_size=15, font_color="#B7791F" if abs(assim) > 1 else NAVY,
                              border=0, bg_color="#F3F5F8", align="center",
-                             num_format=FORMATO_EXCEL["moeda"] if moeda else "#.##0,00")   # média 1,25 não vira "1"
+                             num_format=FORMATO_EXCEL["moeda"] if moeda else "[$-416]#,##0.00")   # média 1,25 não vira "1"
         blocos = [(0, 2, "VALOR T\u00cdPICO"), (2, 5, "FAIXA DOS 50% CENTRAIS"), (5, 7, "M\u00c9DIA GERAL")]
         for a, b, texto in blocos:
             ws.merge_range(topo + 2, col + a, topo + 2, col + b - 1, texto, f_kpi_rot)
@@ -1152,7 +1154,7 @@ def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise)
         }
         if len(series) == 1 and len(categorias) <= 12:
             opcoes["data_labels"] = {
-                "value": True, "num_format": FORMATO_EXCEL.get(formatos.get(medida), "#.##0,##"),
+                "value": True, "num_format": FORMATO_EXCEL.get(formatos.get(medida), "[$-416]#,##0.##"),
                 "position": "above" if tipo_grafico == "line" else "outside_end",
             }
         grafico.add_series(opcoes)
@@ -1163,7 +1165,7 @@ def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise)
     grafico.set_chartarea({"border": {"none": True}, "fill": {"color": BRANCO}})
     grafico.set_plotarea({"border": {"none": True}, "fill": {"color": BRANCO}})
     grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
-                        "num_format": FORMATO_EXCEL.get(formatos.get(medida), "#.##0,##")})
+                        "num_format": FORMATO_EXCEL.get(formatos.get(medida), "[$-416]#,##0.##")})
     if tipo_grafico == "bar":
         grafico.set_y_axis({"reverse": True, "major_tick_mark": "none"})
     ws.insert_chart(linha, 0, grafico, {"x_offset": 4, "y_offset": 5})
@@ -1186,7 +1188,7 @@ def _negocio(lv, c, tipo_analise=None, nome_aba="8. Negócio", titulo_aba="ANÁL
         }.get(tipo_analise, "Não há análises de negócio configuradas para este projeto.")
         ws.merge_range(3, 0, 5, 8, mensagem, lv.fmt("texto", bg_color=AZUL_CLARO, font_size=12, font_color=NAVY,
                                                       valign="vcenter", indent=1))
-        return achados
+        return achados, ws, 7
     nomes = ordem_de_leitura(projeto, list(relatorios))
     for nr in nomes:
         df, formatos = relatorios[nr]
@@ -1266,7 +1268,7 @@ def _negocio(lv, c, tipo_analise=None, nome_aba="8. Negócio", titulo_aba="ANÁL
                                                   _legivel(medida): "moeda", f"% do {_legivel(medida).lower()}": "percentual"}, {
             "Classe": "A: os itens que somam os primeiros 80% · B: até 95% · C: o resto."})
         achados["abc"] = abc
-    return achados
+    return achados, ws, linha
 
 
 def _medida_principal(r, df):
@@ -1327,24 +1329,95 @@ def _curva_abc(c):
     return pd.DataFrame(linhas), dimensao, medida
 
 
+
+def _grafico_aux(lv, ws, linha, coluna, titulo, categorias, series, tipo="line",
+                 formato="decimal", largura=720, altura=300):
+    """Gráfico nativo do Excel ligado a colunas auxiliares ocultas (editável)."""
+    if not categorias or not series:
+        return linha
+    col_cat = 24 + 9 * lv._charts_negocio
+    col_fim = col_cat + len(series)
+    lv._charts_negocio += 1
+    ws.set_column(col_cat, col_fim, None, None, {"hidden": True})
+    ws.write(linha, col_cat, "Categoria")
+    for j, (nome_serie, _) in enumerate(series, start=1):
+        ws.write(linha, col_cat + j, nome_serie)
+    for idx, categoria in enumerate(categorias, start=1):
+        ws.write(linha + idx, col_cat, str(categoria))
+        for j, (_, valores) in enumerate(series, start=1):
+            valor = _num(valores[idx - 1])
+            if valor is not None:
+                ws.write_number(linha + idx, col_cat + j, valor)
+    grafico = lv.wb.add_chart({"type": tipo})
+    grafico.show_hidden_data()
+    for j, (nome_serie, _) in enumerate(series, start=1):
+        opcoes = {
+            "name": nome_serie,
+            "categories": [ws.get_name(), linha + 1, col_cat, linha + len(categorias), col_cat],
+            "values": [ws.get_name(), linha + 1, col_cat + j, linha + len(categorias), col_cat + j],
+            "fill": {"color": SERIE_GRAFICO[(j - 1) % len(SERIE_GRAFICO)]},
+            "line": {"color": SERIE_GRAFICO[(j - 1) % len(SERIE_GRAFICO)], "width": 2.5},
+            "marker": {"type": "circle", "size": 5,
+                       "fill": {"color": SERIE_GRAFICO[(j - 1) % len(SERIE_GRAFICO)]}},
+        }
+        if tipo == "doughnut":
+            opcoes["points"] = [{"fill": {"color": SERIE_GRAFICO[i % len(SERIE_GRAFICO)]}}
+                                for i in range(len(categorias))]
+            opcoes["data_labels"] = {"percentage": True, "category": False,
+                                     "font": {"size": 10, "bold": True, "color": BRANCO}}
+        elif len(series) == 1 and len(categorias) <= 8 and tipo != "bar":
+            opcoes["data_labels"] = {"value": True,
+                                     "num_format": FORMATO_EXCEL.get(formato, "[$-416]#,##0.##"),
+                                     "position": "outside_end" if tipo == "bar" else "above",
+                                     "font": {"size": 9, "color": NAVY}}
+        grafico.add_series(opcoes)
+    if tipo == "doughnut":
+        grafico.set_hole_size(55)
+    grafico.set_title({"name": titulo, "name_font": {"size": 13, "bold": True, "color": NAVY}})
+    grafico.set_legend({"none": len(series) == 1 and tipo != "doughnut", "position": "bottom"})
+    grafico.set_size({"width": largura, "height": altura})
+    grafico.set_chartarea({"border": {"none": True}, "fill": {"color": BRANCO}})
+    grafico.set_plotarea({"border": {"none": True}, "fill": {"color": BRANCO}})
+    if tipo != "doughnut":
+        grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
+                            "num_format": FORMATO_EXCEL.get(formato, "[$-416]#,##0.##"),
+                            "reverse": tipo == "bar"})
+        grafico.set_x_axis({"num_font": {"size": 9, "color": TEXTO_SUAVE},
+                            "num_format": FORMATO_EXCEL.get(
+                                "moeda0" if formato == "moeda" else formato, "[$-416]#,##0.##")})
+    ws.insert_chart(linha, coluna, grafico, {"x_offset": 4, "y_offset": 5})
+    return linha + max(16, altura // 20)
+
+
+def _banner_score(lv, ws, linha, c, colunas=10):
+    analise = c.get("_analise")
+    if not analise:
+        return linha
+    score = analise["score"]
+    icone, texto, cor, fundo = semaforo(score["nota"], score["limiar_verde"], score["limiar_ambar"])
+    nota_txt = f"{score['nota']:.0f}" if score["nota"] >= 99.95 else f"{score['nota']:.1f}".replace(".", ",")
+    cob_txt = "100" if score["cobertura"] >= 0.9995 else f"{score['cobertura'] * 100:.1f}".replace(".", ",")
+    frase = (f"{icone} Qualidade do dado: {nota_txt}/100 — {texto}.  "
+             f"Analisamos {br_int(score['aproveitadas'])} de {br_int(score['chegaram'])} linhas recebidas "
+             f"({cob_txt}%).")
+    if score["quarentena"] or score["duplicadas"]:
+        frase += (f" {br_int(score['quarentena'])} ficaram separadas para revisão e "
+                  f"{br_int(score['duplicadas'])} eram duplicadas (detalhe no relatório de erros).")
+    ws.merge_range(linha, 0, linha, colunas - 1, frase,
+                   lv.fmt("texto", bold=True, font_size=12, bg_color=fundo, font_color=NAVY,
+                          indent=1, valign="vcenter"))
+    ws.set_row(linha, 34)
+    return linha + 2
+
+
 def _visao_executiva(lv, c):
     projeto = c["projeto"]
     objetivo = (projeto.get("objetivo_analise") or projeto.get("descricao") or
-                "Resultados calculados a partir das perguntas e métricas de negócio configuradas.")
-    contexto = "Métricas e descobertas do negócio · " + str(objetivo)
-    ws = lv.aba(ABAS[0], f"VISÃO EXECUTIVA — {nome_exibicao(projeto, c['nome'])}", contexto, 10,
-                [23, 15, 23, 15, 23, 15, 23, 15, 20, 20])
+                "Análise completa dos dados: o que aconteceu, onde estão as oportunidades e o que fazer.")
+    ws = lv.aba(ABAS[0], f"VISÃO EXECUTIVA — {nome_exibicao(projeto, c['nome'])}",
+                str(objetivo), 10, [23, 15, 23, 15, 23, 15, 23, 15, 20, 20])
     ws.freeze_panes(3, 0)
-    lv.faixa(ws, 3, "O QUE ESTE PROJETO RESPONDE", 10)
-    perguntas = projeto.get("perguntas_negocio") or []
-    if perguntas:
-        for i, pergunta in enumerate(perguntas[:5], start=4):
-            ws.merge_range(i, 0, i, 9, f"• {pergunta}", lv.fmt("texto", bg_color=AZUL_CLARO, font_size=11, indent=1))
-            ws.set_row(i, 28)
-        linha = 5 + min(len(perguntas), 5)
-    else:
-        ws.merge_range(4, 0, 4, 9, "As perguntas de negócio ainda não foram descritas no contrato do projeto.", lv.nota)
-        linha = 6
+    linha = _banner_score(lv, ws, 3, c)
 
     resumos = []
     for nome, (df, formatos) in c["relatorios"].items():
@@ -1365,35 +1438,296 @@ def _visao_executiva(lv, c):
             col = i * 2
             ws.merge_range(linha + 1, col, linha + 1, col + 1, nome,
                            lv.fmt("texto", bold=True, bg_color=AZUL_CLARO, font_color=NAVY, align="center"))
-            fmt = lv.fmt(formato, bold=True, font_size=19, font_color=NAVY, align="center")
+            fmt = lv.fmt(formato, bold=True, font_size=19, font_color=NAVY, align="center",
+                         bg_color="#F7F9FC")
             ws.merge_range(linha + 2, col, linha + 2, col + 1, "", fmt)
             ws.write_number(linha + 2, col, valor, fmt)
             ws.merge_range(linha + 3, col, linha + 3, col + 1, relatorio,
                            lv.fmt("texto", font_size=8, font_color=TEXTO_SUAVE, align="center"))
+        # cartão de confiança ao lado dos KPIs
+        analise = c.get("_analise")
+        if analise:
+            score = analise["score"]
+            icone, texto, cor, fundo = semaforo(score["nota"], score["limiar_verde"],
+                                                score["limiar_ambar"])
+            ws.merge_range(linha + 1, 8, linha + 1, 9, "Qualidade do dado",
+                           lv.fmt("texto", bold=True, bg_color=AZUL_CLARO, font_color=NAVY, align="center"))
+            fmt = lv.fmt("inteiro", bold=True, font_size=19, font_color=cor, align="center",
+                         bg_color=fundo)
+            ws.merge_range(linha + 2, 8, linha + 2, 9, "", fmt)
+            ws.write_number(linha + 2, 8, round(score["nota"]), fmt)
+            ws.merge_range(linha + 3, 8, linha + 3, 9, f"{icone} {texto} (0 a 100)",
+                           lv.fmt("texto", font_size=8, font_color=TEXTO_SUAVE, align="center"))
         linha += 5
     else:
         ws.merge_range(linha + 1, 0, linha + 1, 9,
-                       "Não há indicadores executivos configurados. Inclua um relatório sem agrupamento, com as medidas de negócio declaradas.",
+                       "Os indicadores aparecem aqui quando o projeto declara um relatório de resumo.",
                        lv.fmt("texto", bg_color=AMARELO_CLARO, font_color=NAVY, indent=1))
         linha += 3
 
-    lv.faixa(ws, linha, "LEITURA EXECUTIVA", 10)
-    achados = _gerar_insights_negocio(c)
-    if achados:
-        for i, insight in enumerate(achados[:4], start=linha + 1):
-            ws.merge_range(i, 0, i, 9, insight,
+    lv.faixa(ws, linha, "O QUE MAIS IMPORTA NESTA ANÁLISE", 10)
+    analise = c.get("_analise") or {}
+    descobertas = analise.get("descobertas") or []
+    if descobertas:
+        for i, d in enumerate(descobertas[:3], start=linha + 1):
+            ws.merge_range(i, 0, i, 9, f"{i - linha}. {d['titulo']} — {d['fato']}",
                            lv.fmt("texto", bg_color=VERDE_CLARO if i == linha + 1 else "#F3F5F8",
                                   font_size=11, indent=1, valign="vcenter"))
-            ws.set_row(i, 38)
-        linha += min(len(achados), 4) + 2
+            ws.set_row(i, 42)
+        linha += min(len(descobertas), 3) + 2
     else:
-        ws.merge_range(linha + 1, 0, linha + 1, 9,
-                       "Ainda não há resultados suficientes para formar uma narrativa automática. Consulte as perguntas de negócio e configure análises agrupadas.",
-                       lv.nota)
-        linha += 3
+        achados = _gerar_insights_negocio(c)
+        for i, insight in enumerate(achados[:3], start=linha + 1):
+            ws.merge_range(i, 0, i, 9, insight,
+                           lv.fmt("texto", bg_color="#F3F5F8", font_size=11, indent=1, valign="vcenter"))
+            ws.set_row(i, 38)
+        linha += min(len(achados), 3) + 2
+
+    # Dashboard: tendência principal + ranking principal lado a lado
+    tends = analise.get("tendencias") or []
+    ranks = analise.get("rankings") or []
+    if tends or ranks:
+        lv.faixa(ws, linha, "DASHBOARD", 10)
+        linha += 1
+        fim = linha
+        if tends:
+            t = tends[0]
+            serie = t["serie"].tail(24)
+            meses = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
+            rotulos = [f"{meses[int(str(v)[5:7]) - 1]}/{str(v)[2:4]}"
+                       if len(str(v)) == 7 and str(v)[4] == "-" else str(v) for v in serie.index]
+            fim = max(fim, _grafico_aux(
+                lv, ws, linha, 0, f"{t['titulo']} — evolução",
+                rotulos,
+                [(_legivel(t["medida"]), [float(v) for v in serie.values])],
+                "line", t["formato"], largura=700, altura=300))
+        if ranks:
+            r = ranks[0]
+            tab = r["tabela"].head(10)
+            tipo = "doughnut" if len(tab) <= 6 else "bar"
+            fim = max(fim, _grafico_aux(
+                lv, ws, linha, 5, f"{r['titulo']} — participação" if tipo == "doughnut"
+                else f"{r['titulo']} — maiores",
+                tab.iloc[:, 0].astype(str).tolist(),
+                [(_legivel(r["medida"]), tab.iloc[:, 1].astype(float).tolist())],
+                tipo, r["formato"], largura=620, altura=300))
+        linha = fim + 1
+    perguntas = projeto.get("perguntas_negocio") or []
+    if perguntas:
+        lv.faixa(ws, linha, "PERGUNTAS QUE ESTE RELATÓRIO RESPONDE", 10)
+        for i, pergunta in enumerate(perguntas[:5], start=linha + 1):
+            ws.merge_range(i, 0, i, 9, f"• {pergunta}",
+                           lv.fmt("texto", bg_color=AZUL_CLARO, font_size=11, indent=1))
+            ws.set_row(i, 28)
+        linha += min(len(perguntas), 5) + 2
     ws.merge_range(linha, 0, linha, 9,
-                   "As diferenças observadas descrevem os dados analisados. Elas não provam causa nem substituem validação com a área de negócio.",
+                   "Como ler: fato é o número observado; hipótese é uma explicação possível, não uma causa "
+                   "provada; recomendação é o próximo passo sugerido. Detalhes em Descobertas e Soluções.",
                    lv.nota)
+    ws.set_row(linha, 30)
+
+
+def _comparativos_tendencia(lv, c, ws, linha):
+    analise = c.get("_analise") or {}
+    for t in (analise.get("tendencias") or [])[:2]:
+        lv.faixa(ws, linha, f"COMPARATIVOS — {t['titulo'].upper()}", 9)
+        ws.merge_range(linha + 1, 0, linha + 1, 8,
+                       "Variação período a período, contra o mesmo período do ano anterior e média móvel "
+                       "de 3 períodos (suaviza picos isolados). Período incompleto no fim da base distorce "
+                       "a última variação: confira a cobertura antes de concluir.", lv.nota)
+        ws.set_row(linha + 1, 30)
+        tipos = {_legivel(t["medida"]): t["formato"], "Variação no período": "percentual",
+                 "Vs. mesmo período do ano anterior": "percentual",
+                 "Média móvel (3 períodos)": t["formato"]}
+        linha = lv.tabela(ws, linha + 2, t["tabela"].tail(36), tipos)
+    return linha
+
+
+def _rankings_extra(lv, c, ws, linha):
+    analise = c.get("_analise") or {}
+    for r in (analise.get("rankings") or [])[:4]:
+        lv.faixa(ws, linha, f"RANKING — {r['titulo'].upper()} (participação e concentração)", 9)
+        tab = r["tabela"].head(15)
+        tipos = {_legivel(r["medida"]): r["formato"], "Participação": "percentual",
+                 "Acumulado": "percentual"}
+        linha = lv.tabela(ws, linha + 1, tab, tipos)
+        if len(r["tabela"]) > 15:
+            ws.write(linha - 1, 0, f"Mostrando os 15 maiores de {len(r['tabela'])}; "
+                                   "o ranking completo está no arquivo de relatórios.", lv.nota)
+            linha += 1
+    return linha
+
+
+def _cruzamentos_distribuicao(lv, c):
+    projeto = c["projeto"]
+    ws = lv.aba(ABAS[4], f"CRUZAMENTOS E DISTRIBUIÇÃO — {nome_exibicao(projeto, c['nome'])}",
+                "Combinações que mais pesam, formato dos números e fluxo de entrada e saída.",
+                10, [26, 18, 18, 18, 18, 18, 18, 18, 18, 18])
+    ws.freeze_panes(3, 0)
+    analise = c.get("_analise") or {}
+    linha = 3
+    fluxo_dados = analise.get("fluxo")
+    if fluxo_dados:
+        rot_e, rot_s = fluxo_dados["rotulo_entrada"], fluxo_dados["rotulo_saida"]
+        lv.faixa(ws, linha, f"FLUXO — {rot_e.upper()} × {rot_s.upper()} POR ANO", 10)
+        por_ano = fluxo_dados["por_ano"]
+        tipos = {"Ano": "ano", rot_e: "inteiro", rot_s: "inteiro", "Saldo": "inteiro",
+                 "Quadro no fim do ano": "inteiro",
+                 "Rotatividade (saídas ÷ quadro médio)": "percentual"}
+        linha = lv.tabela(ws, linha + 1, por_ano, tipos)
+        linha = _grafico_aux(lv, ws, linha, 0, f"{rot_e} × {rot_s} por ano",
+                             por_ano["Ano"].astype(str).tolist(),
+                             [(rot_e, por_ano[rot_e].astype(float).tolist()),
+                              (rot_s, por_ano[rot_s].astype(float).tolist())],
+                             "column", "inteiro", largura=760, altura=300)
+        for nome_recorte, tabela in fluxo_dados["recortes"].items():
+            lv.faixa(ws, linha, f"FLUXO POR {nome_recorte.upper()}", 10)
+            linha = lv.tabela(ws, linha + 1, tabela.head(15),
+                              {rot_e: "inteiro", rot_s: "inteiro", "Saldo": "inteiro",
+                               "Quadro atual": "inteiro"})
+    for cz in (analise.get("cruzamentos") or [])[:3]:
+        lv.faixa(ws, linha, f"CRUZAMENTO — {cz['titulo'].upper()}", 10)
+        tipos = {_legivel(cz["medida"]): cz["formato"], "Participação": "percentual"}
+        linha = lv.tabela(ws, linha + 1, cz["tabela"], tipos)
+    distribuicao = analise.get("distribuicoes")
+    if distribuicao is not None and len(distribuicao):
+        lv.faixa(ws, linha, "DISTRIBUIÇÃO — O VALOR TÍPICO DE CADA MEDIDA", 10)
+        ws.merge_range(linha + 1, 0, linha + 1, 9,
+                       "A mediana é o valor típico (metade fica abaixo, metade acima). Quando a média é bem "
+                       "maior que a mediana, poucos valores muito altos estão puxando o resultado.", lv.nota)
+        ws.set_row(linha + 1, 30)
+        mostrar = distribuicao.drop(columns=["_moeda"])
+        tipos = {"Registros": "inteiro", "Valores muito fora do padrão": "inteiro"}
+        linha = lv.tabela(ws, linha + 2, mostrar, tipos)
+    eventos_dados = analise.get("eventos")
+    if eventos_dados:
+        lv.faixa(ws, linha, f"EVENTOS DO CALENDÁRIO — {eventos_dados['titulo'].upper()}", 10)
+        tab = eventos_dados["tabela"].copy()
+        tab.columns = [_legivel(col) for col in tab.columns]
+        linha = lv.tabela(ws, linha + 1, tab.head(20),
+                          {_legivel(eventos_dados["medida"]): eventos_dados["formato"]})
+    if linha == 3:
+        ws.merge_range(3, 0, 5, 9,
+                       "Declare dimensões e medidas nos relatórios do projeto para gerar cruzamentos, "
+                       "distribuição e fluxo automaticamente.", lv.nota)
+
+
+def _insights_negocio(lv, c):
+    projeto = c["projeto"]
+    ws = lv.aba(ABAS[5], f"DESCOBERTAS E SOLUÇÕES — {nome_exibicao(projeto, c['nome'])}",
+                "O que aconteceu, por que pode ter acontecido (hipótese, não causa provada) e o que fazer.",
+                10, [30, 15, 30, 15, 30, 15, 18, 15, 15, 15])
+    ws.freeze_panes(3, 0)
+    linha = _banner_score(lv, ws, 3, c)
+    analise = c.get("_analise") or {}
+    descobertas = analise.get("descobertas") or []
+    lv.faixa(ws, linha, "DESCOBERTAS RANQUEADAS POR IMPACTO", 10)
+    if descobertas:
+        tabela = pd.DataFrame([{
+            "Descoberta": d["titulo"], "O que aconteceu (fato)": d["fato"],
+            "Por que pode ter acontecido (hipótese)": d["hipotese"],
+            "Solução recomendada": d["recomendacao"], "Impacto": d["impacto"],
+        } for d in descobertas[:12]])
+        linha = lv.tabela(ws, linha + 1, tabela, {"Impacto": "inteiro"})
+        for j, largura in enumerate([34, 52, 52, 52, 10]):
+            ws.set_column(j, j, largura)
+    else:
+        achados = _gerar_insights_negocio(c)
+        for i, texto in enumerate(achados[:10], start=linha + 1):
+            ws.merge_range(i, 0, i, 9, f"• {texto}",
+                           lv.fmt("texto", bg_color="#F3F5F8", font_size=11, indent=1, valign="vcenter"))
+            ws.set_row(i, 40)
+        linha += min(len(achados), 10) + 2
+    lv.faixa(ws, linha, "RISCOS, LIMITES E PRÓXIMOS PASSOS", 10)
+    limites = [
+        "Diferença entre grupos ou períodos indica associação; não prova que uma característica causou o resultado.",
+        "Período incompleto no fim da base e linhas separadas para revisão podem enviesar comparações — veja Qualidade e Confiança.",
+        "Recomendação é ponto de partida para validar com a área responsável, com meta, custo e prazo definidos.",
+        "Próximo passo sugerido: escolha as 2–3 descobertas de maior impacto, defina dono e prazo, e meça na próxima execução.",
+    ]
+    for i, texto in enumerate(limites, start=linha + 1):
+        ws.merge_range(i, 0, i, 9, f"• {texto}", lv.nota)
+        ws.set_row(i, 30)
+
+
+def _qualidade_confianca(lv, c):
+    projeto = c["projeto"]
+    ws = lv.aba(ABAS[6], f"QUALIDADE E CONFIANÇA — {nome_exibicao(projeto, c['nome'])}",
+                "Dá para confiar nestes números? A nota, de onde ela vem e o que ficou de fora.",
+                10, [30, 15, 30, 15, 20, 15, 20, 15, 15, 15])
+    ws.freeze_panes(3, 0)
+    analise = c.get("_analise") or {}
+    score = analise.get("score")
+    linha = _banner_score(lv, ws, 3, c)
+    if score:
+        lv.faixa(ws, linha, "NOTA DE QUALIDADE — COMPONENTES AUDITÁVEIS", 10)
+        tabela = pd.DataFrame([{
+            "Componente": nome, "Como é calculado": como, "Nota (0 a 100)": nota, "Peso": peso,
+        } for nome, como, nota, peso in score["componentes"]])
+        linha = lv.tabela(ws, linha + 1, tabela, {"Nota (0 a 100)": "decimal", "Peso": "inteiro"})
+        for j, largura in enumerate([26, 58, 16, 10]):
+            ws.set_column(j, j, largura)
+        lv.faixa(ws, linha, "COBERTURA DA ANÁLISE", 10)
+        cobertura = pd.DataFrame([
+            {"Item": "Linhas recebidas", "Quantidade": score["chegaram"]},
+            {"Item": "Linhas aproveitadas na análise", "Quantidade": score["aproveitadas"]},
+            {"Item": "Separadas para revisão (erro de preenchimento/regra)", "Quantidade": score["quarentena"]},
+            {"Item": "Duplicadas removidas", "Quantidade": score["duplicadas"]},
+        ])
+        linha = lv.tabela(ws, linha + 1, cobertura, {"Quantidade": "inteiro"})
+    ws.merge_range(linha, 0, linha, 9,
+                   "O detalhe linha a linha do que ficou de fora, com arquivo, linha e ação recomendada, "
+                   "está no relatório de erros. Corrija na fonte e rode de novo: a nota deve subir.",
+                   lv.nota)
+    ws.set_row(linha, 32)
+
+
+GLOSSARIO_LEIGO = [
+    ("Mediana", "O valor típico: metade dos registros fica abaixo, metade acima."),
+    ("Média", "Soma dividida pela quantidade. Valores muito altos puxam a média para cima."),
+    ("Participação", "Quanto um item representa do total, em porcentagem."),
+    ("Concentração", "Quando poucos itens respondem pela maior parte do total."),
+    ("Ticket médio", "Valor médio por pedido/compra."),
+    ("Rotatividade (turnover)", "Saídas divididas pelo quadro médio no período."),
+    ("Saldo", "Entradas menos saídas no período."),
+    ("Média móvel", "Média dos últimos períodos; suaviza picos isolados para ver a tendência."),
+    ("Valor atípico", "Valor muito fora do padrão. Pode ser caso real ou erro: confira antes de corrigir."),
+    ("Separadas para revisão", "Linhas com problema que ficaram fora dos cálculos, com o motivo registrado."),
+    ("Nota de qualidade", "Nota de 0 a 100 da confiança no dado, com componentes abertos na aba Qualidade e Confiança."),
+    ("Correlação x causa", "Duas coisas variarem juntas não prova que uma causou a outra."),
+]
+
+
+def _como_ler(lv, c):
+    projeto = c["projeto"]
+    ws = lv.aba(ABAS[7], f"COMO LER ESTE RELATÓRIO — {nome_exibicao(projeto, c['nome'])}",
+                "Glossário em linguagem simples, o que é cada arquivo do pacote e os limites da análise.",
+                10, [30, 15, 40, 15, 20, 15, 20, 15, 15, 15])
+    ws.freeze_panes(3, 0)
+    linha = 3
+    lv.faixa(ws, linha, "GLOSSÁRIO RÁPIDO", 10)
+    tabela = pd.DataFrame(GLOSSARIO_LEIGO, columns=["Termo", "O que significa"])
+    linha = lv.tabela(ws, linha + 1, tabela)
+    ws.set_column(0, 0, 30)
+    ws.set_column(1, 1, 95)
+    lv.faixa(ws, linha, "QUAL ARQUIVO ABRIR PARA QUÊ", 10)
+    pacote = pd.DataFrame([
+        {"Arquivo": "Relatório completo (este)", "Para quê": "Decidir: visão executiva, descobertas e soluções."},
+        {"Arquivo": "Relatórios", "Para quê": "Conferir o número detalhado de cada relatório declarado."},
+        {"Arquivo": "Relatório de erros", "Para quê": "Corrigir a fonte: linha, campo, valor e ação recomendada."},
+        {"Arquivo": "Modelo", "Para quê": "Conferir fato/dimensões; no Power BI, use os arquivos Parquet da pasta modelo."},
+        {"Arquivo": "Dados e qualidade (Silver)", "Para quê": "Conferência técnica das tabelas tratadas."},
+    ])
+    linha = lv.tabela(ws, linha + 1, pacote)
+    lv.faixa(ws, linha, "LIMITES DESTA ANÁLISE", 10)
+    limites = [
+        "Os números valem para o período e a cobertura declarados na Visão Executiva.",
+        "Hipótese não é causa: valide com a área antes de investir ou mudar processo.",
+        "Previsão só aparece quando há alvo declarado e validação fora da amostra (aba Inteligência Preditiva).",
+    ]
+    for i, texto in enumerate(limites, start=linha + 1):
+        ws.merge_range(i, 0, i, 9, f"• {texto}", lv.nota)
+        ws.set_row(i, 30)
 
 
 def _gerar_insights_negocio(c):
@@ -1486,45 +1820,6 @@ def _periodo_incompleto(c, regra, coluna_periodo, periodo_final):
         return ano if periodo_txt == ano and (data_fim.month < 12 or data_fim.day < 31) else None
     return None
 
-
-def _insights_negocio(lv, c):
-    ws = lv.aba(ABAS[4], "DESCOBERTAS E OPORTUNIDADES",
-                "Evidências observadas, limites de interpretação e perguntas para orientar decisões.", 10,
-                [26, 15, 24, 15, 24, 15, 24, 15, 20, 20])
-    ws.freeze_panes(3, 0)
-    linha = 3
-    lv.faixa(ws, linha, "O QUE OS RESULTADOS MOSTRAM", 10)
-    achados = _gerar_insights_negocio(c)
-    if achados:
-        for i, texto in enumerate(achados, start=linha + 1):
-            ws.merge_range(i, 0, i, 9, f"• {texto}", lv.fmt("texto", bg_color=VERDE_CLARO if i % 2 else "#F3F5F8",
-                                                               font_size=11, indent=1, valign="vcenter"))
-            ws.set_row(i, 40)
-        linha += len(achados) + 2
-    else:
-        ws.merge_range(linha + 1, 0, linha + 1, 9,
-                       "Não há relatórios de negócio configurados. Declare indicadores e análises por período ou segmento para identificar descobertas.",
-                       lv.nota)
-        linha += 3
-    lv.faixa(ws, linha, "PERGUNTAS PARA A TOMADA DE DECISÃO", 10)
-    perguntas = c["projeto"].get("perguntas_negocio") or []
-    if perguntas:
-        for i, pergunta in enumerate(perguntas[:8], start=linha + 1):
-            ws.merge_range(i, 0, i, 9, f"?  {pergunta}", lv.fmt("texto", bg_color=AZUL_CLARO, font_size=11, indent=1))
-            ws.set_row(i, 32)
-    else:
-        ws.merge_range(linha + 1, 0, linha + 1, 9,
-                       "Declare perguntas de negócio junto ao contrato do projeto para direcionar próximas análises.", lv.nota)
-    linha += len(perguntas[:8]) + 2
-    lv.faixa(ws, linha, "COMO INTERPRETAR", 10)
-    limites = [
-        "Os resultados dependem da cobertura do período e das regras declaradas para cada métrica.",
-        "Diferença entre grupos ou variáveis indica associação; não prova que uma característica causou o resultado.",
-        "Não há recomendação automática de ação sem contexto operacional, metas, custos e validação da área responsável.",
-    ]
-    for i, texto in enumerate(limites, start=linha + 1):
-        ws.merge_range(i, 0, i, 9, f"• {texto}", lv.nota)
-        ws.set_row(i, 28)
 
 
 def _sem_previsao_declarada(lv, c):
@@ -1876,7 +2171,7 @@ def _ml(lv, c):
     for i, (rotulo, valor, tipo) in enumerate(r["indicadores"]):
         col = i * 3
         ws.merge_range(7, col, 7, col + 2, rotulo, f_rot)
-        num = FORMATO_EXCEL["moeda"] if tipo == "moeda" else ("0%" if tipo == "percentual" else "#.##0,00")
+        num = FORMATO_EXCEL["moeda"] if tipo == "moeda" else ("0%" if tipo == "percentual" else "[$-416]#,##0.00")
         f_val = lv.fmt("texto", bold=True, font_size=18, font_color=NAVY, border=0, bg_color="#F3F5F8",
                        align="center", num_format=num)
         ws.merge_range(8, col, 8, col + 2, "", f_val)
@@ -2017,12 +2312,23 @@ def escrever_relatorio_completo(contexto, caminho):
                 resultado_ml = {"erro": f"erro inesperado ({type(erro).__name__}: {erro})", "alvo": ml_cfg.get("alvo")}
         contexto = {**contexto, "_ml": resultado_ml}
         contexto["resultado"]["ml"] = {k: resultado_ml.get(k) for k in ("alvo", "titulo", "frase", "erro")}
+    try:
+        from motor_lake.analise_descritiva import analisar
+        contexto = {**contexto, "_analise": analisar(contexto)}
+    except Exception as erro:  # noqa: BLE001 - análise extra nunca derruba o relatório
+        contexto = {**contexto, "_analise": None}
+        contexto["resultado"]["aviso_analise"] = f"{type(erro).__name__}: {erro}"
     lv = Livro(caminho)
     _visao_executiva(lv, contexto)
     _negocio(lv, contexto, "indicadores", ABAS[1], "INDICADORES DO NEGÓCIO")
-    _negocio(lv, contexto, "tendencias", ABAS[2], "TENDÊNCIAS E EVOLUÇÃO")
-    _negocio(lv, contexto, "segmentos", ABAS[3], "PRODUTOS E SEGMENTOS")
+    _, ws_t, linha_t = _negocio(lv, contexto, "tendencias", ABAS[2], "TENDÊNCIAS E EVOLUÇÃO")
+    _comparativos_tendencia(lv, contexto, ws_t, linha_t)
+    _, ws_s, linha_s = _negocio(lv, contexto, "segmentos", ABAS[3], "SEGMENTOS E RANKINGS")
+    _rankings_extra(lv, contexto, ws_s, linha_s)
+    _cruzamentos_distribuicao(lv, contexto)
     _insights_negocio(lv, contexto)
+    _qualidade_confianca(lv, contexto)
+    _como_ler(lv, contexto)
     _predicao_negocio(lv, contexto)
     _abas_detalhamento_negocio(lv, contexto)
     lv.wb.worksheets()[0].activate()

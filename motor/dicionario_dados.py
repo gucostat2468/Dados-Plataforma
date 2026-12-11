@@ -348,8 +348,8 @@ def _escrever_excel(cat: dict, dest: Path) -> Path | None:
     f_cab = f({"bold": True, "font_size": 10, "font_color": "#FFFFFF", "bg_color": "#1F3864", "border": 1, "border_color": "#D9D9D9", "align": "center", "valign": "vcenter"})
     f_txt = f({"font_size": 10, "border": 1, "border_color": "#D9D9D9", "valign": "vcenter", "text_wrap": True})
     f_txt_z = f({"font_size": 10, "border": 1, "border_color": "#D9D9D9", "valign": "vcenter", "text_wrap": True, "bg_color": "#F2F2F2"})
-    f_int = f({"font_size": 10, "border": 1, "border_color": "#D9D9D9", "valign": "vcenter", "num_format": "#.##0"})
-    f_int_z = f({"font_size": 10, "border": 1, "border_color": "#D9D9D9", "valign": "vcenter", "num_format": "#.##0", "bg_color": "#F2F2F2"})
+    f_int = f({"font_size": 10, "border": 1, "border_color": "#D9D9D9", "valign": "vcenter", "num_format": "[$-416]#,##0"})
+    f_int_z = f({"font_size": 10, "border": 1, "border_color": "#D9D9D9", "valign": "vcenter", "num_format": "[$-416]#,##0", "bg_color": "#F2F2F2"})
 
     # Aba 1: Tabelas
     ws1 = wb.add_worksheet("1. Tabelas")

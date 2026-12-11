@@ -78,6 +78,17 @@
 #
 # EVENTOS (opcional): caminho de um arquivo de eventos ou a lista no mesmo
 #   formato de regras/eventos.yaml. Viram colunas do calendário.
+#
+# ANÁLISE COMPLETA (opcional, no nível do projeto): o relatório completo gera
+#   rankings, comparativos, cruzamentos, distribuição e descobertas sozinho a
+#   partir dos relatórios declarados. A chave 'analise' só direciona:
+#   nome_exibicao: "Varejo Aurora"     # título que o leitor vê (sem snake_case)
+#   analise:
+#     destaques: [produto, uf]         # dimensões com ranking prioritário
+#     fluxo: {tabela: colaboradores, entrada: admissao, saida: desligamento,
+#             rotulo_entrada: Admitidos, rotulo_saida: Demitidos,
+#             recortes: [departamento, uf]}   # admitidos/demitidos/saldo/turnover
+#     qualidade: {limiar_verde: 90, limiar_ambar: 75}  # semáforo da nota 0-100
 # =====================================================================
 
 
@@ -85,6 +96,9 @@
 # PROJETO 1 - Varejo Aurora (vendas)
 # =====================================================================
 aurora_vendas:
+  nome_exibicao: Varejo Aurora
+  analise:
+    destaques: [produto, uf, categoria]
   descricao: Vendas e atendimento da Varejo Aurora - ERP (Excel), cadastros (Excel) e SAC (banco de dados)
   limite_quarentena_pct: 2
   eventos: regras/eventos.yaml
@@ -613,6 +627,9 @@ aurora_crm:
 
 # Projeto demonstrativo: e-commerce ficticio de eletronicos (>60 mil linhas)
 ecommerce_eletronicos:
+  nome_exibicao: E-commerce de Eletrônicos
+  analise:
+    destaques: [produto, uf, categoria]
   descricao: Base sintetica de pedidos de um e-commerce ficticio de eletronicos
   limite_quarentena_pct: 1
   eventos: regras/eventos.yaml

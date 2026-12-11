@@ -285,12 +285,13 @@ def test_relatorio_completo_contem_somente_analise_de_negocio(tmp_path: Path):
 
     workbook = load_workbook(caminho, read_only=False)
     assert workbook.sheetnames == [
-        "1. Visão Executiva", "2. Indicadores", "3. Tendências", "4. Segmentos",
-        "5. Insights e Oportunidades", "6. Inteligência Preditiva",
+        "1. Visão Executiva", "2. Indicadores", "3. Tendências", "4. Segmentos e Rankings",
+        "5. Cruzamentos e Distribuição", "6. Descobertas e Soluções",
+        "7. Qualidade e Confiança", "8. Como Ler e Glossário", "9. Inteligência Preditiva",
     ]
     assert len(workbook["3. Tendências"]._charts) == 2
     assert len(workbook["3. Tendências"]._charts[1].ser) == 2
-    assert workbook["4. Segmentos"]._charts
+    assert workbook["4. Segmentos e Rankings"]._charts
     assert "Estrela" not in " ".join(workbook.sheetnames)
 
 
@@ -478,7 +479,7 @@ def test_ano_em_tendencia_e_exibido_sem_decimal(tmp_path: Path):
     aba = load_workbook(caminho, data_only=True)["3. Tendências"]
     linha_ano = next(linha for linha in range(1, aba.max_row + 1)
                      if aba.cell(linha, 1).value == 2019)
-    assert aba.cell(linha_ano, 1).number_format == "#.##0"  # pt-BR explícito
+    assert aba.cell(linha_ano, 1).number_format == "[$-416]#,##0"  # pt-BR explícito
     assert aba.cell(linha_ano + 1, 1).value == 2020
     assert aba.cell(linha_ano + 2, 1).value is None
 

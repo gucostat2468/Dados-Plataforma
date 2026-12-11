@@ -1,0 +1,512 @@
+"""Motor de análise descritiva genérico e configurável dos relatórios Gold.
+
+A partir dos relatórios declarados do projeto (dimensões, medidas e datas já
+configuradas), gera automaticamente: rankings com participação e
+concentração, séries temporais com comparativos (mês anterior, mesmo mês do
+ano anterior, média móvel), cruzamentos, distribuição robusta, leitura de
+eventos do calendário e fluxo de entrada/saída (ex.: admitidos/demitidos).
+Nenhuma regra de um domínio mora aqui: templates de domínio são configuração
+no YAML do projeto, na chave opcional ``analise``:
+
+    analise:
+      destaques: [produto, uf]            # dimensões que merecem ranking primeiro
+      fluxo:                              # entrada/saída (RH e afins)
+        tabela: colaboradores
+        entrada: admissao
+        saida: desligamento
+        rotulo_entrada: Admitidos
+        rotulo_saida: Demitidos
+        recortes: [departamento, uf]
+      qualidade:
+        limiar_verde: 90
+        limiar_ambar: 75
+
+Sem a chave, o automático já entrega a análise completa a partir dos
+relatórios declarados; o fluxo também é detectado quando a tabela tem o par
+admissão/desligamento (ou contratação/demissão).
+
+Toda descoberta separa fato (número), interpretação (hipótese, sem inventar
+causa) e recomendação acionável, com impacto estimado para ranquear.
+"""
+import numpy as np
+import pandas as pd
+
+from motor_lake import config as cfg
+from motor_lake.design import rotulo_valor
+from motor_lake.excel_saida import _legivel
+
+MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
+
+
+def fmt_valor(valor, formato="decimal"):
+    if valor is None or (isinstance(valor, float) and np.isnan(valor)):
+        return "—"
+    if formato == "moeda":
+        texto = f"{abs(valor):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        return f"{'-' if valor < 0 else ''}R$ {texto}"
+    if formato == "percentual":
+        return f"{valor * 100:.1f}%".replace(".", ",")
+    if formato == "inteiro":
+        return f"{valor:,.0f}".replace(",", ".")
+    return f"{valor:,.1f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def fmt_pct(valor, sinal=False):
+    if valor is None or (isinstance(valor, float) and np.isnan(valor)):
+        return "—"
+    texto = f"{abs(valor) * 100:.1f}%".replace(".", ",")
+    if valor < 0:
+        return f"-{texto}"
+    return f"+{texto}" if sinal else texto
+
+
+def _grupos(regra):
+    return [str(x).rsplit(".", 1)[-1] for x in cfg._lista(regra.get("agrupar_por"))]
+
+
+def _medida_principal(regra, df, formatos):
+    if regra.get("principal") in df:
+        return regra["principal"]
+    em_reais = [m for m, f in formatos.items() if f == "moeda" and m in df]
+    return (em_reais or [m for m in formatos if m in df] or [None])[0]
+
+
+def _soma(regra, medida):
+    cm = (regra.get("medidas") or {}).get(medida) or {}
+    return bool(cm.get("soma") or cm.get("contagem") or cm.get("distintos"))
+
+
+def _eh_tempo(coluna):
+    return coluna in ("ano_mes", "data", "ano", "mes", "trimestre") or "ano_mes" in coluna
+
+
+# ------------------------------------------------------------------ score
+
+def score_qualidade(contexto):
+    """Nota 0–100 com componentes auditáveis (não é caixa-preta)."""
+    projeto = contexto["projeto"]
+    cfg_q = (projeto.get("analise") or {}).get("qualidade") or {}
+    tabelas = contexto["resultado"].get("tabelas") or {}
+    chegaram = sum(r.get("linhas_bronze", 0) for r in tabelas.values())
+    aproveitadas = sum(r.get("linhas_silver", 0) for r in tabelas.values())
+    duplicadas = sum(r.get("duplicadas", 0) for r in tabelas.values())
+    quarentena = sum(r.get("quarentena", 0) for r in tabelas.values())
+    qualidade = contexto.get("qualidade") or []
+    preenchidos = [q.get("preenchido_pct") for q in qualidade
+                   if isinstance(q.get("preenchido_pct"), (int, float))]
+    validacoes = contexto["resultado"].get("validacoes") or []
+    componentes = []
+    def nota_pct(parte, todo):
+        return round(100 * parte / todo, 1) if todo else 100.0
+    componentes.append(("Cobertura", "linhas aproveitadas ÷ linhas recebidas",
+                        nota_pct(aproveitadas, chegaram), 30))
+    componentes.append(("Completude", "preenchimento médio das colunas",
+                        round(float(np.mean(preenchidos)), 1) if preenchidos else 100.0, 20))
+    componentes.append(("Sem duplicidade", "1 − duplicadas ÷ recebidas",
+                        nota_pct(chegaram - duplicadas, chegaram), 15))
+    componentes.append(("Dentro das regras", "1 − separadas para revisão ÷ recebidas",
+                        nota_pct(chegaram - quarentena, chegaram), 20))
+    componentes.append(("Reconciliação", "validações aprovadas (Silver × Gold, grão, ligações)",
+                        nota_pct(sum(1 for _, _, ok in validacoes if ok), len(validacoes)), 15))
+    pesos = cfg_q.get("pesos") or {}
+    componentes = [(nome, como, nota, float(pesos.get(nome, peso)))
+                   for nome, como, nota, peso in componentes]
+    total_peso = sum(p for *_, p in componentes) or 1
+    nota = round(sum(n * p for _, _, n, p in componentes) / total_peso, 1)
+    return {
+        "nota": nota, "componentes": componentes,
+        "chegaram": chegaram, "aproveitadas": aproveitadas,
+        "duplicadas": duplicadas, "quarentena": quarentena,
+        "cobertura": aproveitadas / chegaram if chegaram else 1.0,
+        "limiar_verde": float(cfg_q.get("limiar_verde", 90)),
+        "limiar_ambar": float(cfg_q.get("limiar_ambar", 75)),
+    }
+
+
+# ------------------------------------------------------------------ rankings
+
+def rankings(contexto):
+    """Ranking por dimensão declarada: participação, concentração, extremos, oportunidade."""
+    projeto = contexto["projeto"]
+    destaques = [str(d).rsplit(".", 1)[-1]
+                 for d in cfg._lista((projeto.get("analise") or {}).get("destaques"))]
+    saida = []
+    for nome, (df, formatos) in contexto.get("relatorios", {}).items():
+        regra = (projeto.get("relatorios") or {}).get(nome, {})
+        grupos = _grupos(regra)
+        if len(grupos) != 1 or _eh_tempo(grupos[0]) or grupos[0] not in df or len(df) < 2:
+            continue
+        medida = _medida_principal(regra, df, formatos)
+        if not medida or not _soma(regra, medida):
+            continue
+        dados = df[[grupos[0], medida]].copy()
+        dados[medida] = pd.to_numeric(dados[medida], errors="coerce")
+        dados = dados.dropna(subset=[medida]).groupby(grupos[0], dropna=False)[medida].sum()
+        dados = dados.sort_values(ascending=False)
+        total = float(dados.sum())
+        if total <= 0:
+            continue
+        tabela = pd.DataFrame({
+            _legivel(grupos[0]): [rotulo_valor(v) for v in dados.index],
+            _legivel(medida): dados.values,
+            "Participação": dados.values / total,
+            "Acumulado": np.cumsum(dados.values) / total,
+        })
+        oportunidade = _oportunidade(df, grupos[0], medida, formatos)
+        saida.append({
+            "relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome),
+            "dimensao": grupos[0], "medida": medida, "formato": formatos.get(medida, "decimal"),
+            "tabela": tabela, "total": total, "destaque": grupos[0] in destaques,
+            "top3_share": float(dados.head(3).sum() / total),
+            "oportunidade": oportunidade,
+        })
+    saida.sort(key=lambda r: (not r["destaque"], -len(r["tabela"])))
+    return saida
+
+
+def _oportunidade(df, dimensao, medida, formatos):
+    """Item com valor médio alto e volume baixo: potencial, não certeza."""
+    numericas = [c for c in df.columns if c != dimensao and c != medida
+                 and pd.api.types.is_numeric_dtype(df[c])]
+    volume = next((c for c in numericas if any(k in c for k in
+                   ("unidade", "quantidade", "pedido", "cliente", "resposta", "chamado"))), None)
+    if not volume or len(df) < 4:
+        return None
+    dados = df[[dimensao, medida, volume]].copy()
+    for c in (medida, volume):
+        dados[c] = pd.to_numeric(dados[c], errors="coerce")
+    dados = dados.dropna().groupby(dimensao, dropna=False).sum(numeric_only=True)
+    dados = dados[dados[volume] > 0]
+    if len(dados) < 4:
+        return None
+    dados["medio"] = dados[medida] / dados[volume]
+    dados["share"] = dados[medida] / dados[medida].sum()
+    candidatos = dados[(dados["medio"] >= dados["medio"].median())
+                       & (dados["share"] <= dados["share"].median())]
+    if candidatos.empty:
+        return None
+    nome = candidatos["medio"].idxmax()
+    return {"item": rotulo_valor(nome), "medio": float(candidatos.loc[nome, "medio"]),
+            "share": float(candidatos.loc[nome, "share"]), "volume": volume}
+
+
+# ------------------------------------------------------------------ tendências
+
+def tendencias(contexto):
+    """Série mensal/anual com variação, mesmo período do ano anterior e média móvel."""
+    projeto = contexto["projeto"]
+    saida = []
+    for nome, (df, formatos) in contexto.get("relatorios", {}).items():
+        regra = (projeto.get("relatorios") or {}).get(nome, {})
+        grupos = _grupos(regra)
+        if not grupos or not _eh_tempo(grupos[0]) or grupos[0] not in df:
+            continue
+        medida = _medida_principal(regra, df, formatos)
+        if not medida or (len(grupos) > 1 and not _soma(regra, medida)):
+            continue
+        serie = df.groupby(grupos[0], dropna=False)[medida].sum(min_count=1).dropna()
+        ordem = pd.to_datetime(serie.index.astype(str), errors="coerce")
+        if ordem.notna().all():
+            serie = serie.iloc[ordem.argsort()]
+        else:
+            serie = serie.sort_index()
+        if len(serie) < 2:
+            continue
+        valores = serie.astype(float)
+        variacao = valores.pct_change()
+        # mesmo período do ano anterior: 12 meses atrás (ou 1 ano, se anual)
+        passo = 12 if grupos[0] == "ano_mes" else 1
+        variacao_ano = valores.pct_change(passo) if len(valores) > passo else pd.Series(dtype=float)
+        tabela = pd.DataFrame({
+            "Período": [rotulo_valor(v) for v in valores.index],
+            _legivel(medida): valores.values,
+            "Variação no período": variacao.values,
+            "Vs. mesmo período do ano anterior": (variacao_ano.reindex(valores.index).values
+                                                 if len(variacao_ano) else [np.nan] * len(valores)),
+            "Média móvel (3 períodos)": valores.rolling(3, min_periods=1).mean().values,
+        })
+        saida.append({
+            "relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome),
+            "medida": medida, "formato": formatos.get(medida, "decimal"),
+            "tabela": tabela, "serie": valores,
+            "crescimento_total": (float(valores.iloc[-1] / valores.iloc[0] - 1)
+                                  if valores.iloc[0] else None),
+        })
+    return saida
+
+
+# ------------------------------------------------------------------ cruzamentos e distribuição
+
+def cruzamentos(contexto, limite=4):
+    """Dimensão × dimensão: melhor combinação e concentração."""
+    projeto = contexto["projeto"]
+    saida = []
+    for nome, (df, formatos) in contexto.get("relatorios", {}).items():
+        regra = (projeto.get("relatorios") or {}).get(nome, {})
+        grupos = [g for g in _grupos(regra) if not _eh_tempo(g)]
+        if len(grupos) != 2 or any(g not in df for g in grupos) or len(df) < 4:
+            continue
+        medida = _medida_principal(regra, df, formatos)
+        if not medida or not _soma(regra, medida):
+            continue
+        dados = df[grupos + [medida]].copy()
+        dados[medida] = pd.to_numeric(dados[medida], errors="coerce")
+        dados = dados.dropna(subset=[medida]).sort_values(medida, ascending=False)
+        total = float(dados[medida].sum())
+        if total <= 0:
+            continue
+        tabela = dados.head(15).copy()
+        tabela["Participação"] = tabela[medida] / total
+        for g in grupos:
+            tabela[g] = tabela[g].map(rotulo_valor)
+        tabela.columns = [_legivel(c) if c != "Participação" else c for c in tabela.columns]
+        saida.append({"titulo": regra.get("titulo") or _legivel(nome), "grupos": grupos,
+                      "medida": medida, "formato": formatos.get(medida, "decimal"),
+                      "tabela": tabela, "total": total,
+                      "melhor": dados.iloc[0], "share_melhor": float(dados.iloc[0][medida] / total)})
+        if len(saida) >= limite:
+            break
+    return saida
+
+
+def distribuicoes(contexto):
+    """Distribuição robusta das medidas numéricas do Silver (mediana/quartis)."""
+    projeto = contexto["projeto"]
+    linhas = []
+    for nt, df in (contexto.get("silver") or {}).items():
+        colunas_cfg = ((projeto.get("tabelas") or {}).get(nt) or {}).get("colunas") or {}
+        for coluna, c in colunas_cfg.items():
+            c = c or {}
+            if c.get("tipo") not in ("numero", "inteiro") or coluna not in df:
+                continue
+            if any(k in coluna.split("_") for k in ("id", "codigo", "cod")):
+                continue
+            serie = pd.to_numeric(df[coluna], errors="coerce").dropna()
+            if len(serie) < 10 or serie.nunique() < 3:
+                continue
+            q1, mediana, q3 = serie.quantile([0.25, 0.5, 0.75])
+            iqr = q3 - q1
+            atipicos = int(((serie < q1 - 3 * iqr) | (serie > q3 + 3 * iqr)).sum()) if iqr > 0 else 0
+            linhas.append({
+                "Tabela": _legivel(nt), "Medida": _legivel(coluna), "Registros": len(serie),
+                "Mínimo": float(serie.min()), "Metade do meio começa em": float(q1),
+                "Mediana (valor típico)": float(mediana), "Metade do meio termina em": float(q3),
+                "Máximo": float(serie.max()), "Média": float(serie.mean()),
+                "Valores muito fora do padrão": atipicos,
+                "_moeda": any(k in coluna for k in ("valor", "preco", "salario", "custo", "receita")),
+            })
+    return pd.DataFrame(linhas)
+
+
+# ------------------------------------------------------------------ fluxo (RH)
+
+_PARES_FLUXO = [("admissao", "desligamento"), ("contratacao", "demissao"),
+                ("data_admissao", "data_desligamento"), ("entrada", "saida")]
+
+
+def fluxo(contexto):
+    """Entrada × saída por ano e recorte (admitidos/demitidos, saldo, turnover)."""
+    projeto = contexto["projeto"]
+    cfg_fluxo = (projeto.get("analise") or {}).get("fluxo") or {}
+    silver = contexto.get("silver") or {}
+    tabela = cfg_fluxo.get("tabela")
+    if not tabela:  # detecção pelo par de colunas conhecido
+        for nt, df in silver.items():
+            for entrada, saida_ in _PARES_FLUXO:
+                if entrada in df.columns and saida_ in df.columns:
+                    tabela, cfg_fluxo = nt, {"entrada": entrada, "saida": saida_}
+                    break
+            if tabela:
+                break
+    if not tabela or tabela not in silver:
+        return None
+    df = silver[tabela]
+    entrada, saida_ = cfg_fluxo.get("entrada"), cfg_fluxo.get("saida")
+    if entrada not in df.columns:
+        return None
+    rot_e = cfg_fluxo.get("rotulo_entrada", "Entradas")
+    rot_s = cfg_fluxo.get("rotulo_saida", "Saídas")
+    datas_e = pd.to_datetime(df[entrada], errors="coerce")
+    datas_s = (pd.to_datetime(df[saida_], errors="coerce") if saida_ in df.columns
+               else pd.Series(pd.NaT, index=df.index))
+    anos = sorted({int(a) for a in pd.concat([datas_e, datas_s]).dropna().dt.year
+                   if 1950 <= a <= 2100})
+    if not anos:
+        return None
+    linhas, quadro = [], 0
+    for ano in anos:
+        entraram = int((datas_e.dt.year == ano).sum())
+        sairam = int((datas_s.dt.year == ano).sum())
+        quadro_antes = quadro
+        # quadro no início do ano: entrou antes e ainda não saiu
+        quadro_antes = int(((datas_e.dt.year < ano)
+                            & (datas_s.isna() | (datas_s.dt.year >= ano))).sum())
+        quadro = quadro_antes + entraram - sairam
+        medio = (quadro_antes + quadro) / 2
+        linhas.append({"Ano": ano, rot_e: entraram, rot_s: sairam,
+                       "Saldo": entraram - sairam, "Quadro no fim do ano": quadro,
+                       "Rotatividade (saídas ÷ quadro médio)": sairam / medio if medio else np.nan})
+    por_ano = pd.DataFrame(linhas)
+    recortes = {}
+    for recorte in cfg._lista(cfg_fluxo.get("recortes")) or [
+            c for c in ("departamento", "area", "uf", "cidade", "cargo") if c in df.columns][:2]:
+        if recorte not in df.columns:
+            continue
+        base = pd.DataFrame({"grupo": df[recorte].map(rotulo_valor),
+                             "entrou": datas_e.notna(), "saiu": datas_s.notna()})
+        agg = base.groupby("grupo").agg(**{rot_e: ("entrou", "sum"), rot_s: ("saiu", "sum")})
+        agg["Saldo"] = agg[rot_e] - agg[rot_s]
+        agg["Quadro atual"] = agg[rot_e] - agg[rot_s]
+        recortes[_legivel(recorte)] = agg.sort_values(rot_s, ascending=False).reset_index() \
+            .rename(columns={"grupo": _legivel(recorte)})
+    return {"tabela": tabela, "rotulo_entrada": rot_e, "rotulo_saida": rot_s,
+            "por_ano": por_ano, "recortes": recortes,
+            "ativos": int(datas_s.isna().sum()), "total": len(df)}
+
+
+# ------------------------------------------------------------------ eventos
+
+def eventos(contexto):
+    """Média por dia em evento × fora de evento, pela medida principal do fato."""
+    calendario = contexto.get("calendario")
+    if calendario is None or not len(calendario) or "evento_principal" not in calendario:
+        return None
+    projeto = contexto["projeto"]
+    for nome, (df, formatos) in contexto.get("relatorios", {}).items():
+        regra = (projeto.get("relatorios") or {}).get(nome, {})
+        if "evento_principal" not in _grupos(regra):
+            continue
+        medida = _medida_principal(regra, df, formatos)
+        if not medida:
+            continue
+        return {"titulo": regra.get("titulo") or _legivel(nome), "tabela": df,
+                "medida": medida, "formato": formatos.get(medida, "decimal")}
+    return None
+
+
+# ------------------------------------------------------------------ descobertas
+
+def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
+    """Top descobertas ranqueadas por impacto: fato, hipótese e recomendação."""
+    achados = []
+    def add(titulo, fato, hipotese, recomendacao, impacto):
+        achados.append({"titulo": titulo, "fato": fato, "hipotese": hipotese,
+                        "recomendacao": recomendacao, "impacto": round(float(impacto), 1)})
+    triviais = {"status", "situacao", "evento_principal", "classificacao", "tipo_evento"}
+    for r in [x for x in ranks if x["dimensao"] not in triviais][:6]:
+        tab, dim, med = r["tabela"], _legivel(r["dimensao"]).lower(), _legivel(r["medida"]).lower()
+        lider, ultimo = tab.iloc[0], tab.iloc[-1]
+        add(f"{lider.iloc[0]} lidera em {med}",
+            f"{lider.iloc[0]} responde por {fmt_pct(lider['Participação'])} de {med} "
+            f"({fmt_valor(lider.iloc[1], r['formato'])} de {fmt_valor(r['total'], r['formato'])}); "
+            f"os 3 primeiros somam {fmt_pct(r['top3_share'])}.",
+            "Concentração alta pode ser força (foco) ou risco (dependência de poucos itens) — "
+            "o dado sozinho não diz qual dos dois.",
+            f"Proteja o líder (estoque, preço, exposição) e defina um plano para reduzir a "
+            f"dependência se os 3 primeiros passarem de 70%.",
+            40 + 60 * float(lider["Participação"]))
+        if len(tab) >= 4 and float(ultimo["Participação"]) < 0.02:
+            add(f"{ultimo.iloc[0]} quase não aparece em {med}",
+                f"{ultimo.iloc[0]} é o menor {dim}: {fmt_valor(ultimo.iloc[1], r['formato'])} "
+                f"({fmt_pct(ultimo['Participação'])} do total).",
+                "Pode ser item novo, mal exposto, caro para o público ou simplesmente sem demanda.",
+                "Decida com a área: investir em exposição/preço por um período de teste ou "
+                "descontinuar para liberar capital e atenção.",
+                25 + 30 * (1 - float(ultimo["Participação"])))
+        if r["oportunidade"]:
+            op = r["oportunidade"]
+            add(f"Oportunidade: {op['item']}",
+                f"{op['item']} tem valor médio alto ({fmt_valor(op['medio'], r['formato'])} por "
+                f"{_legivel(op['volume']).lower()}) mas só {fmt_pct(op['share'])} de participação.",
+                "Quem compra, paga bem; o gargalo parece ser alcance/volume, não preço — "
+                "hipótese a validar com a área comercial.",
+                "Teste exposição, mídia ou condição comercial para esse item e meça por 30–60 dias "
+                "antes de escalar o investimento.",
+                55)
+    for t in tends[:4]:
+        serie, med = t["serie"], _legivel(t["medida"]).lower()
+        if len(serie) >= 3:
+            ultimo, anterior = float(serie.iloc[-1]), float(serie.iloc[-2])
+            var = ultimo / anterior - 1 if anterior else None
+            if var is not None and abs(var) >= 0.05:
+                direcao = "subiu" if var > 0 else "caiu"
+                add(f"{_legivel(t['medida'])} {direcao} {fmt_pct(abs(var))} no último período",
+                    f"{rotulo_valor(serie.index[-1])} fechou em {fmt_valor(ultimo, t['formato'])}, "
+                    f"contra {fmt_valor(anterior, t['formato'])} em {rotulo_valor(serie.index[-2])}.",
+                    "Pode ser sazonalidade, evento do calendário, preço/promoção ou mudança real "
+                    "de demanda; compare com o mesmo período do ano anterior antes de concluir.",
+                    "Confirme se o período está completo e cruze com o calendário de eventos; "
+                    "se a variação se repetir por 2–3 períodos, trate como tendência e ajuste meta/estoque.",
+                    45 + min(abs(var), 1) * 50)
+        if t["crescimento_total"] is not None and abs(t["crescimento_total"]) >= 0.2 and len(serie) >= 6:
+            add(f"Trajetória de {med}: {fmt_pct(t['crescimento_total'], sinal=True)} no período analisado",
+                f"De {fmt_valor(float(serie.iloc[0]), t['formato'])} ({rotulo_valor(serie.index[0])}) "
+                f"para {fmt_valor(float(serie.iloc[-1]), t['formato'])} ({rotulo_valor(serie.index[-1])}).",
+                "A média móvel de 3 períodos na aba Tendências mostra se é movimento consistente "
+                "ou um pico isolado.",
+                "Use a média móvel para planejar (não o pico) e registre o que mudou no período "
+                "para repetir o que funcionou.",
+                50)
+    for cz in cruzes[:3]:
+        melhor = cz["melhor"]
+        combo = " + ".join(rotulo_valor(melhor[g]) for g in cz["grupos"])
+        add(f"Melhor combinação: {combo}",
+            f"{combo} concentra {fmt_pct(cz['share_melhor'])} de {_legivel(cz['medida']).lower()} "
+            f"({fmt_valor(float(melhor[cz['medida']]), cz['formato'])}).",
+            "Combinações fortes costumam indicar onde o público e a oferta se encontram; "
+            "não prova que replicar a combinação em outro recorte dê o mesmo resultado.",
+            "Replique a combinação em um recorte parecido como teste controlado e compare.",
+            35 + 50 * cz["share_melhor"])
+    if fluxo_dados:
+        por_ano = fluxo_dados["por_ano"]
+        rot_e, rot_s = fluxo_dados["rotulo_entrada"], fluxo_dados["rotulo_saida"]
+        if len(por_ano):
+            ultimo = por_ano.iloc[-1]
+            add(f"Quadro {'cresceu' if ultimo['Saldo'] >= 0 else 'encolheu'} em {int(ultimo['Ano'])}",
+                f"{rot_e}: {int(ultimo[rot_e])}; {rot_s}: {int(ultimo[rot_s])}; "
+                f"saldo {int(ultimo['Saldo']):+d}; quadro no fim do ano: {int(ultimo['Quadro no fim do ano'])}; "
+                f"rotatividade de {fmt_pct(ultimo.iloc[-1])}.",
+                "Saldo positivo com rotatividade alta indica reposição intensa, não necessariamente crescimento saudável.",
+                "Cruze as saídas por departamento/tempo de casa e ataque a causa das saídas "
+                "antes de acelerar contratações.",
+                60)
+            pior = por_ano.loc[por_ano.iloc[:, -1].idxmax()]
+            if len(por_ano) > 1 and float(pior.iloc[-1]) > 0.2:
+                add(f"Rotatividade mais alta em {int(pior['Ano'])}: {fmt_pct(pior.iloc[-1])}",
+                    f"Foram {int(pior[rot_s])} {rot_s.lower()} num quadro médio de "
+                    f"{pior[rot_s] / pior.iloc[-1]:.0f} pessoas.",
+                    "Anos de rotatividade alta costumam coincidir com reestruturação, mercado aquecido "
+                    "ou problema de gestão — o dado aponta onde olhar, não o motivo.",
+                    "Faça entrevistas de desligamento estruturadas e compare com o mercado do setor.",
+                    55)
+    if score["nota"] < score["limiar_verde"]:
+        add(f"Qualidade do dado em {score['nota']:.0f}/100: leia com ressalva",
+            f"Analisamos {score['aproveitadas']} de {score['chegaram']} linhas "
+            f"({fmt_pct(score['cobertura'])}); {score['quarentena']} ficaram separadas para revisão "
+            f"e {score['duplicadas']} eram duplicadas.",
+            "Se as linhas de fora forem diferentes das que entraram, os números podem estar "
+            "enviesados para o perfil que preenche melhor.",
+            "Corrija os principais motivos no relatório de erros e rode de novo; acompanhe a nota por execução.",
+            70 if score["nota"] < score["limiar_ambar"] else 45)
+    # dedup por título, maior impacto primeiro
+    vistos, unicos = set(), []
+    for a in sorted(achados, key=lambda x: -x["impacto"]):
+        if a["titulo"] not in vistos:
+            vistos.add(a["titulo"])
+            unicos.append(a)
+    return unicos
+
+
+def analisar(contexto):
+    """Pacote completo da análise descritiva para o relatório."""
+    score = score_qualidade(contexto)
+    ranks = rankings(contexto)
+    tends = tendencias(contexto)
+    cruzes = cruzamentos(contexto)
+    fluxo_dados = fluxo(contexto)
+    return {
+        "score": score, "rankings": ranks, "tendencias": tends,
+        "cruzamentos": cruzes, "distribuicoes": distribuicoes(contexto),
+        "fluxo": fluxo_dados, "eventos": eventos(contexto),
+        "descobertas": descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score),
+    }
