@@ -1,0 +1,65 @@
+# Feriados nacionais brasileiros, declarativos. Um projeto soma este
+# calendário com:  eventos: {herdar: regras/eventos.yaml, feriados_br: true}
+# Feriado estadual/municipal entra como evento do próprio projeto
+# (sobrescrevendo pelo nome ou adicionando), sem mexer neste arquivo.
+
+- evento: Confraternização Universal
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 1, dia: 1}
+
+- evento: Carnaval
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: pascoa, deslocamento_dias: -47}   # terça-feira de Carnaval
+
+- evento: Sexta-feira Santa
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: pascoa, deslocamento_dias: -2}
+
+- evento: Tiradentes
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 4, dia: 21}
+
+- evento: Dia do Trabalhador
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 5, dia: 1}
+
+- evento: Corpus Christi
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: pascoa, deslocamento_dias: 60}
+
+- evento: Independência do Brasil
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 9, dia: 7}
+
+- evento: Nossa Senhora Aparecida
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 10, dia: 12}
+
+- evento: Finados
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 11, dia: 2}
+
+- evento: Proclamação da República
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 11, dia: 15}
+
+- evento: Dia da Consciência Negra
+  tipo: feriado
+  prioridade: 5
+  vigencia: {de: 2024}   # feriado nacional desde 2024
+  regra: {tipo: data_fixa_anual, mes: 11, dia: 20}
+
+- evento: Natal (feriado)
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 12, dia: 25}

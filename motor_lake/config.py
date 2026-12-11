@@ -67,17 +67,41 @@ def normalizar_medidas(medidas) -> dict:
 
 
 def carregar_eventos(projeto, raiz_projeto) -> list:
+    """Eventos do projeto, com herança de calendário (Fase 4).
+
+    Formatos aceitos em 'eventos' no projetos.yaml:
+      eventos: regras/eventos.yaml            -> arquivo de eventos
+      eventos: [ {...}, {...} ]               -> lista inline
+      eventos:                                -> herda e sobrescreve
+        herdar: regras/eventos.yaml           # conjunto global/domínio
+        feriados_br: true                     # soma feriados nacionais
+        remover: [Black November]             # tira eventos herdados
+        eventos: [ {...} ]                    # sobrescreve pelo nome / adiciona
+    """
+    from transformacao.eventos import carregar_feriados_br, mesclar_eventos
+
+    def _ler(caminho):
+        p = Path(caminho)
+        if not p.is_absolute():
+            p = Path(raiz_projeto) / p
+        if not p.exists():
+            return []
+        return yaml.safe_load(p.read_text(encoding="utf-8")) or []
+
     ev_cfg = projeto.get("eventos")
     if not ev_cfg:
         return []
     if isinstance(ev_cfg, list):
         return ev_cfg
-    p = Path(ev_cfg)
-    if not p.is_absolute():
-        p = Path(raiz_projeto) / p
-    if not p.exists():
-        return []
-    return yaml.safe_load(p.read_text(encoding="utf-8")) or []
+    if isinstance(ev_cfg, str):
+        return _ler(ev_cfg)
+    if isinstance(ev_cfg, dict):
+        base = _ler(ev_cfg["herdar"]) if ev_cfg.get("herdar") else []
+        if ev_cfg.get("feriados_br"):
+            base = mesclar_eventos(base, carregar_feriados_br())
+        return mesclar_eventos(base, ev_cfg.get("eventos") or [],
+                               remover=ev_cfg.get("remover") or [])
+    return []
 
 
 def zona_de(valor, zonas) -> str:
