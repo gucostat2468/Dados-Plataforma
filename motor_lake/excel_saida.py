@@ -21,15 +21,15 @@ from datetime import datetime
 import pandas as pd
 
 from motor_lake import config as cfg
+from motor_lake.design import (AZUL, AZUL_CLARO, BORDA, CINZA_TEXTO, FORMATO_EXCEL,
+                               NAVY, ROTULOS_ESPECIAIS, configurar_pagina, filtro_legivel,
+                               nome_exibicao, rotulo_valor)
 
-FORMATO_EXCEL = {"moeda": "R$ #,##0.00", "percentual": "0.0%", "inteiro": "#,##0",
-                 "decimal": "#,##0.0", "data": "dd/mm/yyyy"}
 LIMITE_LINHAS_EXCEL = 1_000_000
 CARACTERES_PROIBIDOS = set('[]:*?/\\')   # o Excel não aceita estes no nome da aba
-ROTULOS_ESPECIAIS = {"ano_mes": "Ano-mês", "uf": "UF", "evento_principal": "Evento"}
 LINHA_CABECALHO = 5                      # 0 título, 1 explicação, 2 filtro, 3 link, 4 vazia
 
-AZUL, CINZA, ALERTA = "#1F4E78", "#5F6B7A", "#A04000"
+CINZA, ALERTA = CINZA_TEXTO, "#A04000"
 
 
 def _legivel(coluna):
@@ -66,31 +66,26 @@ def ordem_de_leitura(projeto, nomes):
     return sorted(nomes, key=lambda nr: (peso(nr), nomes.index(nr)))
 
 
-def _pagina(ws):
-    """Impressão/PDF: paisagem, cabe na largura de uma folha, sem linhas de grade."""
-    ws.hide_gridlines(2)
-    ws.set_landscape()
-    ws.set_paper(9)          # A4
-    ws.fit_to_pages(1, 0)    # 1 página de largura, quantas precisar de altura
-    ws.set_margins(left=0.5, right=0.5, top=0.6, bottom=0.6)
+def _pagina(ws, titulo=None):
+    configurar_pagina(ws, titulo)
 
 
 class _Estilos:
     def __init__(self, livro):
         f = livro.add_format
-        self.titulo = f({"bold": True, "font_size": 14, "font_color": AZUL})
+        self.titulo = f({"bold": True, "font_size": 16, "font_color": "#FFFFFF", "bg_color": NAVY, "valign": "vcenter", "indent": 1})
         self.texto = f({"font_color": CINZA})
         self.pequeno = f({"font_color": CINZA, "italic": True, "font_size": 9})
         self.link = f({"font_color": AZUL, "underline": 1, "valign": "top"})
         self.topo = f({"valign": "top"})
-        self.topo_int = f({"valign": "top", "num_format": "#,##0"})
-        self.cab = f({"bold": True, "font_color": "#FFFFFF", "bg_color": AZUL, "border": 1, "border_color": AZUL})
-        self.cab_num = f({"bold": True, "font_color": "#FFFFFF", "bg_color": AZUL, "align": "right",
-                          "border": 1, "border_color": AZUL})
+        self.topo_int = f({"valign": "top", "num_format": FORMATO_EXCEL["inteiro"]})
+        self.cab = f({"bold": True, "font_color": "#FFFFFF", "bg_color": NAVY, "border": 1, "border_color": BORDA, "align": "center", "valign": "vcenter", "text_wrap": True})
+        self.cab_num = f({"bold": True, "font_color": "#FFFFFF", "bg_color": NAVY, "align": "center", "valign": "vcenter", "text_wrap": True,
+                          "border": 1, "border_color": BORDA})
         self.quebra = f({"text_wrap": True, "valign": "top"})
         self.texto_direita = f({"align": "right", "bold": True})
-        self.cab_recuo = f({"bold": True, "font_color": "#FFFFFF", "bg_color": AZUL, "indent": 1,
-                            "border": 1, "border_color": AZUL})
+        self.cab_recuo = f({"bold": True, "font_color": "#FFFFFF", "bg_color": NAVY, "indent": 1,
+                            "border": 1, "border_color": BORDA})
         self.alerta = f({"font_color": ALERTA, "indent": 1})
         self.nao_informado = f({"font_color": "#8A94A3", "italic": True})
         self.numero = {nome: f({"num_format": fmt}) for nome, fmt in FORMATO_EXCEL.items()}
@@ -115,7 +110,9 @@ def escrever_livro_relatorios(relatorios, projeto, caminho, nome_projeto):
         # ----- Índice -----
         ws = livro.add_worksheet("Índice")
         _pagina(ws)
-        ws.write(0, 0, f"Relatórios - {projeto.get('descricao') or nome_projeto}", e.titulo)
+        ws.merge_range(0, 0, 0, 4, f"Relatórios — {nome_exibicao(projeto, nome_projeto)}", e.titulo)
+        ws.set_row(0, 32)
+        ws.set_tab_color(NAVY)
         ws.write(1, 0, f"Atualizado em {datetime.now():%d/%m/%Y %H:%M}. Clique no nome para abrir o relatório.", e.texto)
         cab = ["Nº", "Relatório", "O que mostra", "Filtro aplicado", "Linhas"]
         for j, c in enumerate(cab):
@@ -125,8 +122,9 @@ def escrever_livro_relatorios(relatorios, projeto, caminho, nome_projeto):
             df, _ = relatorios[nr]
             ws.write(3 + i, 0, i, e.topo)
             ws.write_url(3 + i, 1, f"internal:'{abas[nr]}'!A1", e.link, string=abas[nr])
-            ws.write(3 + i, 2, r.get("descricao") or "", e.quebra)
-            ws.write(3 + i, 3, _filtro_legivel(r.get("filtro")), e.topo)
+            ws.write(3 + i, 2, r.get("descricao") or "—", e.quebra)
+            ws.set_row(3 + i, 30)
+            ws.write(3 + i, 3, _filtro_legivel(r.get("filtro")) or "sem filtro", e.quebra)
             ws.write(3 + i, 4, len(df), e.topo_int)
         for j, largura in enumerate([5, 32, 62, 24, 8]):
             ws.set_column(j, j, largura)
@@ -138,10 +136,13 @@ def escrever_livro_relatorios(relatorios, projeto, caminho, nome_projeto):
             df, formatos = relatorios[nr]
             wsr = livro.add_worksheet(abas[nr])
             _pagina(wsr)
-            wsr.write(0, 0, abas[nr] if not r.get("titulo") else r["titulo"], e.titulo)
+            wsr.merge_range(0, 0, 0, max(len(df.columns) - 1, 3),
+                            (r.get("titulo") or abas[nr]).upper(), e.titulo)
+            wsr.set_row(0, 32)
+            wsr.set_tab_color(AZUL)
             wsr.write(1, 0, r.get("descricao") or "", e.texto)
             wsr.write(2, 0, f"Filtro: {_filtro_legivel(r.get('filtro')) or 'nenhum'}  ·  "
-                            f"Fonte: datalake/3_gold/{nome_projeto}", e.pequeno)
+                            "Fonte: dados tratados e publicados (camada Gold)", e.pequeno)
             wsr.write_url(3, 0, "internal:'Índice'!A1", e.link, string="← Voltar ao índice")
             zonas = projeto.get("zonas")
             if zonas and zonas["medida"] in df.columns:
@@ -157,10 +158,7 @@ def escrever_livro_relatorios(relatorios, projeto, caminho, nome_projeto):
 
 
 def _filtro_legivel(filtro):
-    """"status == 'Entregue'"  ->  "status = Entregue" """
-    if not filtro:
-        return ""
-    return str(filtro).replace("==", "=").replace("'", "").replace('"', "")
+    return filtro_legivel(filtro)
 
 
 def _escrever_tabela(ws, e, df, formatos, r):
@@ -179,9 +177,9 @@ def _escrever_tabela(ws, e, df, formatos, r):
                 else:
                     ws.write_number(i, j, float(v), e.numero.get(formatos[c]))
             elif pd.isna(v):
-                ws.write(i, j, "Não informado", e.nao_informado)
+                ws.write(i, j, rotulo_valor(v), e.nao_informado)
             else:
-                ws.write(i, j, str(v))
+                ws.write(i, j, rotulo_valor(v))
         if base:
             pequena = (getattr(linha, base["medida"], 0) or 0) < base["minimo"]
             if pequena:
@@ -250,7 +248,9 @@ def escrever_livro_modelo(dims, fatos, calendario, projeto, caminho):
         e = _Estilos(livro)
         ws = livro.add_worksheet("Índice")
         _pagina(ws)
-        ws.write(0, 0, "Star schema - o modelo que vai para o Power BI", e.titulo)
+        ws.merge_range(0, 0, 0, 4, "Modelo de dados — o que vai para o Power BI", e.titulo)
+        ws.set_row(0, 32)
+        ws.set_tab_color(NAVY)
         ws.write(1, 0, "No Power BI, use os arquivos .parquet da pasta modelo/ (mesmo conteúdo destas abas, "
                        "com o tipo de cada coluna garantido).", e.texto)
         ws.write(2, 0, "Os fatos ficam no centro; cada dimensão se liga ao fato pela chave sk_ "
@@ -276,6 +276,8 @@ def escrever_livro_modelo(dims, fatos, calendario, projeto, caminho):
                 continue
             df.to_excel(w, sheet_name=nome, index=False)
             wst = w.sheets[nome]
+            _pagina(wst, nome)
+            wst.set_tab_color(AZUL)
             wst.freeze_panes(1, 0)
             if len(df):
                 wst.autofilter(0, 0, len(df), max(len(df.columns) - 1, 0))

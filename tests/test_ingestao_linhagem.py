@@ -28,7 +28,7 @@ def test_csv_virgula_nao_confunde_com_ponto_e_virgula(tmp_path):
 def test_excel_aba_por_nome_cabecalho_deslocado_e_linha_total(tmp_path):
     arquivo = tmp_path / "relatorio.xlsx"
     with pd.ExcelWriter(arquivo) as writer:
-        pd.DataFrame([["Relatório de vendas"], ["produto", "valor"],
+        pd.DataFrame([["Relatório de vendas", None], ["produto", "valor"],
                       ["Teclado", 199.9], ["Mouse", 89.9], ["Total geral", 289.8]]).to_excel(
             writer, sheet_name="Vendas", header=False, index=False)
         pd.DataFrame([["x"]]).to_excel(writer, sheet_name="Outra", header=False, index=False)

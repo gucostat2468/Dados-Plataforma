@@ -17,12 +17,13 @@ import pandas as pd
 import xlsxwriter
 
 from motor_lake import config as cfg
-from motor_lake.excel_saida import FORMATO_EXCEL, _legivel, ordem_de_leitura
+from motor_lake.design import FORMATO_EXCEL, nome_exibicao, rotulo_valor
+from motor_lake.excel_saida import _legivel, ordem_de_leitura
 from motor_lake.star_schema_html import escrever_star_schema_html
 
-NAVY, AZUL_MED, AZUL_CLARO = "#1F3864", "#4472C4", "#D9E1F2"
+NAVY, AZUL_MED, AZUL_CLARO = "#1F3864", "#2E75B6", "#D9E2F3"
 CINZA, BRANCO, BORDA = "#F2F2F2", "#FFFFFF", "#D9D9D9"
-VERDE, AMBAR, VERMELHO = "#70AD47", "#FFC000", "#C00000"
+VERDE, AMBAR, VERMELHO = "#548235", "#BF8F00", "#C00000"
 VERDE_CLARO, AZUL_DIM, LILAS, AMARELO_CLARO = "#E2EFDA", "#DDEBF7", "#F0E6FF", "#FFF4E5"
 TEXTO_SUAVE = "#605E5C"
 
@@ -146,7 +147,7 @@ class Livro:
             if tipo in FORMATO_EXCEL:
                 props["num_format"] = FORMATO_EXCEL[tipo]
             if tipo == "decimal2":
-                props["num_format"] = "#,##0.00"
+                props["num_format"] = "#.##0,00"
             if tipo == "texto":
                 props["text_wrap"] = True
             props.update(extra)
@@ -217,7 +218,9 @@ class Livro:
                 largura = min(20, max(largura, 14))
             ws.set_column(coluna + j, coluna + j, largura)
         if len(df):
-            ws.freeze_panes(linha + 1, coluna)
+            if not getattr(ws, "_congelado", False):
+                ws.freeze_panes(linha + 1, coluna)
+                ws._congelado = True
             ws.autofilter(linha, coluna, linha + len(df), coluna + len(df.columns) - 1)
         return linha + len(df) + 2
 
@@ -534,7 +537,7 @@ def _descritiva(lv, c):
         valores = ("Média", "Mediana", "Menor", "Metade do meio: de", "até", "Maior", "Variação (desvio padrão)")
         for i, (eh_moeda, assim) in enumerate(zip(df["_moeda"], df["Assimetria"])):
             for col in valores:
-                destaques[(i, col)] = {"num_format": FORMATO_EXCEL["moeda"] if eh_moeda else "#,##0.00",
+                destaques[(i, col)] = {"num_format": FORMATO_EXCEL["moeda"] if eh_moeda else "#.##0,00",
                                        **({"bold": True} if col == "Mediana" else {})}
             if abs(assim) > 1:
                 destaques[(i, "Assimetria")] = {"bg_color": AMBAR}
@@ -725,7 +728,7 @@ CINZA_BARRA, AZUL_DESTAQUE, CINZA_TEXTO = "#C9CED6", "#2F5597", "#404040"
 FONTE_GRAFICO = "Segoe UI"
 
 
-def _grafico_limpo(g, eixo_categorias=None, mostrar_valores=False, formato_valores="#,##0"):
+def _grafico_limpo(g, eixo_categorias=None, mostrar_valores=False, formato_valores="#.##0"):
     """Tira a moldura do Excel: borda, grade, legenda, título e (opcional) o eixo dos números."""
     g.set_title({"none": True})
     g.set_legend({"none": True})
@@ -738,7 +741,7 @@ def _grafico_limpo(g, eixo_categorias=None, mostrar_valores=False, formato_valor
                   "line": {"none": True}, **({"num_format": formato_valores} if not mostrar_valores else {})})
 
 
-def _rotulos(formato="#,##0"):
+def _rotulos(formato="#.##0"):
     return {"value": True, "num_format": formato, "position": "outside_end",
             "font": {"name": FONTE_GRAFICO, "size": 8, "color": CINZA_TEXTO}}
 
@@ -868,14 +871,14 @@ def _distribuicoes(lv, c):
         # 2) três indicadores
         q1, q3, mediana, media = s.quantile(0.25), s.quantile(0.75), s.median(), s.mean()
         assim = float(s.skew()) if len(s) > 2 else 0.0
-        fmt_num = FORMATO_EXCEL["moeda"] if moeda else ("#,##0" if inteiros else "#,##0.00")
+        fmt_num = FORMATO_EXCEL["moeda"] if moeda else ("#.##0" if inteiros else "#.##0,00")
         f_kpi = lv.fmt("texto", bold=True, font_size=15, font_color=NAVY, border=0, bg_color="#F3F5F8",
                        align="center", num_format=fmt_num)
         f_kpi_azul = lv.fmt("texto", bold=True, font_size=12, font_color=AZUL_DESTAQUE, border=0, bg_color="#F3F5F8",
                             align="center")
         f_kpi_media = lv.fmt("texto", bold=True, font_size=15, font_color="#B7791F" if abs(assim) > 1 else NAVY,
                              border=0, bg_color="#F3F5F8", align="center",
-                             num_format=FORMATO_EXCEL["moeda"] if moeda else "#,##0.00")   # média 1,25 não vira "1"
+                             num_format=FORMATO_EXCEL["moeda"] if moeda else "#.##0,00")   # média 1,25 não vira "1"
         blocos = [(0, 2, "VALOR T\u00cdPICO"), (2, 5, "FAIXA DOS 50% CENTRAIS"), (5, 7, "M\u00c9DIA GERAL")]
         for a, b, texto in blocos:
             ws.merge_range(topo + 2, col + a, topo + 2, col + b - 1, texto, f_kpi_rot)
@@ -1070,7 +1073,10 @@ def _tipo_analise_negocio(nome, regra):
 
 def _coluna_ano(nome):
     """Reconhece campos de ano explícitos para evitar apresentá-los como decimais."""
-    partes = str(nome).lower().replace("-", "_").split("_")
+    texto = str(nome).lower().replace("-", "_")
+    if texto in ("ano_mes", "ano_mes_numero") or texto.endswith("_ano_mes"):
+        return False
+    partes = texto.split("_")
     return "ano" in partes or "year" in partes
 
 
@@ -1146,7 +1152,7 @@ def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise)
         }
         if len(series) == 1 and len(categorias) <= 12:
             opcoes["data_labels"] = {
-                "value": True, "num_format": FORMATO_EXCEL.get(formatos.get(medida), "#,##0.##"),
+                "value": True, "num_format": FORMATO_EXCEL.get(formatos.get(medida), "#.##0,##"),
                 "position": "above" if tipo_grafico == "line" else "outside_end",
             }
         grafico.add_series(opcoes)
@@ -1157,7 +1163,7 @@ def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise)
     grafico.set_chartarea({"border": {"none": True}, "fill": {"color": BRANCO}})
     grafico.set_plotarea({"border": {"none": True}, "fill": {"color": BRANCO}})
     grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
-                        "num_format": FORMATO_EXCEL.get(formatos.get(medida), "#,##0.##")})
+                        "num_format": FORMATO_EXCEL.get(formatos.get(medida), "#.##0,##")})
     if tipo_grafico == "bar":
         grafico.set_y_axis({"reverse": True, "major_tick_mark": "none"})
     ws.insert_chart(linha, 0, grafico, {"x_offset": 4, "y_offset": 5})
@@ -1169,7 +1175,7 @@ def _negocio(lv, c, tipo_analise=None, nome_aba="8. Negócio", titulo_aba="ANÁL
     relatorios = c["relatorios"]
     relatorios = {nr: val for nr, val in relatorios.items()
                   if tipo_analise is None or _tipo_analise_negocio(nr, projeto["relatorios"].get(nr, {})) == tipo_analise}
-    ws = lv.aba(nome_aba, f"{titulo_aba} — {c['nome']}",
+    ws = lv.aba(nome_aba, f"{titulo_aba} — {nome_exibicao(projeto, c['nome'])}",
                 "Resultados do negócio calculados pelas regras analíticas declaradas para este projeto.", 9, [26] + [15] * 8)
     linha, achados = 3, {}
     if not relatorios:
@@ -1326,7 +1332,7 @@ def _visao_executiva(lv, c):
     objetivo = (projeto.get("objetivo_analise") or projeto.get("descricao") or
                 "Resultados calculados a partir das perguntas e métricas de negócio configuradas.")
     contexto = "Métricas e descobertas do negócio · " + str(objetivo)
-    ws = lv.aba(ABAS[0], f"VISÃO EXECUTIVA — {c['nome']}", contexto, 10,
+    ws = lv.aba(ABAS[0], f"VISÃO EXECUTIVA — {nome_exibicao(projeto, c['nome'])}", contexto, 10,
                 [23, 15, 23, 15, 23, 15, 23, 15, 20, 20])
     ws.freeze_panes(3, 0)
     lv.faixa(ws, 3, "O QUE ESTE PROJETO RESPONDE", 10)
@@ -1433,19 +1439,19 @@ def _gerar_insights_negocio(c):
                     anterior, atual = float(serie.iloc[-2]), float(serie.iloc[-1])
                     variacao = (atual - anterior) / abs(anterior) if anterior else None
                     leitura = f"{variacao:+.1%}".replace(".", ",") if variacao is not None else "sem base anterior diferente de zero"
-                    saida.append(f"{titulo} - {_legivel(medida)}: {grupos[0]} mais recente ({serie.index[-1]}) "
+                    saida.append(f"{titulo} - {_legivel(medida)}: {_legivel(grupos[0]).lower()} mais recente ({serie.index[-1]}) "
                                  f"registrou {_valor(atual, formato)}; varia\u00e7\u00e3o sobre {serie.index[-2]}: {leitura}.")
                 elif len(serie) == 1:
-                    saida.append(f"{titulo} - {_legivel(medida)}: h\u00e1 resultado para {grupos[0]} {serie.index[0]} "
+                    saida.append(f"{titulo} - {_legivel(medida)}: h\u00e1 resultado para {_legivel(grupos[0]).lower()} {serie.index[0]} "
                                  f"({_valor(serie.iloc[0], formato)}), mas falta outro per\u00edodo para avaliar tend\u00eancia.")
             elif grupos:
                 pos_max, pos_min = validos.idxmax(), validos.idxmin()
                 maior, menor = df.loc[pos_max], df.loc[pos_min]
-                rotulo_maior = " | ".join(f"{col} {_legivel(str(maior[col]))}" for col in grupos if col in df)
+                rotulo_maior = " | ".join(f"{_legivel(col)}: {rotulo_valor(maior[col])}" for col in grupos if col in df)
                 saida.append(f"{titulo} - {_legivel(medida)}: maior valor em {rotulo_maior}, "
                              f"{_valor(maior[medida], formato)}.")
                 if len(validos) > 1 and pos_max != pos_min:
-                    rotulo_menor = " | ".join(f"{col} {_legivel(str(menor[col]))}" for col in grupos if col in df)
+                    rotulo_menor = " | ".join(f"{_legivel(col)}: {rotulo_valor(menor[col])}" for col in grupos if col in df)
                     diferenca = float(maior[medida]) - float(menor[medida])
                     saida.append(f"{titulo} - {_legivel(medida)}: menor valor em {rotulo_menor}, "
                                  f"{_valor(menor[medida], formato)}; diferenca entre extremos: {_valor(diferenca, formato)}.")
@@ -1870,7 +1876,7 @@ def _ml(lv, c):
     for i, (rotulo, valor, tipo) in enumerate(r["indicadores"]):
         col = i * 3
         ws.merge_range(7, col, 7, col + 2, rotulo, f_rot)
-        num = FORMATO_EXCEL["moeda"] if tipo == "moeda" else ("0%" if tipo == "percentual" else "#,##0.00")
+        num = FORMATO_EXCEL["moeda"] if tipo == "moeda" else ("0%" if tipo == "percentual" else "#.##0,00")
         f_val = lv.fmt("texto", bold=True, font_size=18, font_color=NAVY, border=0, bg_color="#F3F5F8",
                        align="center", num_format=num)
         ws.merge_range(8, col, 8, col + 2, "", f_val)
@@ -2138,15 +2144,23 @@ def escrever_relatorio_erros(contexto, caminho):
             intervalo = q3 - q1
             if intervalo <= 0:
                 continue
-            mascara = (serie < q1 - 1.5 * intervalo) | (serie > q3 + 1.5 * intervalo)
+            # Critério robusto: só o extremo (3×IQR) vira alerta — produto caro
+            # legítimo não pode gritar igual a erro de digitação. A faixa usual
+            # nunca mostra limite impossível (negativo em coluna só positiva).
+            inferior, superior = q1 - 3 * intervalo, q3 + 3 * intervalo
+            if validos.min() >= 0:
+                inferior = max(inferior, 0.0)
+            mascara = (serie < inferior) | (serie > superior)
             for indice, valor in serie[mascara].items():
                 linha = dados.loc[indice]
                 alertas_atipicos.append({
                     "Tabela": tabela, "Arquivo": linha.get("_arquivo"),
-                    "Linha na origem": linha.get("_linha"), "Campo": campo,
+                    "Linha na origem": linha.get("_linha"), "Campo": _legivel(campo),
                     "Valor observado": valor,
-                    "Faixa usual nesta base": f"{_br(q1 - 1.5 * intervalo)} a {_br(q3 + 1.5 * intervalo)}",
-                    "Leitura": "Valor distante do padr\u00e3o da coluna. Confirmar na fonte; pode ser um caso real.",
+                    "Faixa usual nesta base": f"{_br(inferior)} a {_br(superior)}",
+                    "Severidade": "Alta — conferir antes de usar",
+                    "Leitura": "Valor muito distante do padr\u00e3o da coluna. Pode ser um caso real "
+                               "(venda grande) ou erro de digita\u00e7\u00e3o — confira na fonte.",
                 })
     df_atipicos = pd.DataFrame(alertas_atipicos)
 
@@ -2172,7 +2186,7 @@ def escrever_relatorio_erros(contexto, caminho):
     df_resumo = pd.DataFrame(contagens, columns=["Tabela", "Campo", "Problema encontrado", "Ocorr\u00eancias"])
 
     lv = Livro(caminho)
-    ws = lv.aba("1. Resumo", f"REGISTRO DE ERROS \u2014 {nome}",
+    ws = lv.aba("1. Resumo", f"REGISTRO DE ERROS \u2014 {nome_exibicao(projeto, nome)}",
                 (f"Amostra de ate {contexto.get('_limite_amostra', 5000):,} linhas por tabela. Totais completos ficam no relatorio de governanca; valores pessoais sao ocultados."
                  if contexto.get("_sql_governanca") else
                  "Auditoria da qualidade na origem. Cada ocorrencia mantem arquivo, linha, campo e orientacao de correcao."),
