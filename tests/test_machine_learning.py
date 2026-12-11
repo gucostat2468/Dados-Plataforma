@@ -190,9 +190,9 @@ def test_relatorio_completo_aba12_com_backtest_e_cartao(tmp_path):
     assert "12. Inteligência Preditiva" in wb.sheetnames
     texto = "\n".join(str(c.value) for linha in wb["12. Inteligência Preditiva"].iter_rows()
                       for c in linha if c.value)
-    assert "BACKTEST DE TODOS OS MODELOS" in texto
-    assert "Baseline" in texto and "CARTÃO DE IDENTIDADE" in texto
-    assert "Faixa de incerteza" in texto
+    assert "TODOS OS MODELOS TESTADOS" in texto
+    assert "Conta simples" in texto and "CARTÃO DE IDENTIDADE" in texto
+    assert "faixa provável" in texto.lower()
     executiva = "\n".join(str(c.value) for linha in wb["1. Visão Executiva"].iter_rows()
                           for c in linha if c.value)
     assert "Previsão validada" in executiva

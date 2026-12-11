@@ -86,14 +86,31 @@ ela, o resto da plataforma funciona e a aba avisa.
 
 ## Como ler a aba 12
 
-- **Tabela do backtest:** menor erro médio (MAE) é melhor. Compare sempre
-  com a linha do baseline — é ela que diz se o modelo vale alguma coisa.
-- **Faixa de incerteza:** planeje pelo intervalo, não pelo número do meio.
-  Estoque/caixa se dimensiona perto da faixa de 95%; meta se cobra perto da
-  previsão central.
+A aba abre com o **resultado atual ao lado do preditivo**: cartões com o
+último valor que já aconteceu, a próxima previsão e a faixa provável;
+gráfico com a linha azul contínua (aconteceu), a laranja tracejada
+(previsão) e a sombra da faixa provável, com a marca de onde termina o
+real e onde começa a previsão; tabela período a período com aconteceu,
+previsão, faixa e diferença; e a parte descritiva em texto corrido.
+
+**Número técnico nunca aparece sozinho.** Toda métrica vem com a tradução
+em frase humana e a referência de comparação, no mesmo lugar:
+
+- **Erro médio (MAE):** "errou em média pouco mais de 3 pessoas por mês; a
+  conta simples errava quase 7 — o modelo erra menos da metade do chute".
+- **AUC:** "pegando um que saiu e um que ficou, acerta quem tinha mais
+  risco em cerca de 74 de cada 100 vezes; chutar acertaria 50".
+- Precisão/revocação/F1, calibração, cobertura da faixa, silhueta dos
+  grupos e drift (mudança de perfil) seguem o mesmo padrão: frase prática
+  + o que é bom, ruim ou chute.
+
+- **Teste com o passado (backtest):** tabela aconteceu × o que o modelo
+  previu, janela a janela, e todos os modelos comparados com o chute
+  simples — modelo que não ganha dele não é publicado.
+- **Faixa provável:** planeje pelo intervalo, não pelo número do meio.
+  Estoque/caixa se dimensiona perto do topo da faixa; meta se cobra perto
+  da previsão central.
 - **Cartão do modelo:** se o seu uso está no "não serve para", não use.
-- **Calibração (classificação):** "prometido 80%" precisa acontecer perto de
-  80% das vezes; a tabela mostra isso faixa a faixa.
 - **Associação não é causa.** "Recência pesa" não prova que mexer na recência
   muda o resultado; prova que ela ajuda a antecipar.
 
