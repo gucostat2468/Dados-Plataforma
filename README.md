@@ -51,3 +51,14 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
+
+## Testes
+
+Para desenvolvimento, instale também o `pytest` e rode a suíte automatizada:
+
+```powershell
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+Os testes usam dados sintéticos pequenos e pastas temporárias; eles não precisam de banco externo nem de dados reais. Os dados gerados em `datalake/`, `dados/` e `saida/` não são versionados: o Git guarda código, regras, documentação e amostras sintéticas documentadas.
