@@ -54,8 +54,11 @@ def mascarar_dataframe(df, sensiveis):
         return df
     copia = df.copy()
     for coluna, tipo in sensiveis.items():
-        if coluna in copia.columns:
-            copia[coluna] = copia[coluna].map(lambda v: mascarar_valor(v, tipo))
+        # a coluna e suas cópias de auditoria (original_<coluna> na quarentena
+        # e nas duplicadas) — sem isso o valor íntegro vazava pelo relatório
+        for alvo in (coluna, f"original_{coluna}"):
+            if alvo in copia.columns:
+                copia[alvo] = copia[alvo].map(lambda v: mascarar_valor(v, tipo))
     return copia
 
 

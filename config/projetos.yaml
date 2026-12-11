@@ -1,14 +1,14 @@
-﻿# yaml-language-server: $schema=./projetos.schema.json
+# yaml-language-server: $schema=./projetos.schema.json
 # =====================================================================
 # REGRAS DOS PROJETOS DO DATA LAKE
 #
-# Este Ã© o ÃšNICO arquivo que muda quando chega um negÃ³cio novo.
-# Cada bloco de primeiro nÃ­vel Ã© um projeto, e o nome do projeto Ã© o nome
+# Este é o ÚNICO arquivo que muda quando chega um negócio novo.
+# Cada bloco de primeiro nível é um projeto, e o nome do projeto é o nome
 # da subpasta em datalake/1_bronze/, datalake/2_silver/ e datalake/3_gold/.
 #
 # Fluxo:
 #   1. coloque as planilhas em datalake/1_bronze/<projeto>/
-#   2. descreva aqui as colunas, o modelo e os relatÃ³rios
+#   2. descreva aqui as colunas, o modelo e os relatórios
 #   3. rode:  python lake.py rodar <projeto>
 #
 # ---------------------------------------------------------------------
@@ -17,67 +17,67 @@
 #   cabecalho_linha  numero da linha do cabecalho (comeca em 1; confirme no relatorio de descoberta)
 #   origem      nome da coluna na planilha (ou lista, se o nome mudou com o tempo)
 #   tipo        texto | numero | inteiro | data | email | telefone | cpf | booleano
-#   obrigatoria true -> vazia ou ilegÃ­vel manda a linha para a quarentena
-#   padronizar  true -> unifica variaÃ§Ãµes ('SP ', 'sp', 'Sp') pela grafia mais frequente
+#   obrigatoria true -> vazia ou ilegível manda a linha para a quarentena
+#   padronizar  true -> unifica variações ('SP ', 'sp', 'Sp') pela grafia mais frequente
 #   mapa        de-para manual: {Feminino: F, Masculino: M}
 #   maiusculas  true -> 'sp' vira 'SP'
 #   valores     lista dos valores permitidos (fora dela -> quarentena)
-#   minimo / maximo   faixa permitida para nÃºmeros (fora dela -> quarentena)
+#   minimo / maximo   faixa permitida para números (fora dela -> quarentena)
 #
-# DERIVADAS (em tabelas -> <tabela> -> derivadas): faixas a partir de um nÃºmero
+# DERIVADAS (em tabelas -> <tabela> -> derivadas): faixas a partir de um número
 #   classificacao: {coluna: nota, faixas: [{ate: 6, rotulo: Detrator}, ...]}
 #
 # MODELO (star schema)
 #   dimensoes: <dim>: {tabela, chave, atributos}
-#              ganha uma chave substituta (sk_...) e o membro -1 "NÃ£o informado"
-#              enriquecer (opcional): completa a dimensÃ£o com colunas de OUTRA tabela, ligando por texto
+#              ganha uma chave substituta (sk_...) e o membro -1 "Não informado"
+#              enriquecer (opcional): completa a dimensão com colunas de OUTRA tabela, ligando por texto
 #                {tabela: municipios, ligar: {cidade: municipio, uf: uf}, trazer: [latitude, longitude],
-#                 limite_sem_par_pct: 1}   (comparaÃ§Ã£o sem acento e sem maiÃºscula; o que nÃ£o acha
+#                 limite_sem_par_pct: 1}   (comparação sem acento e sem maiúscula; o que não acha
 #                 fica sem as colunas novas e aparece na aba sem_par_<dim> do <projeto>_qualidade.xlsx)
 #   fatos:     <fato>: {tabela, grao, data, dimensoes, medidas, degeneradas}
-#              grao = o que Ã© UMA linha do fato. Se for mais grosso que a tabela
+#              grao = o que é UMA linha do fato. Se for mais grosso que a tabela
 #              (ex.: pedido x item), o motor agrega. medidas: soma | media |
-#              minimo | maximo | unico (valor do grÃ£o, ex.: frete) | contagem
+#              minimo | maximo | unico (valor do grão, ex.: frete) | contagem
 #
-# RELATÃ“RIOS: <nome>: {fato, filtro, agrupar_por, medidas, calculadas, titulo, grafico, principal}
-#   titulo / descricao (opcionais): o que aparece no cartÃ£o do painel, em linguagem de negÃ³cio
+# RELATÓRIOS: <nome>: {fato, filtro, agrupar_por, medidas, calculadas, titulo, grafico, principal}
+#   titulo / descricao (opcionais): o que aparece no cartão do painel, em linguagem de negócio
 #   aba         nome ou indice (comeca em 0) da aba lida; uma tabela por aba com dados
-#   sem agrupar_por: o relatÃ³rio vira os cartÃµes de KPI do painel
+#   sem agrupar_por: o relatório vira os cartões de KPI do painel
 #   grafico (opcional): linha | barras | heatmap | tabela (sem ele, o painel escolhe)
-#   principal (opcional): a medida que o grÃ¡fico mostra (sem ela, o painel escolhe)
+#   principal (opcional): a medida que o gráfico mostra (sem ela, o painel escolhe)
 #   cores (opcional): {valor: "#RRGGBB"} -> cor fixa de cada valor, com legenda (ex.: Promotor verde)
-#   cor_por (opcional): qual dos 2 agrupamentos dÃ¡ a cor das barras (o outro dÃ¡ o nome da barra)
-#   ordem (opcional): valor (padrÃ£o, maior em cima) | categoria (ordem natural: notas 0 a 10, A a Z)
-#   grafico: empilhado -> barras 100% com a composiÃ§Ã£o (2 agrupamentos: a barra e as partes)
+#   cor_por (opcional): qual dos 2 agrupamentos dá a cor das barras (o outro dá o nome da barra)
+#   ordem (opcional): valor (padrão, maior em cima) | categoria (ordem natural: notas 0 a 10, A a Z)
+#   grafico: empilhado -> barras 100% com a composição (2 agrupamentos: a barra e as partes)
 #   grafico: mapa -> bolhas no mapa (deck.gl); precisa de latitude e longitude em agrupar_por.
-#            Todos os relatÃ³rios 'mapa' do projeto viram camadas de UM mapa: a 1Âª Ã© bolha
-#            cheia, as outras sÃ£o anÃ©is. cor (opcional): "#RRGGBB" da camada
+#            Todos os relatórios 'mapa' do projeto viram camadas de UM mapa: a 1ª é bolha
+#            cheia, as outras são anéis. cor (opcional): "#RRGGBB" da camada
 #   base_minima (opcional): {medida: respostas, minimo: 30} -> marca com * as linhas
-#                com base pequena (prÃ¡tica de pesquisa: leitura com cautela)
+#                com base pequena (prática de pesquisa: leitura com cautela)
 #   agrupar_por aceita colunas do fato, dim_x.atributo e calendario.campo
 #   medidas: soma | media | minimo | maximo | contagem | distintos | percentual
 #   formato: moeda | percentual | inteiro | decimal
 #
-# FONTES (opcional, no nÃ­vel do projeto): sistemas que a esteira busca sozinha
+# FONTES (opcional, no nível do projeto): sistemas que a esteira busca sozinha
 #   fontes: {<nome>: {tipo: banco, url: sqlite:///arquivo.db | conexao: NOME_NO_ENV, consulta: SELECT ...}}
 #           {<nome>: {tipo: api, url: https://..., lista: dados.itens, token_env: NOME_NO_ENV}}
-#   modo: foto (padrÃ£o: sÃ³ a extraÃ§Ã£o mais recente vale) | acumular (todas valem)
-#   a tabela que lÃª a fonte usa  fonte: <nome>  no lugar de 'arquivos'
+#   modo: foto (padrão: só a extração mais recente vale) | acumular (todas valem)
+#   a tabela que lê a fonte usa  fonte: <nome>  no lugar de 'arquivos'
 #   senha NUNCA aqui: vai no .env
-# limite_orfas_pct (no fato): % de linhas cuja chave nÃ£o acha a dimensÃ£o (ex.: cliente do SAC
-#   fora do cadastro) aceitas sem bloquear a publicaÃ§Ã£o; elas ficam como "NÃ£o informado"
+# limite_orfas_pct (no fato): % de linhas cuja chave não acha a dimensão (ex.: cliente do SAC
+#   fora do cadastro) aceitas sem bloquear a publicação; elas ficam como "Não informado"
 #
-# ZONAS (opcional, no nÃ­vel do projeto): faixas de leitura de UM indicador (ex.: zonas do NPS)
-#   zonas: {medida: nps, faixas: [{de: -100, ate: 0, rotulo: Zona CrÃ­tica, cor: "#C0392B"}, ...]}
+# ZONAS (opcional, no nível do projeto): faixas de leitura de UM indicador (ex.: zonas do NPS)
+#   zonas: {medida: nps, faixas: [{de: -100, ate: 0, rotulo: Zona Crítica, cor: "#C0392B"}, ...]}
 #
-# ML (opcional, no nÃ­vel do projeto): ML explicativo, sÃ³ com o alvo declarado
+# ML (opcional, no nível do projeto): ML explicativo, só com o alvo declarado
 #   ml: {alvo: valor_item, tabela: fato_vendas, ignorar: [...], usar: [...]}
-#   alvo nÃºmero -> prevÃª "quanto"; texto/sim-nÃ£o (atÃ© 10 valores) -> prevÃª "qual"
+#   alvo número -> prevê "quanto"; texto/sim-não (até 10 valores) -> prevê "qual"
 #   coluna que entrega a resposta (vazamento) sai sozinha; dado pessoal nunca entra
-#   vira a aba "12. ML explicativo" do relatÃ³rio completo (veredito, o que pesa, como melhorar)
+#   vira a aba "12. ML explicativo" do relatório completo (veredito, o que pesa, como melhorar)
 #
 # EVENTOS (opcional): caminho de um arquivo de eventos ou a lista no mesmo
-#   formato de regras/eventos.yaml. Viram colunas do calendÃ¡rio.
+#   formato de regras/eventos.yaml. Viram colunas do calendário.
 # =====================================================================
 
 
@@ -95,11 +95,11 @@ aurora_vendas:
       tipo: banco
       url: sqlite:///dados/sistemas/sac.db          # banco sem senha (o SAC simulado da Aurora)
       consulta: SELECT * FROM chamados
-      modo: foto                                    # cada extraÃ§Ã£o traz a tabela inteira
-    municipios:                                     # API pÃºblica: os 5.570 municÃ­pios com latitude e longitude
+      modo: foto                                    # cada extração traz a tabela inteira
+    municipios:                                     # API pública: os 5.570 municípios com latitude e longitude
       tipo: api
-      # endereÃ§o FIXO numa versÃ£o (o cÃ³digo depois de /municipios-brasileiros/): a referÃªncia nÃ£o
-      # muda sozinha entre uma execuÃ§Ã£o e outra; para atualizar, troque a versÃ£o aqui
+      # endereço FIXO numa versão (o código depois de /municipios-brasileiros/): a referência não
+      # muda sozinha entre uma execução e outra; para atualizar, troque a versão aqui
       url: https://raw.githubusercontent.com/kelvins/municipios-brasileiros/503e2f70bbf1b4b7ec0b1f68b09086ccc38fe861/json/municipios.json
       modo: foto
 
@@ -108,15 +108,15 @@ aurora_vendas:
       arquivos: "vendas_*.xlsx"
       chave: [pedido_id, item]
       colunas:
-        pedido_id:      {origem: "NÂº Pedido", tipo: inteiro}
+        pedido_id:      {origem: "Nº Pedido", tipo: inteiro}
         item:           {origem: Item, tipo: inteiro}
         data:           {origem: Data, tipo: data, obrigatoria: true}
         email:          {origem: E-mail, tipo: email}
         loja:           {origem: Loja, tipo: texto, obrigatoria: true}
-        canal:          {origem: Canal, tipo: texto, valores: [Loja fÃ­sica, E-commerce]}
+        canal:          {origem: Canal, tipo: texto, valores: [Loja física, E-commerce]}
         produto:        {origem: Produto, tipo: texto, obrigatoria: true}
         quantidade:     {origem: [Qtd, Quantidade], tipo: inteiro, minimo: 1, maximo: 50}
-        preco_unitario: {origem: [PreÃ§o Unit., PreÃ§o UnitÃ¡rio], tipo: numero, obrigatoria: true}
+        preco_unitario: {origem: [Preço Unit., Preço Unitário], tipo: numero, obrigatoria: true}
         desconto:       {origem: Desconto, tipo: numero}
         valor_item:     {origem: Total Item, tipo: numero, obrigatoria: true}
         frete_pedido:   {origem: Frete do Pedido, tipo: numero}
@@ -127,7 +127,7 @@ aurora_vendas:
       arquivos: cadastro_clientes.xlsx
       chave: [codigo]
       colunas:
-        codigo:     {origem: CÃ³digo, tipo: inteiro}
+        codigo:     {origem: Código, tipo: inteiro}
         nome:       {origem: Nome Completo, tipo: texto}
         email:      {origem: E-mail, tipo: email, obrigatoria: true}
         telefone:   {origem: Telefone, tipo: telefone}
@@ -135,11 +135,11 @@ aurora_vendas:
         sexo:       {origem: Sexo, tipo: texto, mapa: {Feminino: F, Masculino: M}, maiusculas: true}
         cidade:     {origem: Cidade, tipo: texto, padronizar: true}
         uf:         {origem: Estado, tipo: texto, maiusculas: true,
-                     mapa: {SÃ£o Paulo: SP, Rio de Janeiro: RJ, Minas Gerais: MG, ParanÃ¡: PR,
+                     mapa: {São Paulo: SP, Rio de Janeiro: RJ, Minas Gerais: MG, Paraná: PR,
                             Rio Grande do Sul: RS, Bahia: BA, Pernambuco: PE}}
         origem:     {origem: Origem, tipo: texto}
 
-    chamados:                           # vem do SAC (banco), nÃ£o de planilha
+    chamados:                           # vem do SAC (banco), não de planilha
       fonte: sac_chamados
       chave: [protocolo]
       colunas:
@@ -153,13 +153,13 @@ aurora_vendas:
         horas_resolucao:  {origem: horas_resolucao, tipo: numero, minimo: 0}
         nota_atendimento: {origem: nota_atendimento, tipo: inteiro, minimo: 1, maximo: 5}
 
-    municipios:                         # referÃªncia pÃºblica (API): onde fica cada municÃ­pio
+    municipios:                         # referência pública (API): onde fica cada município
       fonte: municipios
       chave: [codigo_ibge]
       colunas:
         codigo_ibge: {origem: codigo_ibge, tipo: inteiro}
         municipio:   {origem: nome, tipo: texto, obrigatoria: true}
-        uf:          {origem: codigo_uf, tipo: texto, obrigatoria: true,     # a API traz o cÃ³digo IBGE do estado
+        uf:          {origem: codigo_uf, tipo: texto, obrigatoria: true,     # a API traz o código IBGE do estado
                       mapa: {11: RO, 12: AC, 13: AM, 14: RR, 15: PA, 16: AP, 17: TO,
                              21: MA, 22: PI, 23: CE, 24: RN, 25: PB, 26: PE, 27: AL, 28: SE, 29: BA,
                              31: MG, 32: ES, 33: RJ, 35: SP, 41: PR, 42: SC, 43: RS,
@@ -174,13 +174,13 @@ aurora_vendas:
       arquivos: produtos.xlsx
       chave: [codigo]
       colunas:
-        codigo:       {origem: CÃ³d. Produto, tipo: inteiro}
-        produto:      {origem: DescriÃ§Ã£o, tipo: texto, obrigatoria: true}
+        codigo:       {origem: Cód. Produto, tipo: inteiro}
+        produto:      {origem: Descrição, tipo: texto, obrigatoria: true}
         categoria:    {origem: Categoria, tipo: texto, padronizar: true}
         subcategoria: {origem: Subcategoria, tipo: texto}
         marca:        {origem: Marca, tipo: texto}
         custo:        {origem: Custo, tipo: numero}
-        preco:        {origem: PreÃ§o de Venda, tipo: numero}
+        preco:        {origem: Preço de Venda, tipo: numero}
 
   modelo:
     dimensoes:
@@ -192,43 +192,43 @@ aurora_vendas:
           tabela: municipios
           ligar: {cidade: municipio, uf: uf}
           trazer: [latitude, longitude, codigo_ibge]
-          limite_sem_par_pct: 1           # atÃ© 1% dos clientes com cidade que a referÃªncia nÃ£o conhece
+          limite_sem_par_pct: 1           # até 1% dos clientes com cidade que a referência não conhece
       dim_produto: {tabela: produtos, chave: produto, atributos: [categoria, subcategoria, marca, preco]}
       dim_loja:    {tabela: vendas,   chave: loja}
       dim_motivo:  {tabela: chamados, chave: motivo}
     fatos:
-      fato_vendas:                        # grÃ£o: 1 item de pedido
+      fato_vendas:                        # grão: 1 item de pedido
         tabela: vendas
         grao: [pedido_id, item]
         data: data
         dimensoes: [dim_cliente, dim_produto, dim_loja]
         medidas: [quantidade, desconto, valor_item]
         degeneradas: [canal, status, pagamento]
-      fato_pedidos:                       # grÃ£o: 1 pedido (o frete mora aqui)
+      fato_pedidos:                       # grão: 1 pedido (o frete mora aqui)
         tabela: vendas
         grao: [pedido_id]
         data: data
         dimensoes: [dim_cliente, dim_loja]
         medidas: {valor_item: soma, desconto: soma, frete_pedido: unico, itens: contagem}
         degeneradas: [canal, status, pagamento]
-      fato_chamados:                      # grÃ£o: 1 chamado do SAC (3Âª fonte)
+      fato_chamados:                      # grão: 1 chamado do SAC (3ª fonte)
         tabela: chamados
         grao: [protocolo]
         data: data_abertura
-        dimensoes: [dim_cliente, dim_motivo]     # dim_cliente Ã© a MESMA das vendas: Ã© ela que cruza as fontes
+        dimensoes: [dim_cliente, dim_motivo]     # dim_cliente é a MESMA das vendas: é ela que cruza as fontes
         medidas: [horas_resolucao, nota_atendimento]
         degeneradas: [pedido_id, canal_atendimento, status_chamado]
-        limite_orfas_pct: 3                      # cliente do SAC que nÃ£o estÃ¡ no cadastro: atÃ© 3% (vira "NÃ£o informado")
+        limite_orfas_pct: 3                      # cliente do SAC que não está no cadastro: até 3% (vira "Não informado")
 
-  # ML EXPLICATIVO (fase 7g): "dÃ¡ para prever o valor do item com o que temos? o que mais pesa?"
+  # ML EXPLICATIVO (fase 7g): "dá para prever o valor do item com o que temos? o que mais pesa?"
   # vira a aba "12. ML explicativo" do aurora_vendas_relatorio_completo.xlsx
   ml:
     alvo: valor_item          # o que prever
-    tabela: fato_vendas       # onde estÃ¡: 1 linha = 1 item de pedido
+    tabela: fato_vendas       # onde está: 1 linha = 1 item de pedido
 
   relatorios:
-    resumo_geral:                         # sem agrupar_por: vira os cartÃµes de KPI do painel
-      descricao: Os nÃºmeros-resumo de todos os pedidos entregues no perÃ­odo
+    resumo_geral:                         # sem agrupar_por: vira os cartões de KPI do painel
+      descricao: Os números-resumo de todos os pedidos entregues no período
       fato: fato_pedidos
       filtro: status == 'Entregue'
       medidas:
@@ -239,7 +239,7 @@ aurora_vendas:
         ticket_medio: {expressao: faturamento / pedidos, formato: moeda}
     faturamento_mensal:
       titulo: Faturamento mensal
-      descricao: Pedidos entregues, por mÃªs e canal de venda
+      descricao: Pedidos entregues, por mês e canal de venda
       fato: fato_pedidos
       filtro: status == 'Entregue'
       agrupar_por: [calendario.ano_mes, canal]
@@ -261,7 +261,7 @@ aurora_vendas:
     vendas_por_evento:
       titulo: Faturamento por dia em cada evento
       aba: Faturamento por evento
-      descricao: MÃ©dia por dia, porque cada evento tem uma duraÃ§Ã£o diferente
+      descricao: Média por dia, porque cada evento tem uma duração diferente
       fato: fato_pedidos
       filtro: status == 'Entregue'
       agrupar_por: [calendario.evento_principal]
@@ -275,7 +275,7 @@ aurora_vendas:
         ticket_medio:        {expressao: faturamento / pedidos, formato: moeda}
     vendas_por_estado:
       titulo: Faturamento por cidade
-      descricao: Pedidos entregues, pela cidade do cliente (a cor Ã© o estado)
+      descricao: Pedidos entregues, pela cidade do cliente (a cor é o estado)
       fato: fato_pedidos
       filtro: status == 'Entregue'
       agrupar_por: [dim_cliente.uf, dim_cliente.cidade]
@@ -284,7 +284,7 @@ aurora_vendas:
         faturamento: {soma: valor_item, formato: moeda}
     categoria_por_canal:
       titulo: Faturamento por categoria e canal
-      descricao: Onde cada categoria vende mais, na loja fÃ­sica ou no e-commerce
+      descricao: Onde cada categoria vende mais, na loja física ou no e-commerce
       fato: fato_vendas
       filtro: status == 'Entregue'
       agrupar_por: [canal, dim_produto.categoria]
@@ -293,7 +293,7 @@ aurora_vendas:
         faturamento: {soma: valor_item, formato: moeda}
     pagamento_por_canal:
       titulo: Formas de pagamento por canal
-      descricao: ParticipaÃ§Ã£o de cada forma de pagamento nos pedidos entregues (soma 100% em cada barra)
+      descricao: Participação de cada forma de pagamento nos pedidos entregues (soma 100% em cada barra)
       fato: fato_pedidos
       filtro: status == 'Entregue'
       grafico: empilhado
@@ -322,8 +322,8 @@ aurora_vendas:
         horas_resolucao: {media: horas_resolucao, formato: decimal}
         nota_atendimento: {media: nota_atendimento, formato: decimal}
     chamados_mensal:
-      titulo: Chamados por mÃªs e canal de atendimento
-      aba: Chamados por mÃªs e canal
+      titulo: Chamados por mês e canal de atendimento
+      aba: Chamados por mês e canal
       descricao: Volume de chamados abertos no SAC
       fato: fato_chamados
       agrupar_por: [calendario.ano_mes, canal_atendimento]
@@ -333,7 +333,7 @@ aurora_vendas:
         horas_resolucao: {media: horas_resolucao, formato: decimal}
     chamados_por_estado:
       titulo: Chamados por estado do cliente
-      descricao: Cruza o SAC (banco) com o cadastro (Excel) pela dimensÃ£o de cliente
+      descricao: Cruza o SAC (banco) com o cadastro (Excel) pela dimensão de cliente
       fato: fato_chamados
       agrupar_por: [dim_cliente.uf]
       principal: chamados
@@ -341,7 +341,7 @@ aurora_vendas:
         chamados:         {contagem: true, formato: inteiro}
         clientes:         {distintos: sk_cliente, formato: inteiro}
         nota_atendimento: {media: nota_atendimento, formato: decimal}
-    mapa_faturamento:                     # 1Âª camada do mapa: bolhas (o tamanho Ã© o faturamento)
+    mapa_faturamento:                     # 1ª camada do mapa: bolhas (o tamanho é o faturamento)
       titulo: Faturamento por cidade
       aba: Mapa - faturamento
       descricao: Pedidos entregues, pela cidade do cliente
@@ -355,7 +355,7 @@ aurora_vendas:
         faturamento: {soma: valor_item, formato: moeda}
         pedidos:     {contagem: true, formato: inteiro}
         clientes:    {distintos: sk_cliente, formato: inteiro}
-    mapa_chamados:                        # 2Âª camada do mapa: anÃ©is (o tamanho Ã© o nÂº de chamados)
+    mapa_chamados:                        # 2ª camada do mapa: anéis (o tamanho é o nº de chamados)
       titulo: Chamados do SAC por cidade
       aba: Mapa - chamados
       descricao: Todos os chamados, pela cidade do cliente
@@ -369,7 +369,7 @@ aurora_vendas:
         nota_atendimento: {media: nota_atendimento, formato: decimal}
     produtos_mais_vendidos:
       titulo: Produtos mais vendidos
-      descricao: Faturamento por produto (role a barra Ã  direita para ver todos)
+      descricao: Faturamento por produto (role a barra à direita para ver todos)
       fato: fato_vendas
       filtro: status == 'Entregue'
       agrupar_por: [dim_produto.produto]
@@ -379,22 +379,22 @@ aurora_vendas:
 
 
 # =====================================================================
-# PROJETO 2 - Pesquisa de satisfaÃ§Ã£o (NPS)
-# NegÃ³cio completamente diferente, mesmo motor: sÃ³ este bloco foi escrito.
+# PROJETO 2 - Pesquisa de satisfação (NPS)
+# Negócio completamente diferente, mesmo motor: só este bloco foi escrito.
 # =====================================================================
 pesquisa_nps:
   descricao: Pesquisa NPS com clientes - duas ondas (Excel e CSV)
   limite_quarentena_pct: 5
 
-  # ZONAS DE LEITURA do NPS: pintam os grÃ¡ficos, a rÃ©gua do painel e a coluna "Zona" do Excel.
+  # ZONAS DE LEITURA do NPS: pintam os gráficos, a régua do painel e a coluna "Zona" do Excel.
   # Cada valor cai na primeira faixa em que valor <= ate.
   zonas:
     medida: nps
     faixas:
-      - {de: -100, ate: 0,   rotulo: Zona CrÃ­tica,            cor: "#C0392B"}
-      - {de: 0,    ate: 50,  rotulo: Zona de AperfeiÃ§oamento, cor: "#E6A23C"}
+      - {de: -100, ate: 0,   rotulo: Zona Crítica,            cor: "#C0392B"}
+      - {de: 0,    ate: 50,  rotulo: Zona de Aperfeiçoamento, cor: "#E6A23C"}
       - {de: 50,   ate: 75,  rotulo: Zona de Qualidade,       cor: "#7CB342"}
-      - {de: 75,   ate: 100, rotulo: Zona de ExcelÃªncia,      cor: "#2E8B57"}
+      - {de: 75,   ate: 100, rotulo: Zona de Excelência,      cor: "#2E8B57"}
 
   tabelas:
     respostas:
@@ -404,11 +404,11 @@ pesquisa_nps:
         id_resposta: {origem: [ID Resp., ID Resposta], tipo: inteiro}
         data:        {origem: Data da Resposta, tipo: data, obrigatoria: true}
         marca:       {origem: Marca, tipo: texto, padronizar: true, obrigatoria: true}
-        regiao:      {origem: RegiÃ£o, tipo: texto, padronizar: true}
+        regiao:      {origem: Região, tipo: texto, padronizar: true}
         canal:       {origem: Canal de Contato, tipo: texto, padronizar: true}
         nota:        {origem: Nota (0 a 10), tipo: inteiro, minimo: 0, maximo: 10, obrigatoria: true}
         cpf:         {origem: CPF, tipo: cpf}
-        comentario:  {origem: ComentÃ¡rio, tipo: texto}
+        comentario:  {origem: Comentário, tipo: texto}
       derivadas:
         classificacao:
           coluna: nota
@@ -420,7 +420,7 @@ pesquisa_nps:
       dim_regiao: {tabela: respostas, chave: regiao}
       dim_canal:  {tabela: respostas, chave: canal}
     fatos:
-      fato_respostas:                     # grÃ£o: 1 resposta
+      fato_respostas:                     # grão: 1 resposta
         tabela: respostas
         grao: [id_resposta]
         data: data
@@ -429,9 +429,9 @@ pesquisa_nps:
         degeneradas: [classificacao]
 
   relatorios:
-    nps_geral:                            # sem agrupar_por: vira os cartÃµes de KPI do painel
+    nps_geral:                            # sem agrupar_por: vira os cartões de KPI do painel
       titulo: Resultado geral
-      descricao: Os nÃºmeros-resumo de todas as respostas vÃ¡lidas da pesquisa
+      descricao: Os números-resumo de todas as respostas válidas da pesquisa
       fato: fato_respostas
       medidas:
         respostas:  {contagem: true, formato: inteiro}
@@ -454,7 +454,7 @@ pesquisa_nps:
       calculadas:
         nps: {expressao: (promotores - detratores) * 100, formato: decimal}
     nps_mensal:
-      titulo: EvoluÃ§Ã£o do NPS
+      titulo: Evolução do NPS
       descricao: NPS mensal de cada marca
       fato: fato_respostas
       base_minima: {medida: respostas, minimo: 30}   # menos de 30 respostas: leitura com cautela
@@ -466,8 +466,8 @@ pesquisa_nps:
       calculadas:
         nps: {expressao: (promotores - detratores) * 100, formato: decimal}
     nps_por_regiao_e_canal:
-      titulo: NPS por regiÃ£o e canal
-      descricao: Cruzamento da regiÃ£o do cliente com o canal de contato
+      titulo: NPS por região e canal
+      descricao: Cruzamento da região do cliente com o canal de contato
       fato: fato_respostas
       base_minima: {medida: respostas, minimo: 30}   # menos de 30 respostas: leitura com cautela
       agrupar_por: [dim_regiao.regiao, dim_canal.canal]
@@ -491,7 +491,7 @@ pesquisa_nps:
         nps: {expressao: (promotores - detratores) * 100, formato: decimal}
     composicao_por_marca:
       titulo: Promotores, neutros e detratores por marca
-      descricao: ComposiÃ§Ã£o das respostas de cada marca (soma 100% em cada barra)
+      descricao: Composição das respostas de cada marca (soma 100% em cada barra)
       fato: fato_respostas
       grafico: empilhado
       agrupar_por: [dim_marca.marca, classificacao]
@@ -499,13 +499,13 @@ pesquisa_nps:
       medidas:
         respostas: {contagem: true, formato: inteiro}
     distribuicao_das_notas:
-      titulo: DistribuiÃ§Ã£o das notas (0 a 10)
-      descricao: Quantas respostas cada nota recebeu; a cor Ã© a classificaÃ§Ã£o do NPS
+      titulo: Distribuição das notas (0 a 10)
+      descricao: Quantas respostas cada nota recebeu; a cor é a classificação do NPS
       fato: fato_respostas
       agrupar_por: [nota, classificacao]
       cor_por: classificacao
       ordem: categoria
-      aba: DistribuiÃ§Ã£o das notas
+      aba: Distribuição das notas
       cores: {Detrator: "#C0392B", Neutro: "#B8BFC9", Promotor: "#2E8B57"}
       medidas:
         respostas: {contagem: true, formato: inteiro}
@@ -513,9 +513,9 @@ pesquisa_nps:
 
 # =====================================================================
 # PROJETO 3 - CRM da Aurora (fonte de SISTEMA com senha: o seu PostgreSQL)
-# A esteira lÃª o banco sozinha. A senha NÃƒO estÃ¡ aqui: 'conexao: PG' usa as
-# variÃ¡veis PG_HOST, PG_PORT, PG_DB, PG_USER e PG_PASSWORD do arquivo .env.
-# PrÃ©-requisito: PostgreSQL configurado e acessÃ­vel; confira a fonte com `python rodar_sql.py --banco <banco> --plano`.
+# A esteira lê o banco sozinha. A senha NÃO está aqui: 'conexao: PG' usa as
+# variáveis PG_HOST, PG_PORT, PG_DB, PG_USER e PG_PASSWORD do arquivo .env.
+# Pré-requisito: PostgreSQL configurado e acessível; confira a fonte com `python rodar_sql.py --banco <banco> --plano`.
 # =====================================================================
 aurora_crm:
   descricao: Perfil da base de clientes da Aurora, lido do CRM (PostgreSQL) pela esteira
@@ -552,7 +552,7 @@ aurora_crm:
       dim_local:        {tabela: clientes, chave: uf, atributos: [regiao]}
       dim_aquisicao:    {tabela: clientes, chave: canal_aquisicao}
     fatos:
-      fato_clientes:                      # grÃ£o: 1 cliente
+      fato_clientes:                      # grão: 1 cliente
         tabela: clientes
         grao: [cliente_id]
         data: data_cadastro
@@ -572,15 +572,15 @@ aurora_crm:
       calculadas:
         pedidos_por_cliente: {expressao: pedidos / clientes, formato: decimal}
     cadastros_mensais:
-      titulo: Novos cadastros por mÃªs
-      descricao: Quando os clientes entraram na base, por regiÃ£o
+      titulo: Novos cadastros por mês
+      descricao: Quando os clientes entraram na base, por região
       fato: fato_clientes
       agrupar_por: [calendario.ano_mes, dim_local.regiao]
       principal: clientes
       medidas:
         clientes: {contagem: true, formato: inteiro}
     clientes_por_aquisicao:
-      titulo: Clientes por canal de aquisiÃ§Ã£o
+      titulo: Clientes por canal de aquisição
       descricao: De onde vieram os clientes e quanto compram
       fato: fato_clientes
       agrupar_por: [dim_aquisicao.canal_aquisicao]
@@ -592,17 +592,17 @@ aurora_crm:
       calculadas:
         pedidos_por_cliente: {expressao: pedidos / clientes, formato: decimal}
     faixa_por_genero:
-      titulo: GÃªnero em cada faixa etÃ¡ria
-      descricao: ComposiÃ§Ã£o da base (soma 100% em cada barra)
+      titulo: Gênero em cada faixa etária
+      descricao: Composição da base (soma 100% em cada barra)
       fato: fato_clientes
       grafico: empilhado
       agrupar_por: [dim_faixa_etaria.faixa_etaria, genero]
-      cores: {Feminino: "#8E44AD", Masculino: "#1F4E78", NÃ£o informado: "#A3ACB9"}
+      cores: {Feminino: "#8E44AD", Masculino: "#1F4E78", Não informado: "#A3ACB9"}
       medidas:
         clientes: {contagem: true, formato: inteiro}
     clientes_por_estado:
       titulo: Clientes por estado
-      descricao: A cor Ã© a regiÃ£o
+      descricao: A cor é a região
       fato: fato_clientes
       agrupar_por: [dim_local.regiao, dim_local.uf]
       cor_por: regiao

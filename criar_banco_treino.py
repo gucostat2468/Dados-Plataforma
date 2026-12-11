@@ -1,4 +1,5 @@
 """Cria tabelas de treino realistas (com sujeiras reais) no banco PostgreSQL configurado em PG_TREINO_URL."""
+import argparse
 import random
 from datetime import datetime, timedelta
 
@@ -8,6 +9,11 @@ from motor.conexao import carregar_config_bancos, criar_engine_banco
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Cria e popula as tabelas de treino (clientes, produtos, vendas) "
+                    "no PostgreSQL configurado em PG_TREINO_URL, com sujeiras propositais "
+                    "para exercitar quarentena, deduplicação e o membro 'Não informado'.")
+    parser.parse_args()
     bancos = carregar_config_bancos()
     engine = criar_engine_banco(bancos["treino_erp"])
     rng = random.Random(42)

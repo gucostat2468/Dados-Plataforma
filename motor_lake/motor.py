@@ -35,7 +35,8 @@ from ingestao.linhagem import gravar_linhagem, registro_de_leitura
 from motor_lake.privacidade import colunas_sensiveis, mascarar_tabelas
 from motor_lake import config as cfg
 from motor_lake.caminhos import BRONZE, CONTROLE, GOLD, SILVER, migrar_pastas_antigas
-from motor_lake.excel_saida import escrever_livro_modelo, escrever_livro_relatorios
+from motor_lake.design import FORMATO_EXCEL, NAVY, configurar_pagina
+from motor_lake.excel_saida import _legivel, escrever_livro_modelo, escrever_livro_relatorios
 from motor_lake.guia_modelo import gerar_guia
 from motor_lake.limpeza import (
     CONVERSORES,
@@ -462,7 +463,17 @@ def construir_calendario(datas, eventos):
     if datas.empty:
         return pd.DataFrame(columns=["data"]), pd.DataFrame()
     ano_ini, ano_fim = int(datas.min().year), int(datas.max().year)
-    dias = pd.date_range(f"{ano_ini}-01-01", f"{ano_fim}-12-31", freq="D")
+    if ano_fim - ano_ini > 40:
+        # Data absurda (ex.: admissão em 1800) não pode explodir o calendário:
+        # gera só os anos que existem nos dados. A data estranha continua
+        # ligável e visível para correção na fonte, sem 80 mil dias inúteis.
+        anos = sorted(datas.dt.year.unique())
+        dias = pd.DatetimeIndex(sorted({d for ano in anos
+                                        for d in pd.date_range(f"{ano}-01-01", f"{ano}-12-31", freq="D")}))
+        ano_ini, ano_fim = anos[0], anos[-1]
+    else:
+        anos = list(range(ano_ini, ano_fim + 1))
+        dias = pd.date_range(f"{ano_ini}-01-01", f"{ano_fim}-12-31", freq="D")
     cal = pd.DataFrame({"data": dias})
     cal["ano"] = cal["data"].dt.year
     cal["trimestre"] = cal["data"].dt.quarter
@@ -475,7 +486,8 @@ def construir_calendario(datas, eventos):
     cal["nome_dia_semana"] = cal["dia_semana_numero"].map(lambda d: NOMES_DIA[d - 1])
     cal["fim_de_semana"] = cal["dia_semana_numero"] >= 6
 
-    ocorrencias = ev.tabela_de_ocorrencias(eventos, ano_ini, ano_fim) if eventos else pd.DataFrame()
+    ocorrencias = (pd.concat([ev.tabela_de_ocorrencias(eventos, ano, ano) for ano in anos],
+                             ignore_index=True) if eventos and anos else pd.DataFrame())
     ponte = []
     for _, o in ocorrencias.iterrows():
         for d in pd.date_range(o["data_inicio"], o["data_fim"], freq="D"):
@@ -537,28 +549,42 @@ def construir_relatorio(r, fatos, dims, dims_cfg, fatos_cfg, calendario):
 # Gravação
 # =========================================================================
 
-FORMATO_EXCEL = {"moeda": "R$ #,##0.00", "percentual": "0.0%", "inteiro": "#,##0",
-                 "decimal": "#,##0.00", "data": "dd/mm/yyyy"}
+def escrever_excel(abas, caminho, formatos=None, legivel=False):
+    """abas = {nome_da_aba: DataFrame}. Design system único, impressão e formatos BR.
 
-
-def escrever_excel(abas, caminho, formatos=None):
-    """abas = {nome_da_aba: DataFrame}. Cabeçalho destacado, filtro, colunas largas, formatos BR."""
+    legivel=True traduz cabeçalhos para leitura humana (relatório de qualidade);
+    o padrão mantém o nome técnico da coluna (dados Silver conferíveis)."""
     formatos = formatos or {}
     with pd.ExcelWriter(caminho, engine="xlsxwriter", datetime_format="dd/mm/yyyy hh:mm",
                         date_format="dd/mm/yyyy") as w:
         livro = w.book
-        cabecalho = livro.add_format({"bold": True, "font_color": "#FFFFFF", "bg_color": "#1F4E78"})
+        cabecalho = livro.add_format({"bold": True, "font_color": "#FFFFFF", "bg_color": NAVY,
+                                      "align": "center", "valign": "vcenter", "text_wrap": True})
         estilos = {nome: livro.add_format({"num_format": f}) for nome, f in FORMATO_EXCEL.items()}
+        zebra = livro.add_format({"bg_color": "#F2F2F2"})
         for nome, df in abas.items():
             aba = nome[:31]
-            df.to_excel(w, sheet_name=aba, index=False)
+            mostrar = df.copy()
+            if legivel:
+                for col in mostrar.columns:
+                    if mostrar[col].dtype == bool:
+                        mostrar[col] = mostrar[col].map({True: "Sim", False: "Não"})
+                mostrar.columns = [_legivel(str(c)) for c in mostrar.columns]
+            mostrar.to_excel(w, sheet_name=aba, index=False)
             ws = w.sheets[aba]
+            configurar_pagina(ws, aba, repetir_linhas=(0, 0))
+            ws.set_tab_color(NAVY)
+            ws.set_row(0, 30)
             ws.freeze_panes(1, 0)
             if len(df):
                 ws.autofilter(0, 0, len(df), max(len(df.columns) - 1, 0))
+                for i in range(2, len(df) + 1, 2):
+                    ws.set_row(i, None, zebra)
             for j, col in enumerate(df.columns):
-                ws.write(0, j, str(col), cabecalho)
-                largura = min(max(len(str(col)) + 4, 12), 45)
+                ws.write(0, j, _legivel(str(col)) if legivel else str(col), cabecalho)
+                amostra = df[col].dropna().astype(str).head(500)
+                maior = max([len(str(col)), *(len(v) for v in amostra)], default=12)
+                largura = min(max(maior + 3, 13), 42)
                 ws.set_column(j, j, largura, estilos.get(formatos.get(col)))
 
 
@@ -907,6 +933,11 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
         silver_pub = mascarar_tabelas(silver, sensiveis)
         quarentenas_pub = mascarar_tabelas(quarentenas, sensiveis)
         dims_pub = mascarar_tabelas(dims, sensiveis)
+        # LGPD em TODOS os entregáveis: fato, duplicadas e relatórios agregados
+        # também carregam coluna pessoal (degenerada/agrupamento) e precisam
+        # sair mascarados — era o vazamento silencioso do Gold.
+        fatos_pub = mascarar_tabelas(fatos, sensiveis)
+        duplicadas_pub = mascarar_tabelas(duplicadas, sensiveis)
         # SILVER: Parquet por tabela + UM Excel com uma aba por tabela
         for nt, s in silver_pub.items():
             gravar_parquet(s, tmp / "silver", nt)
@@ -929,17 +960,19 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
                             {"aviso": [f"todas as linhas de {nd} acharam par em '{dims_cfg[nd]['enriquecer']['tabela']}'"]}))
                            for nd, df in sem_par.items()},
                         **abas_quarentena},
-                       tmp / "silver" / f"{nome}_qualidade.xlsx")
+                       tmp / "silver" / f"{nome}_qualidade.xlsx", legivel=True)
         # GOLD: star schema em Parquet (uma tabela por arquivo) + UM Excel com uma aba por tabela
         (tmp / "gold").mkdir(parents=True, exist_ok=True)   # projeto só com tabelas (sem modelo) também tem gold
-        modelo = {**dims_pub, **({"dim_calendario": calendario} if len(calendario) else {}), **fatos}
+        modelo = {**dims_pub, **({"dim_calendario": calendario} if len(calendario) else {}), **fatos_pub}
         for nm, df in modelo.items():
             gravar_parquet(df, tmp / "gold" / "modelo", nm)
-        escrever_livro_modelo(dims_pub, fatos, calendario, projeto, tmp / "gold" / f"{nome}_modelo.xlsx")
+        escrever_livro_modelo(dims_pub, fatos_pub, calendario, projeto, tmp / "gold" / f"{nome}_modelo.xlsx")
         # relatórios: UM Excel (índice + uma aba cada) e os JSON que o painel web lê
         relatorios = {nr: (ordenar_relatorio(df, projeto["relatorios"][nr], f), f) for nr, (df, f) in relatorios.items()}
+        relatorios_pub = {nr: (mascarar_tabelas({"_": df}, sensiveis)["_"], f)
+                          for nr, (df, f) in relatorios.items()}
         if relatorios:
-            escrever_livro_relatorios(relatorios, projeto, tmp / "gold" / f"{nome}_relatorios.xlsx", nome)
+            escrever_livro_relatorios(relatorios_pub, projeto, tmp / "gold" / f"{nome}_relatorios.xlsx", nome)
         # o RELATÓRIO COMPLETO de negócio (visão executiva, indicadores, tendências, segmentos,
         # descobertas e previsão). Erros, qualidade e modelagem ficam em entregáveis próprios.
         # Se ele falhar, os dados (já validados)
@@ -947,16 +980,16 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
         try:
             escrever_relatorio_completo({
                 "nome": nome, "projeto": projeto, "resultado": resultado, "silver": silver_pub,
-                "quarentenas": quarentenas_pub, "duplicadas": duplicadas, "erros_detalhados": erros_detalhados,
-                "qualidade": qualidade, "de_paras": de_paras, "dims": dims,
-                "fatos": fatos, "calendario": calendario, "relatorios": relatorios},
+                "quarentenas": quarentenas_pub, "duplicadas": duplicadas_pub, "erros_detalhados": erros_detalhados,
+                "qualidade": qualidade, "de_paras": de_paras, "dims": dims_pub,
+                "fatos": fatos_pub, "calendario": calendario, "relatorios": relatorios_pub},
                 tmp / "gold" / f"{nome}_relatorio_completo.xlsx")
         except Exception as erro:  # noqa: BLE001 - o relat?rio nunca derruba a publica??o dos dados
             resultado["aviso_relatorio_completo"] = f"{type(erro).__name__}: {erro}"
         try:
             escrever_relatorio_erros({
                 "nome": nome, "projeto": projeto, "resultado": resultado, "silver": silver_pub,
-                "quarentenas": quarentenas_pub, "duplicadas": duplicadas,
+                "quarentenas": quarentenas_pub, "duplicadas": duplicadas_pub,
                 "erros_detalhados": erros_detalhados, "de_paras": de_paras,
             }, tmp / "gold" / f"{nome}_relatorio_erros.xlsx")
         except Exception as erro:  # noqa: BLE001 - o registro de erros nÃ£o bloqueia a publicaÃ§Ã£o dos dados
@@ -964,13 +997,13 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
         # o guia do star schema e do Power BI deste projeto (medidas DAX, ligações, números para validar).
         # Como o relatório completo, é um extra: se falhar, os dados (já validados) são publicados assim mesmo
         try:
-            gerar_guia(nome, projeto, dims, fatos, calendario, relatorios, raiz / GOLD / nome,
+            gerar_guia(nome, projeto, dims_pub, fatos_pub, calendario, relatorios_pub, raiz / GOLD / nome,
                        tmp / "gold" / f"{nome}_guia_power_bi.md")
         except Exception as erro:   # noqa: BLE001 - o guia nunca derruba a publicação dos dados
             resultado["aviso_guia_power_bi"] = f"{type(erro).__name__}: {erro}"
         (tmp / "gold" / "_painel").mkdir(parents=True, exist_ok=True)
-        gravar_fluxo(projeto, resultado, quarentenas, dims, fatos, dims_cfg, fatos_cfg, tmp / "gold" / "_painel" / "_fluxo.json")
-        for nr, (df, formatos) in relatorios.items():
+        gravar_fluxo(projeto, resultado, quarentenas_pub, dims_pub, fatos_pub, dims_cfg, fatos_cfg, tmp / "gold" / "_painel" / "_fluxo.json")
+        for nr, (df, formatos) in relatorios_pub.items():
             gravar_json_relatorio(df, formatos, projeto["relatorios"][nr], tmp / "gold" / "_painel" / f"{nr}.json")
         # confere as DUAS pastas antes de trocar qualquer uma: com o relatório do gold aberto no Excel,
         # publicar só o silver deixaria silver novo e gold velho (números que não batem entre si)
