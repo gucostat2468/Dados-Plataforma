@@ -32,6 +32,7 @@ import pandas as pd
 
 from ingestao.leitor import ArquivoIlegivel, ler_planilha
 from ingestao.linhagem import gravar_linhagem, registro_de_leitura
+from motor_lake.privacidade import colunas_sensiveis, mascarar_tabelas
 from motor_lake import config as cfg
 from motor_lake.caminhos import BRONZE, CONTROLE, GOLD, SILVER, migrar_pastas_antigas
 from motor_lake.excel_saida import escrever_livro_modelo, escrever_livro_relatorios
@@ -900,11 +901,17 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
                          "Feche e rode de novo.")
     validacoes_df = pd.DataFrame(resultado["validacoes"], columns=["validacao", "valor", "aprovada"])
     if resultado["publicado"]:
+        # LGPD: mascaramento opcional declarado no projeto, só nas cópias
+        # publicadas (fatos/relatórios já foram calculados com o dado íntegro).
+        sensiveis = colunas_sensiveis(projeto)
+        silver_pub = mascarar_tabelas(silver, sensiveis)
+        quarentenas_pub = mascarar_tabelas(quarentenas, sensiveis)
+        dims_pub = mascarar_tabelas(dims, sensiveis)
         # SILVER: Parquet por tabela + UM Excel com uma aba por tabela
-        for nt, s in silver.items():
+        for nt, s in silver_pub.items():
             gravar_parquet(s, tmp / "silver", nt)
-        escrever_excel(abas_que_cabem(silver), tmp / "silver" / f"{nome}_dados.xlsx")
-        abas_quarentena = {f"quarentena_{nt}": q for nt, q in quarentenas.items() if len(q)}
+        escrever_excel(abas_que_cabem(silver_pub), tmp / "silver" / f"{nome}_dados.xlsx")
+        abas_quarentena = {f"quarentena_{nt}": q for nt, q in quarentenas_pub.items() if len(q)}
         resumo_df = pd.DataFrame([{"tabela": nt, **{k: v for k, v in r.items() if not isinstance(v, list)}}
                                   for nt, r in resultado["tabelas"].items()])
         avisos = pd.DataFrame([{"tabela": nt, **a} for nt, r in resultado["tabelas"].items() for a in r["avisos"]])
@@ -925,10 +932,10 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
                        tmp / "silver" / f"{nome}_qualidade.xlsx")
         # GOLD: star schema em Parquet (uma tabela por arquivo) + UM Excel com uma aba por tabela
         (tmp / "gold").mkdir(parents=True, exist_ok=True)   # projeto só com tabelas (sem modelo) também tem gold
-        modelo = {**dims, **({"dim_calendario": calendario} if len(calendario) else {}), **fatos}
+        modelo = {**dims_pub, **({"dim_calendario": calendario} if len(calendario) else {}), **fatos}
         for nm, df in modelo.items():
             gravar_parquet(df, tmp / "gold" / "modelo", nm)
-        escrever_livro_modelo(dims, fatos, calendario, projeto, tmp / "gold" / f"{nome}_modelo.xlsx")
+        escrever_livro_modelo(dims_pub, fatos, calendario, projeto, tmp / "gold" / f"{nome}_modelo.xlsx")
         # relatórios: UM Excel (índice + uma aba cada) e os JSON que o painel web lê
         relatorios = {nr: (ordenar_relatorio(df, projeto["relatorios"][nr], f), f) for nr, (df, f) in relatorios.items()}
         if relatorios:
@@ -939,8 +946,8 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
         # continuam publicados e o erro aparece na tela.
         try:
             escrever_relatorio_completo({
-                "nome": nome, "projeto": projeto, "resultado": resultado, "silver": silver,
-                "quarentenas": quarentenas, "duplicadas": duplicadas, "erros_detalhados": erros_detalhados,
+                "nome": nome, "projeto": projeto, "resultado": resultado, "silver": silver_pub,
+                "quarentenas": quarentenas_pub, "duplicadas": duplicadas, "erros_detalhados": erros_detalhados,
                 "qualidade": qualidade, "de_paras": de_paras, "dims": dims,
                 "fatos": fatos, "calendario": calendario, "relatorios": relatorios},
                 tmp / "gold" / f"{nome}_relatorio_completo.xlsx")
@@ -948,8 +955,8 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
             resultado["aviso_relatorio_completo"] = f"{type(erro).__name__}: {erro}"
         try:
             escrever_relatorio_erros({
-                "nome": nome, "projeto": projeto, "resultado": resultado, "silver": silver,
-                "quarentenas": quarentenas, "duplicadas": duplicadas,
+                "nome": nome, "projeto": projeto, "resultado": resultado, "silver": silver_pub,
+                "quarentenas": quarentenas_pub, "duplicadas": duplicadas,
                 "erros_detalhados": erros_detalhados, "de_paras": de_paras,
             }, tmp / "gold" / f"{nome}_relatorio_erros.xlsx")
         except Exception as erro:  # noqa: BLE001 - o registro de erros nÃ£o bloqueia a publicaÃ§Ã£o dos dados
