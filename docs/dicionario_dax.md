@@ -39,3 +39,24 @@ publicado. O que depende de regra de negócio não declarada sai marcado como
 - **Previsão de ML**: só vira medida oficial quando a tabela de previsões do
   modelo aprovado (data, previsao, min80, max80) estiver publicada no modelo.
 - **Fluxo**: as datas de entrada/saída precisam estar numa tabela do modelo.
+
+## Máximo por persona, robustez e regra por projeto
+
+Cada medida traz a **persona que pede** (Diretoria, Gerência comercial,
+Operação, RH, Financeiro). Participação, tempo e ranking são gerados para
+todas as medidas de soma do fato, com extremos com nome (quem é o maior/
+menor), médias por dia e por grão distinto, e tetos anti-explosão
+configuráveis em `analise.dax.limite_rankings_por_fato`.
+
+Regras deste projeto, declaradas em `analise` no `config/projetos.yaml`:
+
+- `razoes`: ticket médio, margem etc. — `{ticket_medio: {numerador: "Total Valor (Vendas)", denominador: "Pedido id distintos (Vendas)", rotulo: "Ticket médio"}}`. Sem as medidas-base neste projeto, sai como sugestão.
+- `condicoes`: contagens condicionais — `{entregues: {fato: fato_vendas, coluna: status, operador: "=", valor: Entregue, rotulo: "Pedidos entregues"}}`.
+- `ano_fiscal_fim`: `"06-30"` gera o YTD fiscal ao lado do ano civil.
+
+Medidas de tempo só são oficiais com calendário contínuo (sem buracos) e
+data ativa declarada no fato; várias datas sem declarar qual manda, ou
+calendário furado, viram sugestão com o motivo. Nomes com apóstrofo,
+colchete ou acento são escapados no DAX, e medida nunca colide com nome
+de coluna. O arquivo `.dax` sai em ordem de dependência: medida citada
+sempre aparece antes de quem a cita.
