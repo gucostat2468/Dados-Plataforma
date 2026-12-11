@@ -1,0 +1,693 @@
+"""Machine Learning com protocolo de confiabilidade (aba 12 do relatório completo).
+
+Regras inegociáveis desta fase:
+- nenhum modelo é publicado sem bater um baseline simples no backtest;
+- série temporal nunca é embaralhada: treina no passado, testa no futuro,
+  em várias janelas (backtest de origem móvel), sem vazar o futuro;
+- vários modelos competem lado a lado e a escolha é justificada por métrica;
+- previsão sai com faixa de incerteza calibrada e cobertura medida;
+- todo modelo aprovado ganha cartão de identidade; monitoramento compara
+  previsto x realizado e alerta degradação/drift;
+- deep learning (rede neural MLP) só entra como candidato quando há dado
+  suficiente e só vence se provar melhor no backtest — em dado tabular
+  pequeno, o relatório documenta por que ele não é pertinente.
+
+Tudo é genérico e configurável por projeto no bloco ``ml`` do YAML
+(``serie``, ``classificacao``/``alvo``, ``segmentacao``, ``anomalias``,
+``texto``, ``monitoramento``). Nada de regra de domínio fixa no código.
+Dependência: scikit-learn (já no requirements.txt); o import é preguiçoso
+para o núcleo da plataforma continuar leve sem ele.
+"""
+from __future__ import annotations
+
+import math
+import warnings
+import re
+import unicodedata
+from collections import Counter
+
+import numpy as np
+import pandas as pd
+
+SEED = 42
+VERSAO_PROTOCOLO = "ml-validado/1.0"
+
+
+class SemML(Exception):
+    """Configuração ou dados insuficientes para rodar o ML com confiabilidade."""
+
+
+warnings.filterwarnings('ignore', category=Warning, module='sklearn.*')
+
+
+def _sklearn():
+    try:
+        import sklearn  # noqa: F401
+    except ImportError as erro:  # pragma: no cover - ambiente sem sklearn
+        raise SemML(
+            "falta instalar o scikit-learn para a fase de Machine Learning "
+            "(pip install -r requirements-ml.txt). O resto da plataforma "
+            "funciona sem ele."
+        ) from erro
+    return sklearn
+
+
+# ------------------------------------------------------------------ métricas
+def metricas_regressao(y_real, y_prev) -> dict:
+    y = np.asarray(y_real, dtype=float)
+    p = np.asarray(y_prev, dtype=float)
+    erro = y - p
+    denom = np.abs(y) + np.abs(p)
+    return {
+        "mae": float(np.mean(np.abs(erro))),
+        "rmse": float(np.sqrt(np.mean(erro ** 2))),
+        "mape": float(np.mean(np.abs(erro) / np.maximum(np.abs(y), 1e-9))),
+        "smape": float(np.mean(2 * np.abs(erro) / np.maximum(denom, 1e-9))),
+        "vies": float(np.mean(p - y)),
+        "n": int(len(y)),
+    }
+
+
+def metricas_classificacao(y_real, prob, limiar=0.5) -> dict:
+    from sklearn.metrics import (brier_score_loss, confusion_matrix,
+                                 precision_recall_fscore_support, roc_auc_score)
+
+    y = np.asarray(y_real, dtype=int)
+    prob = np.asarray(prob, dtype=float)
+    pred = (prob >= limiar).astype(int)
+    prec, rec, f1, _ = precision_recall_fscore_support(
+        y, pred, average="binary", zero_division=0)
+    tn, fp, fn, tp = confusion_matrix(y, pred, labels=[0, 1]).ravel()
+    return {
+        "auc": float(roc_auc_score(y, prob)) if len(np.unique(y)) == 2 else None,
+        "precisao": float(prec), "revocacao": float(rec), "f1": float(f1),
+        "brier": float(brier_score_loss(y, prob)),
+        "matriz": {"vp": int(tp), "fp": int(fp), "fn": int(fn), "vn": int(tn)},
+        "limiar": float(limiar), "n": int(len(y)),
+    }
+
+
+# ------------------------------------------------------- série temporal
+def _features_serie(valores: np.ndarray, datas: pd.DatetimeIndex,
+                    periodo: int, eventos: set | None = None):
+    """Features só com informação disponível na data da previsão.
+
+    Para prever o ponto i usa apenas valores anteriores (lags/médias móveis
+    deslocadas) e o calendário da própria data (conhecido de antemão).
+    """
+    eventos = eventos or set()
+    linhas, alvos, idx = [], [], []
+    s = pd.Series(valores, dtype=float)
+    for i in range(len(valores)):
+        if i < max(periodo, 3):
+            continue
+        hist = s.iloc[:i]
+        d = datas[i]
+        linhas.append({
+            "lag1": hist.iloc[-1],
+            "lag2": hist.iloc[-2],
+            "lag_periodo": hist.iloc[-periodo] if len(hist) >= periodo else hist.iloc[0],
+            "media_3": hist.iloc[-3:].mean(),
+            "media_periodo": hist.iloc[-periodo:].mean(),
+            "mes": d.month, "trimestre": (d.month - 1) // 3 + 1,
+            "seno_ano": math.sin(2 * math.pi * d.month / 12),
+            "cosseno_ano": math.cos(2 * math.pi * d.month / 12),
+            "evento": 1.0 if d.normalize() in eventos else 0.0,
+        })
+        alvos.append(valores[i])
+        idx.append(i)
+    return pd.DataFrame(linhas), np.asarray(alvos, dtype=float), idx
+
+
+def _candidatos_serie(n: int, periodo: int):
+    """(nome, tipo, fábrica). tipo: baseline | classico | boosting | rede_neural."""
+    from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
+    from sklearn.linear_model import Ridge
+    from sklearn.neural_network import MLPRegressor
+    from sklearn.compose import TransformedTargetRegressor
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    cand = [
+        ("Baseline: média histórica", "baseline", None),
+        ("Baseline: último valor", "baseline", None),
+        ("Baseline: média móvel (3)", "baseline", None),
+        (f"Baseline: sazonal ingênuo (mesmo período, -{periodo})", "baseline", None),
+        ("Regressão linear (tendência + sazonalidade + lags)", "classico",
+         lambda: make_pipeline(StandardScaler(), Ridge(alpha=1.0))),
+        ("Floresta aleatória", "classico",
+         lambda: RandomForestRegressor(n_estimators=150, random_state=SEED, n_jobs=-1)),
+        ("Gradient Boosting", "boosting",
+         lambda: HistGradientBoostingRegressor(random_state=SEED)),
+    ]
+    if n >= 60:  # rede neural só é candidata com histórico suficiente
+        cand.append(("Rede neural (MLP)", "rede_neural",
+                     lambda: TransformedTargetRegressor(
+                         regressor=make_pipeline(
+                             StandardScaler(),
+                             MLPRegressor(hidden_layer_sizes=(16,), max_iter=600,
+                                          early_stopping=True, random_state=SEED)),
+                         transformer=StandardScaler())))
+    return cand
+
+
+def _prever_baseline(nome, hist: np.ndarray, periodo: int) -> float:
+    if "média histórica" in nome:
+        return float(np.mean(hist))
+    if "último valor" in nome:
+        return float(hist[-1])
+    if "média móvel" in nome:
+        return float(np.mean(hist[-3:]))
+    return float(hist[-periodo]) if len(hist) >= periodo else float(hist[-1])
+
+
+def backtest_serie(serie: pd.Series, periodo=12, janelas=12, eventos=None) -> dict:
+    """Backtest de origem móvel: cada janela treina só com o passado dela."""
+    _sklearn()
+    serie = serie.dropna().sort_index()
+    valores = serie.to_numpy(dtype=float)
+    datas = pd.DatetimeIndex(serie.index)
+    n = len(valores)
+    if n < max(18, periodo + 8):
+        raise SemML(f"Série com {n} pontos: histórico insuficiente para backtest "
+                    f"confiável (mínimo {max(18, periodo + 8)}). Nenhuma previsão inventada.")
+    eventos_set = {pd.Timestamp(e).normalize() for e in (eventos or [])}
+    X, y, idx = _features_serie(valores, datas, periodo, eventos_set)
+    pos = {v: k for k, v in enumerate(idx)}
+    cortes = list(range(n - janelas, n))
+    resultados = {}
+    for nome, tipo, fabrica in _candidatos_serie(n, periodo):
+        reais, previstos, quando = [], [], []
+        for corte in cortes:
+            hist = valores[:corte]
+            if tipo == "baseline":
+                prev = _prever_baseline(nome, hist, periodo)
+            else:
+                treino = [pos[i] for i in idx if i < corte]
+                modelo = fabrica().fit(X.iloc[treino], y[treino])
+                prev = float(modelo.predict(X.iloc[[pos[corte]]])[0])
+            reais.append(valores[corte]); previstos.append(prev); quando.append(datas[corte])
+        resultados[nome] = {"tipo": tipo, "reais": reais, "previstos": previstos,
+                            "datas": quando, **metricas_regressao(reais, previstos)}
+    baselines = {k: v for k, v in resultados.items() if v["tipo"] == "baseline"}
+    melhor_baseline = min(baselines, key=lambda k: baselines[k]["mae"])
+    modelos = {k: v for k, v in resultados.items() if v["tipo"] != "baseline"}
+    melhor_modelo = min(modelos, key=lambda k: modelos[k]["mae"]) if modelos else None
+    # trava anti-sorte: precisa ganhar com margem E na maioria das janelas
+    vitorias = 0
+    if melhor_modelo:
+        erros_modelo = np.abs(np.array(resultados[melhor_modelo]["reais"]) -
+                              np.array(resultados[melhor_modelo]["previstos"]))
+        erros_base = np.abs(np.array(resultados[melhor_baseline]["reais"]) -
+                            np.array(resultados[melhor_baseline]["previstos"]))
+        vitorias = int(np.sum(erros_modelo < erros_base))
+    aprovado = bool(melhor_modelo and
+                    resultados[melhor_modelo]["mae"] < resultados[melhor_baseline]["mae"] * 0.95
+                    and vitorias > janelas / 2)
+    escolhido = melhor_modelo if aprovado else melhor_baseline
+    # faixa de incerteza: calibra na 1ª metade dos resíduos, mede cobertura na 2ª
+    # faixa proporcional ao nível previsto (série que cresce tem erro maior em R$)
+    previstos_bt = np.array(resultados[escolhido]["previstos"], dtype=float)
+    res = np.abs(np.array(resultados[escolhido]["reais"]) - previstos_bt) / \
+        np.maximum(np.abs(previstos_bt), 1e-9)
+    metade = max(1, len(res) // 2)
+    q80 = float(np.quantile(res[:metade], 0.80)) if metade else float(np.quantile(res, 0.80))
+    q95 = float(np.quantile(res[:metade], 0.95)) if metade else float(np.quantile(res, 0.95))
+    cobertura80 = float(np.mean(res[metade:] <= q80)) if len(res) > metade else None
+    cobertura95 = float(np.mean(res[metade:] <= q95)) if len(res) > metade else None
+    return {
+        "resultados": resultados, "melhor_baseline": melhor_baseline,
+        "melhor_modelo": melhor_modelo, "aprovado": aprovado, "escolhido": escolhido,
+        "janelas": janelas, "periodo": periodo, "vitorias_janelas": vitorias,
+        "faixa": {"q80": q80, "q95": q95, "cobertura80": cobertura80,
+                  "cobertura95": cobertura95},
+        "rede_neural_avaliada": any(v["tipo"] == "rede_neural" for v in resultados.values()),
+    }
+
+
+def prever_serie(serie: pd.Series, horizonte=6, periodo=12, eventos=None,
+                 frequencia="MS") -> dict:
+    """Backtest + previsão futura com faixa. Se nenhum modelo bater o baseline,
+    a previsão publicada é a do baseline, rotulada como tal."""
+    bt = backtest_serie(serie, periodo=periodo, eventos=eventos)
+    serie = serie.dropna().sort_index()
+    valores = list(serie.to_numpy(dtype=float))
+    datas = list(pd.DatetimeIndex(serie.index))
+    eventos_set = {pd.Timestamp(e).normalize() for e in (eventos or [])}
+    nome = bt["escolhido"]
+    tipo = bt["resultados"][nome]["tipo"]
+    modelo = None
+    if tipo != "baseline":
+        X, y, _ = _features_serie(np.array(valores), pd.DatetimeIndex(datas),
+                                  periodo, eventos_set)
+        fabrica = dict((n, f) for n, t, f in _candidatos_serie(len(valores), periodo))[nome]
+        modelo = fabrica().fit(X, y)
+    futuras = pd.date_range(datas[-1], periods=horizonte + 1, freq=frequencia)[1:]
+    previsoes = []
+    for d in futuras:
+        hist = np.array(valores, dtype=float)
+        if tipo == "baseline":
+            prev = _prever_baseline(nome, hist, periodo)
+        else:
+            todas_datas = pd.DatetimeIndex(datas + [d])
+            Xf, _, idxf = _features_serie(np.array(valores + [0.0]), todas_datas,
+                                          periodo, eventos_set)
+            prev = float(modelo.predict(Xf.iloc[[-1]])[0])
+        q80 = bt["faixa"]["q80"] * abs(prev)
+        q95 = bt["faixa"]["q95"] * abs(prev)
+        previsoes.append({"data": d, "previsao": prev,
+                          "min80": prev - q80, "max80": prev + q80,
+                          "min95": prev - q95, "max95": prev + q95})
+        valores.append(prev); datas.append(d)
+    return {"backtest": bt, "previsoes": previsoes, "horizonte": horizonte,
+            "historico": serie}
+
+
+# ------------------------------------------------------- classificação
+def classificar(df: pd.DataFrame, alvo: str, features: list[str],
+                coluna_data: str | None = None, limiar=0.5,
+                custo_fp=1.0, custo_fn=1.0) -> dict:
+    """Classificação binária com split temporal (se houver data) ou estratificado."""
+    _sklearn()
+    from sklearn.compose import ColumnTransformer
+    from sklearn.dummy import DummyClassifier
+    from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+    from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import StratifiedKFold
+    from sklearn.neural_network import MLPClassifier
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+    dados = df.dropna(subset=[alvo]).copy()
+    classes = sorted(dados[alvo].astype(str).unique())
+    if len(classes) != 2:
+        raise SemML(f"Alvo '{alvo}' tem {len(classes)} classes; esta fase trata "
+                    "classificação binária declarada (ex.: cancelou sim/não).")
+    positiva = classes[-1]
+    y = (dados[alvo].astype(str) == positiva).astype(int).to_numpy()
+    if y.sum() < 20 or (len(y) - y.sum()) < 20:
+        raise SemML("Poucos exemplos de uma das classes (mínimo 20 de cada) "
+                    "para validar com confiabilidade.")
+    X = dados[features].copy()
+    num = [c for c in features if pd.api.types.is_numeric_dtype(X[c])]
+    cat = [c for c in features if c not in num]
+    pre = ColumnTransformer([
+        ("num", Pipeline([("imp", SimpleImputer(strategy="median")),
+                          ("sc", StandardScaler())]), num),
+        ("cat", Pipeline([("imp", SimpleImputer(strategy="most_frequent")),
+                          ("oh", OneHotEncoder(handle_unknown="ignore",
+                                               max_categories=15))]), cat),
+    ])
+    candidatos = [
+        ("Baseline: classe mais comum", "baseline",
+         lambda: DummyClassifier(strategy="prior")),
+        ("Regressão logística", "classico",
+         lambda: Pipeline([("pre", pre), ("m", LogisticRegression(max_iter=1000))])),
+        ("Floresta aleatória", "classico",
+         lambda: Pipeline([("pre", pre), ("m", RandomForestClassifier(
+             n_estimators=150, random_state=SEED, n_jobs=-1))])),
+        ("Gradient Boosting", "boosting",
+         lambda: Pipeline([("pre", pre), ("m", HistGradientBoostingClassifier(
+             random_state=SEED))])),
+    ]
+    if len(dados) >= 1000:
+        candidatos.append(("Rede neural (MLP)", "rede_neural",
+                           lambda: Pipeline([("pre", pre), ("m", MLPClassifier(
+                               hidden_layer_sizes=(16,), max_iter=400,
+                               random_state=SEED))])))
+    # dobras: temporal se houver data (passado -> futuro), senão estratificada
+    if coluna_data and coluna_data in dados:
+        ordem = np.argsort(pd.to_datetime(dados[coluna_data], errors="coerce").to_numpy())
+        cortes = np.array_split(ordem, 5)
+        dobras = [(np.concatenate(cortes[:i]), cortes[i]) for i in range(2, 5)]
+        como = "backtest temporal (treina no passado, testa no futuro, 3 janelas)"
+    else:
+        dobras = list(StratifiedKFold(5, shuffle=True, random_state=SEED).split(X, y))
+        como = "validação cruzada estratificada (5 dobras, semente fixa)"
+    resultados = {}
+    for nome, tipo, fabrica in candidatos:
+        reais, probs = [], []
+        for treino, teste in dobras:
+            modelo = fabrica()
+            if tipo == "baseline":
+                modelo.fit(np.zeros((len(treino), 1)), y[treino])
+                prob = modelo.predict_proba(np.zeros((len(teste), 1)))[:, 1]
+            else:
+                modelo.fit(X.iloc[treino], y[treino])
+                prob = modelo.predict_proba(X.iloc[teste])[:, 1]
+            reais.extend(y[teste]); probs.extend(prob)
+        resultados[nome] = {"tipo": tipo, **metricas_classificacao(reais, probs, limiar)}
+        resultados[nome]["_reais"], resultados[nome]["_probs"] = reais, probs
+    base = resultados["Baseline: classe mais comum"]
+    modelos = {k: v for k, v in resultados.items() if v["tipo"] != "baseline"}
+    melhor = max(modelos, key=lambda k: (modelos[k]["auc"] or 0))
+    aprovado = bool((modelos[melhor]["auc"] or 0) > (base["auc"] or 0.5) + 0.02
+                    and modelos[melhor]["f1"] > base["f1"])
+    # limiar ótimo pelo custo declarado, sobre as previsões fora da amostra
+    reais = np.array(resultados[melhor]["_reais"]); probs = np.array(resultados[melhor]["_probs"])
+    melhor_limiar, menor_custo = limiar, None
+    for cand in np.arange(0.1, 0.91, 0.05):
+        m = metricas_classificacao(reais, probs, float(cand))["matriz"]
+        custo = m["fp"] * custo_fp + m["fn"] * custo_fn
+        if menor_custo is None or custo < menor_custo:
+            menor_custo, melhor_limiar = custo, float(cand)
+    # calibração: probabilidade prometida x frequência real, em 5 faixas
+    calibracao = []
+    for ini in np.arange(0, 1, 0.2):
+        masc = (probs >= ini) & (probs < ini + 0.2 if ini < 0.8 else probs <= 1.0)
+        if masc.sum() >= 10:
+            calibracao.append({"faixa": f"{ini:.0%}–{ini + 0.2:.0%}",
+                               "prometido": float(probs[masc].mean()),
+                               "real": float(reais[masc].mean()),
+                               "n": int(masc.sum())})
+    for v in resultados.values():
+        v.pop("_reais"); v.pop("_probs")
+    return {"resultados": resultados, "melhor_modelo": melhor, "aprovado": aprovado,
+            "classe_positiva": positiva, "como_testou": como,
+            "limiar_sugerido": melhor_limiar, "calibracao": calibracao,
+            "rede_neural_avaliada": any(v["tipo"] == "rede_neural"
+                                        for v in resultados.values())}
+
+
+# ------------------------------------------------------- segmentação
+def segmentar(df: pd.DataFrame, cliente: str, data: str, valor: str,
+              grupos=4, referencia=None) -> dict:
+    """RFM + K-Means com estabilidade por bootstrap (ARI médio)."""
+    _sklearn()
+    from sklearn.cluster import KMeans
+    from sklearn.metrics import adjusted_rand_score, silhouette_score
+    from sklearn.preprocessing import StandardScaler
+
+    dados = df.copy()
+    dados[data] = pd.to_datetime(dados[data], errors="coerce")
+    dados = dados.dropna(subset=[cliente, data, valor])
+    ref = pd.Timestamp(referencia) if referencia else dados[data].max()
+    rfm = dados.groupby(cliente).agg(
+        recencia=(data, lambda s: (ref - s.max()).days),
+        frequencia=(data, "count"), monetario=(valor, "sum")).reset_index()
+    if len(rfm) < grupos * 10:
+        raise SemML(f"Só {len(rfm)} clientes: pouco para segmentar em {grupos} grupos.")
+    X = StandardScaler().fit_transform(
+        np.log1p(rfm[["recencia", "frequencia", "monetario"]].clip(lower=0)))
+    km = KMeans(n_clusters=grupos, n_init=10, random_state=SEED).fit(X)
+    rfm["grupo"] = km.labels_
+    rng = np.random.default_rng(SEED)
+    aris = []
+    for _ in range(10):
+        amostra = rng.choice(len(X), size=int(len(X) * 0.8), replace=False)
+        rotulos = KMeans(n_clusters=grupos, n_init=10,
+                         random_state=SEED).fit_predict(X[amostra])
+        aris.append(adjusted_rand_score(km.labels_[amostra], rotulos))
+    resumo = (rfm.groupby("grupo")
+              .agg(clientes=(cliente, "count"), recencia_media=("recencia", "mean"),
+                   frequencia_media=("frequencia", "mean"),
+                   monetario_medio=("monetario", "mean"),
+                   monetario_total=("monetario", "sum"))
+              .reset_index().sort_values("monetario_medio", ascending=False))
+    total = resumo["monetario_total"].sum() or 1
+    resumo["participacao"] = resumo["monetario_total"] / total
+    return {"rfm": rfm, "resumo": resumo, "grupos": grupos,
+            "silhueta": float(silhouette_score(X, km.labels_)),
+            "estabilidade_ari": float(np.mean(aris))}
+
+
+# ------------------------------------------------------- anomalias
+def anomalias(serie: pd.Series, periodo=12, eventos=None, limiar_z=3.5) -> dict:
+    """Anomalia = desvio robusto do esperado sazonal; evento conhecido não é anomalia.
+
+    A taxa de falso alarme é medida no próprio histórico fora de eventos.
+    """
+    serie = serie.dropna().sort_index()
+    valores = serie.to_numpy(dtype=float)
+    datas = pd.DatetimeIndex(serie.index)
+    eventos_set = {pd.Timestamp(e).normalize() for e in (eventos or [])}
+    esperado = np.array([valores[i - periodo] if i >= periodo else np.median(valores[:i + 1])
+                         for i in range(len(valores))], dtype=float)
+    residuo = valores - esperado
+    mad = np.median(np.abs(residuo - np.median(residuo))) or 1e-9
+    z = 0.6745 * (residuo - np.median(residuo)) / mad
+    itens, falsos, avaliados = [], 0, 0
+    for i, d in enumerate(datas):
+        if i < periodo:
+            continue
+        avaliados += 1
+        eh_evento = d.normalize() in eventos_set
+        if abs(z[i]) >= limiar_z and not eh_evento:
+            itens.append({"data": d, "valor": float(valores[i]),
+                          "esperado": float(esperado[i]), "z": float(z[i]),
+                          "leitura": "acima do esperado" if z[i] > 0 else "abaixo do esperado"})
+            falsos += 1
+    return {"itens": itens, "avaliados": avaliados,
+            "taxa_alerta": falsos / avaliados if avaliados else 0.0,
+            "eventos_ignorados": len(eventos_set), "limiar_z": limiar_z}
+
+
+# ------------------------------------------------------- texto / NPS
+def _sem_acento(texto: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", str(texto).lower())
+                   if not unicodedata.combining(c))
+
+
+def analisar_texto(textos, dicionario: dict, rotulos=None) -> dict:
+    """Temas e sentimento por dicionário declarativo auditável (sem API paga)."""
+    pos = [_sem_acento(p) for p in dicionario.get("positivo", [])]
+    neg = [_sem_acento(p) for p in dicionario.get("negativo", [])]
+    temas_cfg = {t: [_sem_acento(p) for p in palavras]
+                 for t, palavras in (dicionario.get("temas") or {}).items()}
+    sentimentos, temas = [], Counter()
+    for texto in textos:
+        t = _sem_acento(texto)
+        pontos = sum(p in t for p in pos) - sum(p in t for p in neg)
+        sentimentos.append("positivo" if pontos > 0 else
+                           "negativo" if pontos < 0 else "neutro")
+        for tema, palavras in temas_cfg.items():
+            if any(p in t for p in palavras):
+                temas[tema] += 1
+    resultado = {"n": len(sentimentos),
+                 "sentimento": dict(Counter(sentimentos)),
+                 "temas": dict(temas.most_common())}
+    if rotulos is not None:
+        rotulos = [str(r).lower() for r in rotulos]
+        acertos = sum(1 for a, b in zip(sentimentos, rotulos) if a == b)
+        resultado["acuracia_rotulada"] = acertos / len(rotulos) if rotulos else None
+        resultado["n_rotulados"] = len(rotulos)
+    return resultado
+
+
+# ------------------------------------------------------- monitoramento
+def monitorar(previsto, realizado, mae_referencia=None, limiar_degradacao=1.5) -> dict:
+    """Previsto x realizado: erro acumulado, drift (PSI) e gatilho de retreino."""
+    p = np.asarray(previsto, dtype=float)
+    r = np.asarray(realizado, dtype=float)
+    if len(p) != len(r) or len(p) == 0:
+        raise SemML("Monitoramento precisa de previsto e realizado do mesmo tamanho.")
+    m = metricas_regressao(r, p)
+    # PSI entre distribuição prevista e realizada (10 faixas pelos quantis do realizado)
+    cortes = np.unique(np.quantile(r, np.linspace(0, 1, 11)))
+    psi = 0.0
+    if len(cortes) > 2:
+        esperado = np.histogram(r, bins=cortes)[0] / len(r)
+        atual = np.histogram(p, bins=cortes)[0] / len(p)
+        esperado = np.clip(esperado, 1e-4, None); atual = np.clip(atual, 1e-4, None)
+        psi = float(np.sum((atual - esperado) * np.log(atual / esperado)))
+    degradou = bool(mae_referencia and m["mae"] > mae_referencia * limiar_degradacao)
+    return {**m, "psi": psi, "degradou": degradou,
+            "retreinar": bool(degradou or psi > 0.25),
+            "leitura": ("Erro muito acima do backtest ou distribuição mudou: retreinar "
+                        "e revalidar antes de continuar usando."
+                        if degradou or psi > 0.25 else
+                        "Erro dentro do esperado do backtest; seguir monitorando.")}
+
+
+# ------------------------------------------------------- cartão do modelo
+def cartao_modelo(nome, tarefa, dados_treino, features, erro_backtest,
+                  aprovado, serve_para, nao_serve_para, premissas) -> dict:
+    return {
+        "Modelo": nome, "Tarefa": tarefa, "Dados de treino": dados_treino,
+        "Variáveis usadas": ", ".join(features) if features else "histórico da própria série",
+        "Erro no backtest": erro_backtest,
+        "Aprovado (bateu o baseline)": "sim" if aprovado else "NÃO — não publicar como previsão",
+        "Serve para": serve_para, "Não serve para": nao_serve_para,
+        "Premissas": premissas, "Semente": SEED, "Protocolo": VERSAO_PROTOCOLO,
+    }
+
+
+# ------------------------------------------------------- orquestração
+def _tabela(contexto, nome):
+    for origem in ("fatos", "silver"):
+        if nome and nome in (contexto.get(origem) or {}):
+            return contexto[origem][nome]
+    return None
+
+
+def executar(contexto: dict) -> dict:
+    """Roda os blocos declarados em projeto.ml e devolve as seções do relatório."""
+    cfg_ml = contexto["projeto"].get("ml") or {}
+    secoes: dict = {"cartoes": [], "resumo_executivo": None}
+    erros = []
+
+    cfg_serie = cfg_ml.get("serie")
+    if cfg_serie:
+        try:
+            df = _tabela(contexto, cfg_serie.get("tabela"))
+            if df is None:
+                raise SemML(f"Tabela da série '{cfg_serie.get('tabela')}' não encontrada.")
+            col_data, col_valor = cfg_serie["data"], cfg_serie["valor"]
+            tmp = df[[col_data, col_valor]].copy()
+            tmp[col_data] = pd.to_datetime(tmp[col_data], errors="coerce")
+            tmp = tmp.dropna()
+            freq = cfg_serie.get("frequencia", "MS")
+            agg = cfg_serie.get("agregacao", "soma")
+            serie = (tmp.set_index(col_data)[col_valor]
+                     .groupby(pd.Grouper(freq=freq))
+                     .agg("sum" if agg == "soma" else "mean").dropna())
+            resultado = prever_serie(
+                serie, horizonte=int(cfg_serie.get("horizonte", 6)),
+                periodo=int(cfg_serie.get("periodo", 12)),
+                eventos=cfg_serie.get("eventos"), frequencia=freq)
+            bt = resultado["backtest"]
+            secoes["serie"] = resultado
+            mae = bt["resultados"][bt["escolhido"]]["mae"]
+            secoes["cartoes"].append(cartao_modelo(
+                bt["escolhido"], f"prever {col_valor} ({agg} por período)",
+                f"{len(serie)} períodos, {serie.index.min():%m/%Y} a {serie.index.max():%m/%Y}",
+                ["lags, médias móveis, calendário e eventos declarados"],
+                f"MAE {mae:,.2f} em {bt['janelas']} janelas de backtest temporal",
+                bt["aprovado"],
+                "planejar o próximo horizonte com faixa de incerteza",
+                "decisão automática sem revisão humana; horizontes longos sem revalidar",
+                "padrão histórico (tendência/sazonalidade) se mantém; eventos futuros declarados"))
+            if bt["aprovado"]:
+                prox = resultado["previsoes"][0]
+                secoes["resumo_executivo"] = (
+                    f"Previsão validada ({bt['escolhido']}): próximo período "
+                    f"{prox['previsao']:,.0f} (faixa 80%: {prox['min80']:,.0f} a "
+                    f"{prox['max80']:,.0f}); bateu o baseline no backtest.")
+            else:
+                secoes["resumo_executivo"] = (
+                    "Nenhum modelo bateu o baseline no backtest: a previsão publicada "
+                    f"é a referência simples ({bt['escolhido']}), sem fingir precisão.")
+        except SemML as erro:
+            erros.append(f"Série temporal: {erro}")
+
+    cfg_clf = cfg_ml.get("classificacao") or (
+        {"alvo": cfg_ml["alvo"], "tabela": cfg_ml.get("tabela"),
+         "ignorar": cfg_ml.get("ignorar")} if cfg_ml.get("alvo") else None)
+    if cfg_clf and cfg_clf.get("alvo"):
+        try:
+            df = _tabela(contexto, cfg_clf.get("tabela"))
+            if df is None:
+                for origem in ("fatos", "silver"):
+                    for nome_tab, cand in (contexto.get(origem) or {}).items():
+                        if cfg_clf["alvo"] in cand.columns:
+                            df, cfg_clf = cand, {**cfg_clf, "tabela": nome_tab}
+                            break
+                    if df is not None:
+                        break
+            if df is None or cfg_clf["alvo"] not in df.columns:
+                raise SemML(f"Alvo '{cfg_clf['alvo']}' não encontrado.")
+            ignorar = set(cfg_clf.get("ignorar") or [])
+            features = []
+            for c in df.columns:
+                if c == cfg_clf["alvo"] or c in ignorar:
+                    continue
+                low = c.lower()
+                if low.startswith(("sk_", "id_", "_")) or low in (
+                        "email", "cpf", "telefone", "nome"):
+                    continue
+                if pd.api.types.is_datetime64_any_dtype(df[c]):
+                    continue
+                if df[c].nunique(dropna=True) <= 1:
+                    continue
+                features.append(c)
+            resultado = classificar(
+                df, cfg_clf["alvo"], features,
+                coluna_data=cfg_clf.get("data"),
+                limiar=float(cfg_clf.get("limiar", 0.5)),
+                custo_fp=float(cfg_clf.get("custo_fp", 1.0)),
+                custo_fn=float(cfg_clf.get("custo_fn", 1.0)))
+            secoes["classificacao"] = {**resultado, "alvo": cfg_clf["alvo"],
+                                       "features": features}
+            m = resultado["resultados"][resultado["melhor_modelo"]]
+            secoes["cartoes"].append(cartao_modelo(
+                resultado["melhor_modelo"],
+                f"classificar {cfg_clf['alvo']} = {resultado['classe_positiva']}",
+                f"{len(df)} linhas; {resultado['como_testou']}", features,
+                f"AUC {m['auc']:.3f}, F1 {m['f1']:.3f} fora da amostra",
+                resultado["aprovado"],
+                "priorizar casos por probabilidade, com limiar pelo custo declarado",
+                "decisão automática sobre pessoas sem revisão; provar causa",
+                "distribuição futura parecida com a do histórico validado"))
+        except SemML as erro:
+            erros.append(f"Classificação: {erro}")
+
+    cfg_seg = cfg_ml.get("segmentacao")
+    if cfg_seg:
+        try:
+            df = _tabela(contexto, cfg_seg.get("tabela"))
+            if df is None:
+                raise SemML(f"Tabela da segmentação '{cfg_seg.get('tabela')}' não encontrada.")
+            secoes["segmentacao"] = segmentar(
+                df, cfg_seg["cliente"], cfg_seg["data"], cfg_seg["valor"],
+                grupos=int(cfg_seg.get("grupos", 4)))
+        except SemML as erro:
+            erros.append(f"Segmentação: {erro}")
+
+    cfg_anom = cfg_ml.get("anomalias")
+    if cfg_anom:
+        try:
+            df = _tabela(contexto, cfg_anom.get("tabela"))
+            if df is None:
+                raise SemML(f"Tabela de anomalias '{cfg_anom.get('tabela')}' não encontrada.")
+            tmp = df[[cfg_anom["data"], cfg_anom["valor"]]].copy()
+            tmp[cfg_anom["data"]] = pd.to_datetime(tmp[cfg_anom["data"]], errors="coerce")
+            serie = (tmp.dropna().set_index(cfg_anom["data"])[cfg_anom["valor"]]
+                     .groupby(pd.Grouper(freq=cfg_anom.get("frequencia", "MS")))
+                     .sum().dropna())
+            secoes["anomalias"] = anomalias(
+                serie, periodo=int(cfg_anom.get("periodo", 12)),
+                eventos=cfg_anom.get("eventos"))
+        except SemML as erro:
+            erros.append(f"Anomalias: {erro}")
+
+    cfg_texto = cfg_ml.get("texto")
+    if cfg_texto:
+        try:
+            df = _tabela(contexto, cfg_texto.get("tabela"))
+            if df is None or cfg_texto["coluna"] not in df.columns:
+                raise SemML("Coluna de texto declarada não encontrada.")
+            rotulos = df[cfg_texto["rotulo"]] if cfg_texto.get("rotulo") in df else None
+            secoes["texto"] = analisar_texto(
+                df[cfg_texto["coluna"]].fillna("").astype(str),
+                cfg_texto.get("dicionario") or {}, rotulos=rotulos)
+        except SemML as erro:
+            erros.append(f"Texto/NPS: {erro}")
+
+    cfg_mon = cfg_ml.get("monitoramento")
+    if cfg_mon:
+        try:
+            df = _tabela(contexto, cfg_mon.get("tabela"))
+            if df is None:
+                raise SemML("Tabela de monitoramento não encontrada.")
+            dados = df.dropna(subset=[cfg_mon["previsto"], cfg_mon["realizado"]])
+            secoes["monitoramento"] = monitorar(
+                dados[cfg_mon["previsto"]], dados[cfg_mon["realizado"]],
+                mae_referencia=cfg_mon.get("mae_referencia"))
+        except SemML as erro:
+            erros.append(f"Monitoramento: {erro}")
+
+    secoes["erros"] = erros
+    secoes["deep_learning"] = (
+        "Rede neural (MLP) entra como candidata quando há histórico/volume "
+        "suficiente e só é escolhida se vencer no backtest. Em dado tabular "
+        "pequeno ela costuma perder para gradient boosting e custa mais para "
+        "explicar; deep learning pesado (transformers etc.) só se justifica com "
+        "volume de texto/imagem/série longa que este projeto ainda não declarou.")
+    if not any(k in secoes for k in
+               ("serie", "classificacao", "segmentacao", "anomalias", "texto",
+                "monitoramento")):
+        raise SemML("; ".join(erros) or
+                    "Declare ao menos um bloco em ml: serie, classificacao/alvo, "
+                    "segmentacao, anomalias, texto ou monitoramento.")
+    return secoes

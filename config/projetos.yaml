@@ -82,11 +82,19 @@
 # ZONAS (opcional, no nível do projeto): faixas de leitura de UM indicador (ex.: zonas do NPS)
 #   zonas: {medida: nps, faixas: [{de: -100, ate: 0, rotulo: Zona Crítica, cor: "#C0392B"}, ...]}
 #
-# ML (opcional, no nível do projeto): ML explicativo, só com o alvo declarado
-#   ml: {alvo: valor_item, tabela: fato_vendas, ignorar: [...], usar: [...]}
-#   alvo número -> prevê "quanto"; texto/sim-não (até 10 valores) -> prevê "qual"
-#   coluna que entrega a resposta (vazamento) sai sozinha; dado pessoal nunca entra
-#   vira a aba "12. ML explicativo" do relatório completo (veredito, o que pesa, como melhorar)
+# ML (opcional, no nível do projeto): Machine Learning VALIDADO (aba 12).
+#   Nenhum modelo é publicado sem bater o baseline simples no backtest temporal
+#   (treina no passado, testa no futuro). Previsão sai com faixa de incerteza.
+#   ml:
+#     serie: {tabela: fato_pedidos, data: data, valor: valor_item, horizonte: 6, periodo: 12}
+#     classificacao: {alvo: cancelou, tabela: clientes, data: data_cadastro, custo_fn: 5}
+#     segmentacao: {tabela: fato_pedidos, cliente: cliente_id, data: data, valor: valor_item}
+#     anomalias: {tabela: fato_pedidos, data: data, valor: valor_item, eventos: [2026-11-27]}
+#     texto: {tabela: nps, coluna: comentario, rotulo: sentimento,
+#             dicionario: {positivo: [ótimo], negativo: [péssimo], temas: {entrega: [atraso]}}}
+#     monitoramento: {tabela: previsoes, previsto: previsto, realizado: realizado}
+#   Atalho antigo continua valendo: ml: {alvo: ..., tabela: ...} = classificação.
+#   Guia leigo: docs/machine_learning.md
 #
 # EVENTOS (opcional): caminho de um arquivo de eventos ou a lista no mesmo
 #   formato de regras/eventos.yaml. Viram colunas do calendário.
@@ -252,8 +260,12 @@ aurora_vendas:
   # ML EXPLICATIVO (fase 7g): "dá para prever o valor do item com o que temos? o que mais pesa?"
   # vira a aba "12. ML explicativo" do aurora_vendas_relatorio_completo.xlsx
   ml:
-    alvo: valor_item          # o que prever
-    tabela: fato_vendas       # onde está: 1 linha = 1 item de pedido
+    serie:                    # previsão do faturamento mensal, validada por backtest
+      tabela: fato_pedidos
+      data: data
+      valor: valor_item
+      horizonte: 6
+      periodo: 12
 
   relatorios:
     resumo_geral:                         # sem agrupar_por: vira os cartões de KPI do painel

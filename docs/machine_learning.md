@@ -1,0 +1,115 @@
+# Machine Learning validado — guia em linguagem simples
+
+A aba **12. Inteligência Preditiva** do relatório completo só publica modelo
+que provou valor. Este guia explica como ligar, como ler e quando desconfiar.
+
+## O protocolo (por que dá para confiar)
+
+1. **Baseline primeiro.** Antes de qualquer modelo "inteligente", calculamos o
+   chute simples: média histórica, último valor, média móvel e mesmo período
+   do ano anterior (série temporal); classe mais comum (classificação).
+2. **Backtest temporal.** O modelo treina só com o passado e é testado no
+   período seguinte, em várias janelas. Série temporal nunca é embaralhada:
+   embaralhar vazaria o futuro para o treino e inflaria o resultado.
+3. **Todos competem.** Regressão linear, floresta aleatória, gradient boosting
+   e rede neural (quando há histórico suficiente) aparecem lado a lado com
+   MAE, RMSE, MAPE, sMAPE e viés (ou AUC, precisão, revocação, F1, Brier e
+   matriz de confusão, na classificação).
+4. **Trava anti-sorte.** Para ser aprovado, o modelo precisa errar pelo menos
+   5% menos que o melhor baseline **e** vencer na maioria das janelas. Se
+   nenhum passar, o relatório diz isso e publica só a referência simples,
+   rotulada como tal. Previsão ruim disfarçada de boa não sai.
+5. **Faixa de incerteza.** Toda previsão vem com faixa de 80% e 95%,
+   calibrada nos erros do backtest, com a cobertura medida fora da
+   calibração impressa na aba. Leia assim: "o real tende a cair aqui dentro;
+   se cair fora, algo mudou".
+6. **Cartão de identidade.** Cada modelo aprovado declara dado e período de
+   treino, variáveis, erro no backtest, para que serve, para que **não**
+   serve e as premissas.
+7. **Monitoramento.** Quando o valor real chega, previsto × realizado é
+   comparado; erro muito acima do backtest ou mudança de distribuição (PSI)
+   dispara o gatilho de retreino.
+8. **Reprodutibilidade.** Semente fixa (42): mesmos dados, mesmo resultado.
+
+## Deep learning entra?
+
+Rede neural (MLP) entra como candidata quando há histórico/volume
+suficiente e só é escolhida se vencer no backtest. Em dado tabular pequeno
+ela costuma perder para gradient boosting e é mais difícil de explicar.
+Deep learning pesado (transformers etc.) só se justifica com volume de
+texto, imagem ou série muito longa — sem isso, é custo sem prova.
+
+## Como ligar (no `config/projetos.yaml`, bloco do projeto)
+
+```yaml
+ml:
+  serie:          # previsão de demanda/receita/fluxo
+    tabela: fato_pedidos
+    data: data
+    valor: valor_item
+    horizonte: 6        # quantos períodos prever
+    periodo: 12         # sazonalidade (12 = mensal com ciclo anual)
+    eventos: [2026-11-27]   # datas de evento conhecidas (opcional)
+  classificacao:  # ex.: quem tende a cancelar
+    alvo: cancelou
+    tabela: clientes
+    data: data_cadastro     # com data, a validação é temporal
+    custo_fn: 5             # errar deixando passar custa 5x o alarme falso
+  segmentacao:    # RFM + grupos com estabilidade testada
+    tabela: fato_pedidos
+    cliente: cliente_id
+    data: data
+    valor: valor_item
+  anomalias:      # fora do esperado sazonal; evento conhecido não é anomalia
+    tabela: fato_pedidos
+    data: data
+    valor: valor_item
+    eventos: [2026-11-27]
+  texto:          # temas e sentimento por dicionário auditável, sem API paga
+    tabela: nps
+    coluna: comentario
+    rotulo: sentimento      # opcional: mede a acurácia numa amostra rotulada
+    dicionario:
+      positivo: [ótimo, excelente]
+      negativo: [péssimo, atraso]
+      temas: {entrega: [atraso, entregador]}
+  monitoramento:  # previsto x realizado de previsões anteriores
+    tabela: previsoes
+    previsto: previsto
+    realizado: realizado
+```
+
+Vale para as duas esteiras: planilha e SQL/fontes (PostgreSQL, MySQL,
+SQLite, MongoDB, Databricks) alimentam o mesmo motor. Instale a dependência
+só se for usar: `pip install -r requirements-ml.txt` (scikit-learn). Sem
+ela, o resto da plataforma funciona e a aba avisa.
+
+## Como ler a aba 12
+
+- **Tabela do backtest:** menor erro médio (MAE) é melhor. Compare sempre
+  com a linha do baseline — é ela que diz se o modelo vale alguma coisa.
+- **Faixa de incerteza:** planeje pelo intervalo, não pelo número do meio.
+  Estoque/caixa se dimensiona perto da faixa de 95%; meta se cobra perto da
+  previsão central.
+- **Cartão do modelo:** se o seu uso está no "não serve para", não use.
+- **Calibração (classificação):** "prometido 80%" precisa acontecer perto de
+  80% das vezes; a tabela mostra isso faixa a faixa.
+- **Associação não é causa.** "Recência pesa" não prova que mexer na recência
+  muda o resultado; prova que ela ajuda a antecipar.
+
+## Onde ficam registrados os testes de ML (três formatos)
+
+| Formato | Onde | Para quem |
+|---|---|---|
+| **Excel** | Aba **12. Inteligência Preditiva**, seção *Panorama dos Modelos*, dentro do relatório completo (e aba *10. Panorama dos Modelos* no relatório de governança) | Leitura humana, diretoria, quem não programa |
+| **Markdown (.md)** | `datalake/5_controle/modelos/` — um cartão por modelo aprovado (`<projeto>_<tarefa>_<modelo>.md`) + `panorama_modelos.md` | Ler no VS Code/GitHub, versionar junto da documentação |
+| **JSONL** | `datalake/5_controle/registro_modelos.jsonl` — uma linha JSON por experimento e por monitoramento | Auditoria e histórico legível por máquina |
+
+O JSONL só cresce: cada execução acrescenta os experimentos dela (modelo,
+hiperparâmetros, semente, variáveis, janelas de backtest com métricas por
+janela e agregadas, baseline, decisão e motivo, cartão, hash dos dados e da
+configuração) e os registros de monitoramento (previsto × realizado, erro,
+alertas de degradação e retreinos). O panorama em Excel/Markdown mostra a
+última situação de cada modelo — aprovado, barrado, monitorando ou
+degradado — com erro contra o baseline, quando treinou, com que dado e a
+próxima revisão (padrão 30 dias; ajuste com `ml: {revisao_dias: 60}`).

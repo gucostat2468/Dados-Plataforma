@@ -1353,8 +1353,10 @@ def _grafico_aux(lv, ws, linha, coluna, titulo, categorias, series, tipo="line",
             valor = _num(valores[idx - 1])
             if valor is not None:
                 ws.write_number(linha + idx, col_cat + j, valor)
+
     grafico = lv.wb.add_chart({"type": tipo})
     grafico.show_hidden_data()
+    grafico.show_blanks_as = "gap"  # lacuna de verdade, nunca zero disfarçado
     for j, (nome_serie, _) in enumerate(series, start=1):
         opcoes = {
             "name": nome_serie,
@@ -1752,6 +1754,13 @@ def _visao_executiva(lv, c):
                        f"prazo {principal['prazo']}). Justificativa, alternativas e metas "
                        f"na aba 9. Tomada de Decisão.",
                        lv.fmt("texto", bold=True, bg_color=VERDE_CLARO, font_size=11,
+                              indent=1, valign="vcenter"))
+        ws.set_row(linha, 42)
+        linha += 1
+    resumo_ml = (c.get("_ml") or {}).get("resumo_executivo") if isinstance(c.get("_ml"), dict) else None
+    if resumo_ml:
+        ws.merge_range(linha, 0, linha, 9, f"🤖 {resumo_ml} Detalhes na aba 12. Inteligência Preditiva.",
+                       lv.fmt("texto", bold=True, bg_color="#E8EAF6", font_size=11,
                               indent=1, valign="vcenter"))
         ws.set_row(linha, 42)
         linha += 1
@@ -2342,9 +2351,214 @@ def _sem_previsao_declarada(lv, c):
         ws.set_row(i, 34)
 
 
+def _nota_ml(lv, ws, linha, texto, colunas=10, altura=36, fundo="#F3F5F8"):
+    ws.merge_range(linha, 0, linha, colunas - 1, texto,
+                   lv.fmt("texto", bg_color=fundo, font_size=11, indent=1, valign="vcenter"))
+    ws.set_row(linha, altura)
+    return linha + 1
+
+
+def _inteligencia_preditiva_ml(lv, c):
+    """Aba 12 séria: backtest de todos os modelos, faixa, cartão, monitoramento."""
+    r = c["_ml"]
+    ws = lv.aba(ABA_ML, "INTELIGÊNCIA PREDITIVA — MACHINE LEARNING VALIDADO",
+                "Modelos só são publicados se baterem o baseline simples no backtest "
+                "(treina no passado, testa no futuro). Previsão sempre com faixa de incerteza.",
+                10, [34, 16, 16, 16, 16, 16, 16, 16, 18, 18])
+    ws.freeze_panes(3, 0)
+    linha = 3
+    if r.get("resumo_executivo"):
+        lv.banner(ws, linha, r["resumo_executivo"], VERDE_CLARO, 10)
+        ws.set_row(linha, 40)
+        linha += 2
+    for erro in r.get("erros") or []:
+        linha = _nota_ml(lv, ws, linha, f"⚠️ {erro}", fundo=AMARELO_CLARO)
+    panorama = r.get("panorama")
+    if panorama is not None and len(panorama):
+        lv.faixa(ws, linha, "PANORAMA DOS MODELOS — TODOS OS TESTES, NUM LUGAR SÓ", 10)
+        linha += 1
+        linha = _nota_ml(lv, ws, linha,
+                         f"Registro completo e acumulativo em {r.get('registro_caminho')} "
+                         f"({r.get('registro_total')} registro(s) no histórico; uma linha JSON "
+                         "por experimento, nunca sobrescreve o passado). Abaixo, a última "
+                         "situação de cada modelo testado neste projeto.", altura=44)
+        linha = lv.tabela(ws, linha, panorama, {"Baseline (MAE)": "decimal2",
+                                                "Execuções registradas": "inteiro"})
+
+    serie = r.get("serie")
+    if serie:
+        bt = serie["backtest"]
+        lv.faixa(ws, linha, "PREVISÃO DE SÉRIE TEMPORAL — BACKTEST DE TODOS OS MODELOS", 10)
+        linha += 1
+        linha = _nota_ml(lv, ws, linha,
+                         f"Backtest temporal em {bt['janelas']} janelas: cada modelo treinou só com o "
+                         f"passado e foi testado no período seguinte. Melhor baseline: "
+                         f"{bt['melhor_baseline']}. " +
+                         (f"Modelo aprovado: {bt['escolhido']} (bateu o baseline)."
+                          if bt["aprovado"] else
+                          "NENHUM modelo bateu o baseline: a previsão abaixo é a referência "
+                          "simples, rotulada como tal — sem fingir precisão."))
+        comp = pd.DataFrame([{
+            "Modelo": nome, "Tipo": v["tipo"], "Erro médio (MAE)": v["mae"],
+            "RMSE": v["rmse"], "MAPE": v["mape"], "sMAPE": v["smape"],
+            "Viés": v["vies"],
+            "Veredito": ("★ escolhido" if nome == bt["escolhido"] else
+                         "baseline" if v["tipo"] == "baseline" else "não escolhido"),
+        } for nome, v in sorted(bt["resultados"].items(), key=lambda kv: kv[1]["mae"])])
+        linha = lv.tabela(ws, linha, comp,
+                          {"MAPE": "percentual", "sMAPE": "percentual",
+                           "Erro médio (MAE)": "decimal2", "RMSE": "decimal2", "Viés": "decimal2"})
+        faixa = bt["faixa"]
+        cob = (f" Cobertura medida fora da calibração: faixa de 80% conteve "
+               f"{faixa['cobertura80']:.0%} dos reais; a de 95%, {faixa['cobertura95']:.0%}."
+               if faixa.get("cobertura80") is not None else "")
+        linha = _nota_ml(lv, ws, linha,
+                         "Faixa de incerteza calibrada nos resíduos do backtest "
+                         f"(±{faixa['q80']:.1%} para 80%, ±{faixa['q95']:.1%} para 95%).{cob} "
+                         "Leia assim: o valor real tende a cair dentro da faixa; fora dela, "
+                         "algo mudou e o modelo precisa ser revalidado.")
+        prev = pd.DataFrame([{
+            "Período": p["data"].strftime("%m/%Y"), "Previsão": p["previsao"],
+            "Faixa 80% (mín)": p["min80"], "Faixa 80% (máx)": p["max80"],
+            "Faixa 95% (mín)": p["min95"], "Faixa 95% (máx)": p["max95"],
+        } for p in serie["previsoes"]])
+        lv.faixa(ws, linha, f"PREVISÃO — PRÓXIMOS {serie['horizonte']} PERÍODOS ({bt['escolhido']})", 10)
+        linha = lv.tabela(ws, linha + 1, prev,
+                          {c: "decimal2" for c in prev.columns if c != "Período"})
+        hist = serie["historico"].tail(18)
+        rotulos = [d.strftime("%m/%y") for d in hist.index] + \
+                  [p["data"].strftime("%m/%y") for p in serie["previsoes"]]
+        linha = _grafico_aux(
+            lv, ws, linha, 0, "Histórico e previsão com faixa de 80%",
+            rotulos,
+            [("Histórico", [float(v) for v in hist.values] +
+              [None] * len(serie["previsoes"])),
+             ("Previsão", [None] * (len(hist) - 1) + [float(hist.values[-1])] +
+              [p["previsao"] for p in serie["previsoes"]]),
+             ("Faixa 80% máx", [None] * len(hist) +
+              [p["max80"] for p in serie["previsoes"]]),
+             ("Faixa 80% mín", [None] * len(hist) +
+              [p["min80"] for p in serie["previsoes"]])],
+            "line", "decimal", largura=980, altura=340)
+        linha += 1
+
+    clf = r.get("classificacao")
+    if clf:
+        lv.faixa(ws, linha, f"CLASSIFICAÇÃO — {clf['alvo']} = {clf['classe_positiva']}", 10)
+        linha += 1
+        linha = _nota_ml(lv, ws, linha,
+                         f"Validação: {clf['como_testou']}. " +
+                         (f"Modelo aprovado: {clf['melhor_modelo']}."
+                          if clf["aprovado"] else
+                          "Nenhum modelo superou o baseline com margem: não publicar "
+                          "como classificador confiável."))
+        comp = pd.DataFrame([{
+            "Modelo": nome, "Tipo": v["tipo"], "AUC": v["auc"],
+            "Precisão": v["precisao"], "Revocação": v["revocacao"], "F1": v["f1"],
+            "Brier (calibração)": v["brier"],
+            "Matriz (VP/FP/FN/VN)": f"{v['matriz']['vp']}/{v['matriz']['fp']}/"
+                                    f"{v['matriz']['fn']}/{v['matriz']['vn']}",
+        } for nome, v in clf["resultados"].items()])
+        linha = lv.tabela(ws, linha, comp,
+                          {c: "decimal2" for c in
+                           ("AUC", "Precisão", "Revocação", "F1", "Brier (calibração)")})
+        linha = _nota_ml(lv, ws, linha,
+                         f"Limiar sugerido pelo custo declarado (falso positivo x falso "
+                         f"negativo): {clf['limiar_sugerido']:.0%}. Acima dele, tratar como "
+                         f"{clf['classe_positiva']}; abaixo, não. Ajuste o custo no YAML "
+                         "se errar para um lado doer mais que para o outro.")
+        if clf.get("calibracao"):
+            lv.faixa(ws, linha, "CALIBRAÇÃO — PROBABILIDADE PROMETIDA x FREQUÊNCIA REAL", 10)
+            cal = pd.DataFrame(clf["calibracao"]).rename(columns={
+                "faixa": "Faixa de probabilidade", "prometido": "Prometido (média)",
+                "real": "Real (frequência)", "n": "Casos"})
+            linha = lv.tabela(ws, linha + 1, cal,
+                              {"Prometido (média)": "percentual",
+                               "Real (frequência)": "percentual", "Casos": "inteiro"})
+
+    seg = r.get("segmentacao")
+    if seg:
+        lv.faixa(ws, linha, "SEGMENTAÇÃO RFM + CLUSTERING", 10)
+        linha += 1
+        linha = _nota_ml(lv, ws, linha,
+                         f"{seg['grupos']} grupos por recência, frequência e valor. "
+                         f"Silhueta {seg['silhueta']:.2f} (separação dos grupos) e "
+                         f"estabilidade {seg['estabilidade_ari']:.2f} em reamostragens "
+                         "(perto de 1 = os mesmos clientes caem nos mesmos grupos).")
+        resumo = seg["resumo"].rename(columns={
+            "grupo": "Grupo", "clientes": "Clientes",
+            "recencia_media": "Recência média (dias)",
+            "frequencia_media": "Frequência média",
+            "monetario_medio": "Valor médio por cliente",
+            "monetario_total": "Valor total", "participacao": "Participação"})
+        linha = lv.tabela(ws, linha, resumo,
+                          {"Clientes": "inteiro", "Participação": "percentual",
+                           "Valor médio por cliente": "decimal2", "Valor total": "decimal2",
+                           "Recência média (dias)": "decimal", "Frequência média": "decimal2"})
+
+    anom = r.get("anomalias")
+    if anom:
+        lv.faixa(ws, linha, "ANOMALIAS COM CONTEXTO DE EVENTO", 10)
+        linha += 1
+        linha = _nota_ml(lv, ws, linha,
+                         f"{len(anom['itens'])} período(s) fora do esperado sazonal em "
+                         f"{anom['avaliados']} avaliados (taxa de alerta "
+                         f"{anom['taxa_alerta']:.1%}). Eventos declarados "
+                         f"({anom['eventos_ignorados']}) não contam como anomalia: "
+                         "Black Friday alta é evento, não erro.")
+        if anom["itens"]:
+            tab = pd.DataFrame([{"Período": i["data"].strftime("%m/%Y"),
+                                 "Valor": i["valor"], "Esperado sazonal": i["esperado"],
+                                 "Desvio (z robusto)": i["z"], "Leitura": i["leitura"]}
+                                for i in anom["itens"]])
+            linha = lv.tabela(ws, linha, tab,
+                              {"Valor": "decimal2", "Esperado sazonal": "decimal2",
+                               "Desvio (z robusto)": "decimal2"})
+
+    texto = r.get("texto")
+    if texto:
+        lv.faixa(ws, linha, "TEXTO / NPS — TEMAS E SENTIMENTO (DICIONÁRIO AUDITÁVEL)", 10)
+        linha += 1
+        sent = ", ".join(f"{k}: {v}" for k, v in texto["sentimento"].items())
+        temas = ", ".join(f"{k}: {v}" for k, v in texto["temas"].items()) or "nenhum tema declarado"
+        extra = (f" Acurácia na amostra rotulada: {texto['acuracia_rotulada']:.0%} "
+                 f"({texto['n_rotulados']} textos)." if texto.get("acuracia_rotulada") is not None
+                 else " Sem amostra rotulada declarada, a acurácia não foi medida — "
+                      "não confie no percentual sem essa prova.")
+        linha = _nota_ml(lv, ws, linha,
+                         f"{texto['n']} textos. Sentimento: {sent}. Temas: {temas}.{extra} "
+                         "Método: dicionário de palavras declarado no YAML, auditável "
+                         "palavra a palavra, sem API paga.")
+
+    mon = r.get("monitoramento")
+    if mon:
+        lv.faixa(ws, linha, "MONITORAMENTO — PREVISTO x REALIZADO", 10)
+        linha += 1
+        linha = _nota_ml(lv, ws, linha,
+                         f"MAE {mon['mae']:,.2f}, viés {mon['vies']:,.2f}, PSI {mon['psi']:.3f}. "
+                         f"{mon['leitura']}",
+                         fundo=AMARELO_CLARO if mon["retreinar"] else VERDE_CLARO)
+
+    if r.get("cartoes"):
+        lv.faixa(ws, linha, "CARTÃO DE IDENTIDADE DO(S) MODELO(S)", 10)
+        linha += 1
+        for cartao in r["cartoes"]:
+            tab = pd.DataFrame([{"Item": k, "Detalhe": str(v)} for k, v in cartao.items()])
+            linha = lv.tabela(ws, linha, tab)
+    linha = _nota_ml(lv, ws, linha, f"Deep learning: {r.get('deep_learning', '')}",
+                     altura=52)
+    linha = _nota_ml(lv, ws, linha,
+                     "Como ler: baseline é o chute simples de referência; modelo que não "
+                     "ganha dele não é publicado. Backtest é o ensaio no passado com "
+                     "resposta conhecida. Faixa de incerteza não é garantia: é o erro "
+                     "histórico medido. Associação não prova causa.", altura=52)
+
+
 def _predicao_negocio(lv, c):
     if not c.get("_ml"):
         return _sem_previsao_declarada(lv, c)
+    if isinstance(c["_ml"], dict) and ("cartoes" in c["_ml"] or "serie" in c["_ml"]):
+        return _inteligencia_preditiva_ml(lv, c)
     resultado = c["_ml"]
     ws = lv.aba(ABA_ML, "INTELIGÊNCIA PREDITIVA",
                 "O que os dados históricos permitem antecipar e com que margem de erro.", 10,
@@ -2794,23 +3008,39 @@ def escrever_relatorio_completo(contexto, caminho):
     if ml_cfg and os.environ.get("LAKE_ML", "1") != "0":
         try:
             # importado só aqui: sem o scikit-learn instalado, o resto do lake funciona e só a aba 12 avisa
-            from motor_lake import ml_explicativo
-            SemML = ml_explicativo.SemML
-            executar_ml = ml_explicativo.executar
+            from motor_lake import machine_learning
+            SemML = machine_learning.SemML
+            executar_ml = lambda ctx, moeda_alvo=False: machine_learning.executar(ctx)
         except ImportError as erro:
             SemML, executar_ml = None, None
-            resultado_ml = {"erro": f"falta instalar a biblioteca de ML ({erro.name}). No PowerShell, com o (.venv) "
-                                    "ativo: pip install scikit-learn", "alvo": ml_cfg.get("alvo")}
+            resultado_ml = {"erro": f"falta instalar a biblioteca de ML ({erro.name}): pip install -r requirements-ml.txt", "alvo": ml_cfg.get("alvo")}
         try:
             if executar_ml:
-                resultado_ml = executar_ml(contexto, moeda_alvo=_moeda(ml_cfg["alvo"], contexto["projeto"]))
+                resultado_ml = executar_ml(contexto)
         except Exception as erro:  # noqa: BLE001
             if SemML and isinstance(erro, SemML):
                 resultado_ml = {"erro": str(erro), "alvo": ml_cfg.get("alvo")}
             else:
                 resultado_ml = {"erro": f"erro inesperado ({type(erro).__name__}: {erro})", "alvo": ml_cfg.get("alvo")}
+        if isinstance(resultado_ml, dict) and "cartoes" in resultado_ml:
+            try:
+                from motor_lake import registro_modelos as _reg
+                caminho_reg = _reg.caminho_registro(caminho, contexto)
+                registros = _reg.montar_experimentos(resultado_ml, contexto)
+                _reg.gravar_registro(caminho_reg, registros)
+                cartoes_md = _reg.escrever_cartoes_md(caminho_reg, registros)
+                historico = _reg.ler_registro(caminho_reg)
+                resultado_ml = {**resultado_ml,
+                                "registro_caminho": str(caminho_reg),
+                                "cartoes_md": [str(c) for c in cartoes_md],
+                                "registro_total": len(historico),
+                                "panorama": _reg.panorama(historico, contexto.get("nome"))}
+            except Exception as erro:  # noqa: BLE001 - registro nunca derruba o relatório
+                resultado_ml = {**resultado_ml,
+                                "erros": [*(resultado_ml.get("erros") or []),
+                                          f"Registro de modelos: {type(erro).__name__}: {erro}"]}
         contexto = {**contexto, "_ml": resultado_ml}
-        contexto["resultado"]["ml"] = {k: resultado_ml.get(k) for k in ("alvo", "titulo", "frase", "erro")}
+        contexto["resultado"]["ml"] = {k: resultado_ml.get(k) for k in ("resumo_executivo", "erros", "erro")}
     try:
         from motor_lake.analise_descritiva import analisar
         from motor_lake.narrativa_decisao import decisao, narrativa

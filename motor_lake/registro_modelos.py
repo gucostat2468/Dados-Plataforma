@@ -1,0 +1,287 @@
+"""Registro de modelos (model registry): o panorama de todos os testes de ML.
+
+Três camadas, como pedido:
+1. Panorama humano — seção "Panorama dos Modelos" na aba 12 do relatório
+   completo e aba própria no relatório de governança: todos os modelos
+   testados, status (aprovado/barrado/monitorando/degradado), erro no
+   backtest contra o baseline, quando treinou, com que dado, próxima revisão.
+2. Registro por execução legível por máquina e versionável —
+   ``datalake/5_controle/registro_modelos.jsonl``: uma linha JSON por
+   experimento (modelo, hiperparâmetros, semente, variáveis, janelas de
+   backtest, métricas por janela e agregadas, baseline, decisão e motivo,
+   cartão do modelo, hash dos dados e da configuração). Só acrescenta:
+   o passado nunca é sobrescrito.
+3. Monitoramento no mesmo arquivo: previsto x realizado, erro ao longo do
+   tempo, alertas de degradação e retreinos — o panorama mostra a evolução.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pandas as pd
+
+from motor_lake.machine_learning import SEED, VERSAO_PROTOCOLO
+
+NOME_ARQUIVO = "registro_modelos.jsonl"
+HIPERPARAMETROS = {
+    "Regressão linear (tendência + sazonalidade + lags)": "Ridge alpha=1.0, variáveis padronizadas",
+    "Regressão logística": "LogisticRegression max_iter=1000, variáveis padronizadas/one-hot",
+    "Floresta aleatória": "RandomForest 150 árvores",
+    "Gradient Boosting": "HistGradientBoosting (padrões do scikit-learn)",
+    "Rede neural (MLP)": "MLP 1 camada oculta (16), early stopping, alvo padronizado",
+}
+
+
+def _hash_json(obj) -> str:
+    texto = json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(texto.encode("utf-8")).hexdigest()[:16]
+
+
+def _hash_tabela(df) -> str:
+    if df is None or not len(df):
+        return ""
+    return hashlib.sha256(
+        pd.util.hash_pandas_object(df, index=True).to_numpy().tobytes()
+    ).hexdigest()[:16]
+
+
+def caminho_registro(caminho_relatorio, contexto=None) -> Path:
+    """Onde o registro mora: 5_controle/ do datalake (ou ao lado, fora dele)."""
+    if contexto and contexto.get("registro_modelos"):
+        return Path(contexto["registro_modelos"])
+    caminho = Path(caminho_relatorio)
+    partes = caminho.parts
+    if "3_gold" in partes:
+        i = partes.index("3_gold")
+        return Path(*partes[:i]) / "5_controle" / NOME_ARQUIVO
+    return caminho.parent / "5_controle" / NOME_ARQUIVO
+
+
+def montar_experimentos(secoes: dict, contexto: dict) -> list[dict]:
+    """Uma linha de registro por modelo testado nesta execução (+ monitoramento)."""
+    agora = datetime.now(timezone.utc)
+    projeto = contexto.get("nome", "")
+    cfg_ml = (contexto.get("projeto") or {}).get("ml") or {}
+    hash_cfg = _hash_json(cfg_ml)
+    revisao_dias = int(cfg_ml.get("revisao_dias", 30))
+    base = {"projeto": projeto, "executado_em_utc": agora.isoformat(),
+            "seed": SEED, "protocolo": VERSAO_PROTOCOLO,
+            "hash_configuracao": hash_cfg,
+            "proxima_revisao": (agora + timedelta(days=revisao_dias)).date().isoformat()}
+    registros = []
+
+    serie = secoes.get("serie")
+    if serie:
+        bt = serie["backtest"]
+        hist = serie["historico"]
+        hash_dados = _hash_json([str(d) for d in hist.index] +
+                                [round(float(v), 6) for v in hist.values])
+        for nome, v in bt["resultados"].items():
+            aprovado = nome == bt["escolhido"] and bt["aprovado"]
+            registros.append({**base, "tipo_registro": "experimento",
+                "tarefa": "previsao_serie_temporal", "modelo": nome,
+                "familia": v["tipo"],
+                "hiperparametros": HIPERPARAMETROS.get(nome, "baseline sem ajuste"),
+                "variaveis": ["lags", "medias_moveis", "calendario", "eventos_declarados"],
+                "dados": {"periodos": int(len(hist)),
+                          "inicio": str(hist.index.min()), "fim": str(hist.index.max()),
+                          "hash": hash_dados},
+                "backtest": {"janelas": bt["janelas"], "periodo_sazonal": bt["periodo"],
+                             "por_janela": [{"data": str(d), "real": float(r),
+                                             "previsto": float(p)}
+                                            for d, r, p in zip(v["datas"], v["reais"],
+                                                               v["previstos"])]},
+                "metricas": {k: v[k] for k in ("mae", "rmse", "mape", "smape", "vies", "n")},
+                "baseline_referencia": bt["melhor_baseline"],
+                "mae_baseline": bt["resultados"][bt["melhor_baseline"]]["mae"],
+                "decisao": "aprovado" if aprovado else
+                           "referencia_publicada" if nome == bt["escolhido"] else "barrado",
+                "motivo": ("bateu o baseline com margem e na maioria das janelas"
+                           if aprovado else
+                           "nenhum modelo bateu o baseline; publica-se a referência simples"
+                           if nome == bt["escolhido"] else
+                           "não foi o melhor no backtest ou não bateu o baseline"),
+                "faixa_incerteza": bt["faixa"] if nome == bt["escolhido"] else None,
+                "cartao": next((c for c in secoes.get("cartoes", [])
+                                if c["Modelo"] == nome), None)})
+
+    clf = secoes.get("classificacao")
+    if clf:
+        for nome, v in clf["resultados"].items():
+            aprovado = nome == clf["melhor_modelo"] and clf["aprovado"]
+            registros.append({**base, "tipo_registro": "experimento",
+                "tarefa": f"classificacao:{clf['alvo']}={clf['classe_positiva']}",
+                "modelo": nome, "familia": v["tipo"],
+                "hiperparametros": HIPERPARAMETROS.get(nome, "baseline sem ajuste"),
+                "variaveis": clf["features"],
+                "dados": {"linhas_teste": v["n"], "hash": _hash_json(clf["features"])},
+                "backtest": {"metodo": clf["como_testou"]},
+                "metricas": {k: v[k] for k in
+                             ("auc", "precisao", "revocacao", "f1", "brier", "matriz", "n")},
+                "baseline_referencia": "Baseline: classe mais comum",
+                "decisao": "aprovado" if aprovado else "barrado",
+                "motivo": ("superou o baseline em AUC e F1 fora da amostra" if aprovado
+                           else "não superou o baseline com margem"),
+                "limiar_sugerido": clf["limiar_sugerido"] if aprovado else None,
+                "calibracao": clf["calibracao"] if aprovado else None,
+                "cartao": next((c for c in secoes.get("cartoes", [])
+                                if c["Modelo"] == nome), None)})
+
+    for chave, tarefa in (("segmentacao", "segmentacao_rfm"),
+                          ("anomalias", "deteccao_anomalias"),
+                          ("texto", "texto_nps")):
+        if secoes.get(chave):
+            dados = secoes[chave]
+            metricas = {k: dados[k] for k in
+                        ("silhueta", "estabilidade_ari", "taxa_alerta",
+                         "acuracia_rotulada", "n") if k in dados}
+            registros.append({**base, "tipo_registro": "experimento", "tarefa": tarefa,
+                              "modelo": chave, "familia": "analise",
+                              "hiperparametros": "configuração declarada no YAML",
+                              "variaveis": [], "dados": {}, "backtest": {},
+                              "metricas": metricas, "decisao": "registrado",
+                              "motivo": "análise descritiva validada, sem previsão publicada"})
+
+    mon = secoes.get("monitoramento")
+    if mon:
+        registros.append({**base, "tipo_registro": "monitoramento",
+                          "tarefa": "previsto_x_realizado", "modelo": "modelo_em_uso",
+                          "metricas": {k: mon[k] for k in
+                                       ("mae", "rmse", "mape", "smape", "vies", "n", "psi")},
+                          "decisao": "degradado_retreinar" if mon["retreinar"] else "monitorando",
+                          "motivo": mon["leitura"]})
+    return registros
+
+
+def gravar_registro(caminho, registros: list[dict]) -> Path:
+    """Acrescenta ao JSONL. Nunca sobrescreve o passado."""
+    caminho = Path(caminho)
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    with caminho.open("a", encoding="utf-8") as arquivo:
+        for registro in registros:
+            arquivo.write(json.dumps(registro, ensure_ascii=False, default=str) + "\n")
+    return caminho
+
+
+def ler_registro(caminho) -> list[dict]:
+    caminho = Path(caminho)
+    if not caminho.exists():
+        return []
+    registros = []
+    for linha in caminho.read_text(encoding="utf-8").splitlines():
+        linha = linha.strip()
+        if linha:
+            try:
+                registros.append(json.loads(linha))
+            except json.JSONDecodeError:
+                continue  # linha corrompida não derruba o panorama
+    return registros
+
+
+def panorama(registros: list[dict], projeto: str | None = None) -> pd.DataFrame:
+    """Visão humana: última situação de cada modelo/tarefa + evolução do erro."""
+    if projeto:
+        registros = [r for r in registros if r.get("projeto") == projeto]
+    if not registros:
+        return pd.DataFrame()
+    monitoramentos = [r for r in registros if r.get("tipo_registro") == "monitoramento"]
+    status_monitor = ("degradado — retreinar" if monitoramentos and
+                      monitoramentos[-1].get("decisao") == "degradado_retreinar"
+                      else "monitorando" if monitoramentos else None)
+    ultimos: dict[tuple, dict] = {}
+    contagem: dict[tuple, int] = {}
+    for r in registros:
+        if r.get("tipo_registro") != "experimento":
+            continue
+        chave = (r.get("tarefa"), r.get("modelo"))
+        ultimos[chave] = r
+        contagem[chave] = contagem.get(chave, 0) + 1
+    linhas = []
+    for (tarefa, modelo), r in ultimos.items():
+        metricas = r.get("metricas") or {}
+        erro = metricas.get("mae")
+        erro_txt = (f"MAE {erro:,.2f}" if erro is not None else
+                    f"AUC {metricas['auc']:.3f}" if metricas.get("auc") is not None else "—")
+        base = r.get("mae_baseline")
+        status = {"aprovado": "✅ aprovado", "barrado": "⛔ barrado",
+                  "referencia_publicada": "⚠️ referência simples publicada",
+                  "registrado": "registrado"}.get(r.get("decisao"), r.get("decisao"))
+        if r.get("decisao") == "aprovado" and status_monitor:
+            status = f"✅ aprovado · {status_monitor}"
+        linhas.append({
+            "Tarefa": tarefa, "Modelo": modelo, "Status": status,
+            "Erro no backtest": erro_txt,
+            "Baseline (MAE)": round(base, 2) if base is not None else "—",
+            "Treinou/testou em": str(r.get("executado_em_utc", ""))[:10],
+            "Com que dado": (f"{r['dados'].get('periodos')} períodos"
+                             if (r.get("dados") or {}).get("periodos") else
+                             f"{r['dados'].get('linhas_teste')} linhas de teste"
+                             if (r.get("dados") or {}).get("linhas_teste") else "—"),
+            "Execuções registradas": contagem[(tarefa, modelo)],
+            "Próxima revisão": r.get("proxima_revisao"),
+            "Motivo da decisão": r.get("motivo"),
+        })
+    return pd.DataFrame(linhas).sort_values(["Tarefa", "Status", "Modelo"],
+                                            ascending=[True, True, True]).reset_index(drop=True)
+
+
+def _slug(texto) -> str:
+    import re
+    import unicodedata
+    limpo = "".join(c for c in unicodedata.normalize("NFKD", str(texto).lower())
+                    if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", "-", limpo).strip("-")[:60]
+
+
+def escrever_cartoes_md(caminho_registro, registros: list[dict]) -> list[Path]:
+    """Cartão de identidade de cada modelo aprovado em Markdown (VS Code/GitHub).
+
+    Fica em ``5_controle/modelos/``, ao lado do registro JSONL, fácil de ler
+    e versionar. Um arquivo por modelo aprovado + índice do panorama.
+    """
+    pasta = Path(caminho_registro).parent / "modelos"
+    pasta.mkdir(parents=True, exist_ok=True)
+    escritos = []
+    aprovados = [r for r in registros if r.get("decisao") == "aprovado"]
+    for r in aprovados:
+        nome = f"{_slug(r.get('projeto'))}_{_slug(r.get('tarefa'))}_{_slug(r.get('modelo'))}.md"
+        cartao = r.get("cartao") or {}
+        linhas = [f"# Cartão do modelo — {r.get('modelo')}", "",
+                  f"- **Projeto:** {r.get('projeto')}",
+                  f"- **Tarefa:** {r.get('tarefa')}",
+                  f"- **Status:** ✅ aprovado (bateu o baseline no backtest)",
+                  f"- **Treinou/testou em:** {str(r.get('executado_em_utc', ''))[:10]}",
+                  f"- **Próxima revisão:** {r.get('proxima_revisao')}",
+                  f"- **Motivo da aprovação:** {r.get('motivo')}", ""]
+        for chave, valor in cartao.items():
+            linhas.append(f"- **{chave}:** {valor}")
+        linhas += ["", "## Métricas do backtest", ""]
+        for chave, valor in (r.get("metricas") or {}).items():
+            linhas.append(f"- **{chave}:** {valor}")
+        linhas += ["", f"Registro completo do experimento: `{NOME_ARQUIVO}` "
+                   "(uma linha JSON por experimento, histórico acumulativo).", ""]
+        destino = pasta / nome
+        destino.write_text("\n".join(linhas), encoding="utf-8")
+        escritos.append(destino)
+    # índice do panorama em Markdown, regenerado a partir do histórico completo
+    historico = ler_registro(caminho_registro)
+    tabela = panorama(historico)
+    indice = pasta / "panorama_modelos.md"
+    conteudo = ["# Panorama dos Modelos", "",
+                "Todos os modelos testados, última situação de cada um. "
+                f"Detalhe auditável em `../{NOME_ARQUIVO}`.", ""]
+    if len(tabela):
+        colunas = list(tabela.columns)
+        conteudo.append("| " + " | ".join(colunas) + " |")
+        conteudo.append("|" + "---|" * len(colunas))
+        for _, linha_t in tabela.iterrows():
+            conteudo.append("| " + " | ".join(
+                str(linha_t[c]).replace("|", "/") for c in colunas) + " |")
+    else:
+        conteudo.append("Nenhum modelo registrado ainda.")
+    indice.write_text("\n".join(conteudo) + "\n", encoding="utf-8")
+    escritos.append(indice)
+    return escritos
