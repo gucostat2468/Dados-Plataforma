@@ -24,7 +24,10 @@ def carregar_config_bancos(caminho: Path = Path("config/bancos.yaml")) -> dict:
     if not caminho.exists():
         raise FileNotFoundError(f"Arquivo de configuração não encontrado: {caminho}")
     dados = yaml.safe_load(caminho.read_text(encoding="utf-8")) or {}
-    return dados.get("bancos") or {}
+    bancos = dados.get("bancos") or {}
+    from motor_lake.validacao_config import garantir, validar_bancos
+    garantir(str(caminho), validar_bancos(bancos))
+    return bancos
 
 
 def _criar_engine(cfg_banco: dict, chave_env: str, legado: str | None = None) -> Engine:

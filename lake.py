@@ -150,6 +150,30 @@ def cmd_rodar(alvo: str) -> None:
     gerar_indice_paineis(raiz)
 
 
+def cmd_validar() -> None:
+    """Valida os YAMLs de configuração sem rodar esteira nenhuma."""
+    from motor.conexao import carregar_config_bancos
+    from motor_lake.validacao_config import ConfiguracaoInvalida, validar_eventos
+    from transformacao import eventos as ev
+    falhas = 0
+    for rotulo, acao in (("config/projetos.yaml", lambda: cfg.carregar()),
+                         ("config/bancos.yaml", carregar_config_bancos)):
+        try:
+            acao()
+            print(f"✅ {rotulo} válido")
+        except ConfiguracaoInvalida as erro:
+            falhas += 1
+            print(f"❌ {erro}")
+    problemas = validar_eventos(ev.carregar())
+    if problemas:
+        falhas += 1
+        print("❌ regras/eventos.yaml:\n- " + "\n- ".join(problemas))
+    else:
+        print("✅ regras/eventos.yaml válido")
+    if falhas:
+        raise SystemExit(1)
+
+
 def cmd_descobrir() -> None:
     raiz = raiz_do_lake()
     projetos = cfg.carregar()
@@ -204,6 +228,7 @@ def main() -> None:
             reconfigurar(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(description="Plataforma de Dados — motor_lake")
     sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("validar", help="Valida config/projetos.yaml, config/bancos.yaml e regras/eventos.yaml")
     sub.add_parser("descobrir", help="Le o Bronze, registra inconsistencias e organiza fontes soltas")
     p_rod = sub.add_parser("rodar", help="Roda um projeto ou 'todos'")
     p_rod.add_argument("projeto", nargs="?", default="todos")
@@ -212,7 +237,9 @@ def main() -> None:
     p_srv = sub.add_parser("servir", help="Abre o servidor local dos painéis")
     p_srv.add_argument("--porta", type=int, default=8080)
     args = p.parse_args()
-    if args.cmd == "descobrir":
+    if args.cmd == "validar":
+        cmd_validar()
+    elif args.cmd == "descobrir":
         cmd_descobrir()
     elif args.cmd == "rodar":
         cmd_rodar(args.projeto)
