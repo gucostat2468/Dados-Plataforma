@@ -89,6 +89,9 @@
 #             rotulo_entrada: Admitidos, rotulo_saida: Demitidos,
 #             recortes: [departamento, uf]}   # admitidos/demitidos/saldo/turnover
 #     qualidade: {limiar_verde: 90, limiar_ambar: 75}  # semáforo da nota 0-100
+#     descritiva: {omitir: [eventos]}  # capítulos da aba Análise Descritiva
+#     decisao: {recomendacao: "...", nao_fazer: ["..."], revisao_dias: 60}
+#                                      # aba Tomada de Decisão (opcional)
 # =====================================================================
 
 

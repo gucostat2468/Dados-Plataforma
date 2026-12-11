@@ -30,8 +30,9 @@ TEXTO_SUAVE = "#605E5C"
 
 ABAS = ["1. Visão Executiva", "2. Dashboard", "3. Indicadores", "4. Tendências",
         "5. Segmentos e Rankings", "6. Cruzamentos e Distribuição",
-        "7. Descobertas e Soluções", "8. Qualidade e Confiança",
-        "9. Como Ler e Glossário", "10. Inteligência Preditiva"]
+        "7. Análise Descritiva", "8. Descobertas e Soluções", "9. Tomada de Decisão",
+        "10. Qualidade e Confiança", "11. Como Ler e Glossário",
+        "12. Inteligência Preditiva"]
 O_QUE_TEM = {
     "2. Qualidade": "o estado de cada coluna: preenchida, inválida, padronizada",
     "3. Descritiva": "média, mediana e a faixa do valor típico de cada número, com a leitura pronta",
@@ -46,7 +47,7 @@ O_QUE_TEM = {
     "11. Glossário": "os termos técnicos explicados",
     "12. ML explicativo": "dá para prever o alvo com o que temos? o veredito, o que mais pesa e como melhorar",
 }
-ABA_ML = "10. Inteligência Preditiva"
+ABA_ML = "12. Inteligência Preditiva"
 TIPOS_PESSOAIS = {"email", "telefone", "cpf"}
 PALAVRAS_PESSOAIS = {"nome", "email", "e_mail", "cpf", "telefone", "celular", "endereco", "rg", "whatsapp"}
 PALAVRAS_MOEDA = {"valor", "preco", "receita", "faturamento", "custo", "salario", "frete", "desconto",
@@ -161,8 +162,11 @@ class Livro:
         ws = self.wb.add_worksheet(nome)
         ws.hide_gridlines(2)
         ws.set_zoom(90)
-        ws.set_tab_color(AZUL_MED if nome.startswith(("1.", "2.", "3.", "4.", "5.")) else
-                         ("#0F766E" if nome.startswith(("6.", "8.")) else NAVY))
+        cores_aba = {"7.": "#0F766E", "8.": "#7C5CBF", "9.": "#548235", "10.": "#BF8F00"}
+        ws.set_tab_color(next((cor for prefixo, cor in cores_aba.items()
+                               if nome.startswith(prefixo)),
+                              AZUL_MED if nome.split(".")[0].isdigit()
+                              and int(nome.split(".")[0]) <= 6 else NAVY))
         ws.set_landscape()
         ws.set_paper(9)
         ws.fit_to_pages(1, 0)
@@ -1727,6 +1731,32 @@ def _visao_executiva(lv, c):
             ws.set_row(i, 38)
         linha += min(len(achados), 3) + 2
 
+    # Leitura e decisão: recomendação principal + portas para as abas 7 e 9
+    dados_decisao = c.get("_decisao") or {}
+    principal = dados_decisao.get("principal")
+    lv.faixa(ws, linha, "LEITURA E DECISÃO", 10)
+    linha += 1
+    if principal:
+        ws.merge_range(linha, 0, linha, 9,
+                       f"★ Melhor caminho: {principal['acao']} "
+                       f"(impacto {principal['impacto']}/5, esforço {principal['esforco']}/5; "
+                       f"prazo {principal['prazo']}). Justificativa, alternativas e metas "
+                       f"na aba 9. Tomada de Decisão.",
+                       lv.fmt("texto", bold=True, bg_color=VERDE_CLARO, font_size=11,
+                              indent=1, valign="vcenter"))
+        ws.set_row(linha, 42)
+        linha += 1
+    for aba_alvo, texto in [
+            (ABAS[6], "→ Ler a história completa em texto corrido: aba 7. Análise Descritiva"),
+            (ABAS[8], "→ Ver opções, matriz impacto × esforço e plano 30/60/90: aba 9. Tomada de Decisão")]:
+        ws.merge_range(linha, 0, linha, 9, "", lv.fmt("texto", bg_color="#EDF2FA", indent=1))
+        ws.write_url(linha, 0, f"internal:'{aba_alvo}'!A1",
+                     lv.fmt("texto", bg_color="#EDF2FA", font_color="#0563C1",
+                            underline=1, font_size=11, indent=1), texto)
+        ws.set_row(linha, 24)
+        linha += 1
+    linha += 1
+
     # Dashboard: tendência principal + ranking principal lado a lado
     tends = analise.get("tendencias") or []
     ranks = analise.get("rankings") or []
@@ -1777,7 +1807,7 @@ def _visao_executiva(lv, c):
         linha += min(len(perguntas), 5) + 2
     ws.merge_range(linha, 0, linha, 9,
                    "Como ler: fato é o número observado; hipótese é uma explicação possível, não uma causa "
-                   "provada; recomendação é o próximo passo sugerido. Detalhes em Descobertas e Soluções.",
+                   "provada; recomendação é o próximo passo sugerido. História completa na aba 7, descobertas na aba 8, decisão na aba 9.",
                    lv.nota)
     ws.set_row(linha, 30)
 
@@ -1867,9 +1897,185 @@ def _cruzamentos_distribuicao(lv, c):
                        "distribuição e fluxo automaticamente.", lv.nota)
 
 
+# ------------------------------------------------- narrativa e decisão (abas 7 e 9)
+
+TEAL_ESCURO = "#0F766E"
+VERDE_DECISAO = "#548235"
+
+
+def _paragrafo(lv, ws, linha, texto, colunas=10, fundo=None, negrito=False,
+               tamanho=11, italico=False):
+    """Texto corrido legível: largura cheia, quebra automática, altura pela leitura."""
+    fmt = lv.fmt("texto", font_size=tamanho, bold=negrito, italic=italico,
+                 bg_color=fundo or BRANCO, font_color="#262626", indent=1,
+                 valign="vcenter")
+    ws.merge_range(linha, 0, linha, colunas - 1, texto, fmt)
+    linhas = max(1, math.ceil(len(texto) / 168))
+    ws.set_row(linha, linhas * 17 + 10)
+    return linha + 1
+
+
+def _analise_descritiva(lv, c):
+    projeto = c["projeto"]
+    ws = lv.aba(ABAS[6], f"ANÁLISE DESCRITIVA — {nome_exibicao(projeto, c['nome'])}",
+                "A história que os dados contam, em texto corrido: o que aconteceu, "
+                "o que isso significa e onde a leitura é fraca.",
+                10, [18] * 10)
+    ws.freeze_panes(3, 0)
+    linha = _banner_score(lv, ws, 3, c)
+    narrativa_dados = c.get("_narrativa")
+    if not narrativa_dados:
+        ws.merge_range(linha, 0, linha + 1, 9,
+                       "Declare dimensões, medidas e datas nos relatórios do projeto para "
+                       "gerar a narrativa descritiva automaticamente.", lv.nota)
+        return
+    for capitulo in narrativa_dados["capitulos"]:
+        fmt = lv.fmt("texto", bold=True, font_size=12, bg_color=TEAL_ESCURO,
+                     font_color=BRANCO, indent=1, valign="vcenter")
+        lv.faixa(ws, linha, capitulo["titulo"].upper(), 10, fmt, 26)
+        linha += 1
+        for paragrafo in capitulo["paragrafos"]:
+            linha = _paragrafo(lv, ws, linha, paragrafo)
+        linha = _paragrafo(lv, ws, linha, f"O que isso significa: {capitulo['significa']}",
+                           fundo="#EDF2FA", negrito=True)
+        if capitulo.get("ressalva"):
+            linha = _paragrafo(lv, ws, linha, f"Ressalva: {capitulo['ressalva']}",
+                               fundo=AMARELO_CLARO, italico=True, tamanho=10)
+        linha += 1
+    lv.faixa(ws, linha, "A HISTÓRIA QUE OS DADOS CONTAM (SÍNTESE)", 10)
+    linha += 1
+    for i, frase in enumerate(narrativa_dados["sintese"], start=1):
+        linha = _paragrafo(lv, ws, linha, f"{i}. {frase}",
+                           fundo=VERDE_CLARO if i == 1 else "#F3F5F8", negrito=(i == 1))
+    if narrativa_dados.get("omitidos"):
+        linha += 1
+        linha = _paragrafo(
+            lv, ws, linha,
+            "Capítulos omitidos por configuração do projeto: "
+            + "; ".join(narrativa_dados["omitidos"]) + ".",
+            italico=True, tamanho=10)
+    linha = _paragrafo(
+        lv, ws, linha,
+        "Daqui para a decisão: as descobertas ranqueadas estão na aba 8 e o caminho "
+        "recomendado, com opções e metas, na aba 9. Tomada de Decisão.",
+        fundo="#EDF2FA", negrito=True)
+
+
+def _tomada_decisao(lv, c):
+    projeto = c["projeto"]
+    ws = lv.aba(ABAS[8], f"TOMADA DE DECISÃO — {nome_exibicao(projeto, c['nome'])}",
+                "Vendo toda a análise: o melhor caminho, as alternativas, o que medir "
+                "e quando revisar. Impacto é estimativa com premissa explícita.",
+                10, [18] * 10)
+    ws.freeze_panes(3, 0)
+    linha = _banner_score(lv, ws, 3, c)
+    dados = c.get("_decisao")
+    if not dados or not dados.get("decisoes"):
+        ws.merge_range(linha, 0, linha + 1, 9,
+                       "Sem descobertas suficientes para recomendar caminho: declare "
+                       "dimensões e medidas nos relatórios e rode de novo.", lv.nota)
+        return
+    principal = dados["principal"]
+    if principal:
+        fmt = lv.fmt("texto", bold=True, font_size=12, bg_color=VERDE_DECISAO,
+                     font_color=BRANCO, indent=1, valign="vcenter")
+        lv.faixa(ws, linha, "★ MELHOR CAMINHO — RECOMENDAÇÃO PRINCIPAL", 10, fmt, 28)
+        linha += 1
+        linha = _paragrafo(lv, ws, linha, principal["acao"], fundo=VERDE_CLARO,
+                           negrito=True, tamanho=12)
+        linha = _paragrafo(lv, ws, linha,
+                           f"Por quê: {principal['justificativa']} "
+                           f"Impacto esperado: {principal['impacto_texto']} "
+                           f"Prazo: {principal['prazo']}. Como medir: {principal['metrica']} — "
+                           f"meta: {principal['meta']}; revisar em {principal['revisao']}.",
+                           fundo="#F3F5F8")
+        linha += 1
+    for decisao_item in dados["decisoes"]:
+        fmt = lv.fmt("texto", bold=True, font_size=12, bg_color=VERDE_DECISAO,
+                     font_color=BRANCO, indent=1, valign="vcenter")
+        lv.faixa(ws, linha, f"{decisao_item['codigo']} — {decisao_item['titulo'].upper()}",
+                 10, fmt, 26)
+        linha += 1
+        linha = _paragrafo(lv, ws, linha,
+                           f"Descoberta que sustenta: {decisao_item['descoberta']}",
+                           fundo="#EDF2FA", italico=True, tamanho=10)
+        tabela = pd.DataFrame([{
+            "Código": op["codigo"] + (" ★" if op["recomendada"] else ""),
+            "Opção (o que fazer)": op["acao"],
+            "Por que os dados sugerem": op["porque"],
+            "Impacto esperado (estimativa)": op["impacto_texto"],
+            "Impacto (1–5)": op["impacto"], "Esforço (1–5)": op["esforco"],
+            "Risco": op["risco"], "Prazo": op["prazo"],
+            "Como medir se deu certo": f"{op['metrica']} — meta: {op['meta']}; "
+                                       f"revisar em {op['revisao']}.",
+        } for op in decisao_item["opcoes"]])
+        destaques = {(0, nome): {"bg_color": VERDE_CLARO, "bold": True}
+                     for nome in tabela.columns}
+        for i in range(len(tabela)):
+            for nome in ("Impacto (1–5)", "Esforço (1–5)", "Código", "Prazo"):
+                destaques[(i, nome)] = {**destaques.get((i, nome), {}), "align": "center"}
+        linha = lv.tabela(ws, linha, tabela,
+                          {"Impacto (1–5)": "inteiro", "Esforço (1–5)": "inteiro"},
+                          destaques=destaques)
+        for j, largura in enumerate([11, 38, 38, 42, 11, 11, 30, 13, 42]):
+            ws.set_column(j, j, largura)
+    # matriz impacto × esforço em células, largura cheia (códigos das opções)
+    lv.faixa(ws, linha, "PRIORIZAÇÃO — IMPACTO × ESFORÇO (CÓDIGOS DAS OPÇÕES; ★ = RECOMENDADA)", 10)
+    linha += 1
+    opcoes = [op for d in dados["decisoes"] for op in d["opcoes"]]
+    faixas_imp = [("Impacto alto (4–5)", (4, 5)), ("Impacto médio (3)", (3, 3)),
+                  ("Impacto baixo (1–2)", (1, 2))]
+    faixas_esf = [("Esforço baixo (1–2)", (1, 2), 2, 4), ("Esforço médio (3)", (3, 3), 5, 7),
+                  ("Esforço alto (4–5)", (4, 5), 8, 9)]
+    ws.merge_range(linha, 0, linha, 1, "Impacto \\ Esforço", lv.cab)
+    for nome_esf, _, c0, c1 in faixas_esf:
+        ws.merge_range(linha, c0, linha, c1, nome_esf, lv.cab)
+    ws.set_row(linha, 30)
+    linha += 1
+    fundos = {(0, 0): VERDE_CLARO, (0, 1): "#FFF2CC", (2, 2): "#FCE4E4"}
+    for i, (nome_imp, (i_min, i_max)) in enumerate(faixas_imp):
+        ws.merge_range(linha, 0, linha, 1, nome_imp,
+                       lv.fmt("texto", bold=True, bg_color=AZUL_CLARO, font_color=NAVY,
+                              align="center", valign="vcenter"))
+        for j, (_, (e_min, e_max), c0, c1) in enumerate(faixas_esf):
+            codigos = [op["codigo"] + ("★" if op["recomendada"] else "") for op in opcoes
+                       if i_min <= op["impacto"] <= i_max and e_min <= op["esforco"] <= e_max]
+            ws.merge_range(linha, c0, linha, c1, ", ".join(codigos) or "—",
+                           lv.fmt("texto", align="center", valign="vcenter", font_size=12,
+                                  bold=bool(codigos), bg_color=fundos.get((i, j), BRANCO)))
+        ws.set_row(linha, 34)
+        linha += 1
+    linha = _paragrafo(lv, ws, linha,
+                       "Leitura: comece pelo canto superior esquerdo (impacto alto, esforço "
+                       "baixo). Opção no canto inferior direito só com motivo muito forte.",
+                       italico=True, tamanho=10)
+    lv.faixa(ws, linha, "PLANO DE AÇÃO 30 / 60 / 90 DIAS (OPÇÕES RECOMENDADAS)", 10)
+    linha += 1
+    for quando, acoes in dados["plano"].items():
+        fmt = lv.fmt("texto", bold=True, font_size=11, bg_color=AZUL_CLARO,
+                     font_color=NAVY, indent=1, valign="vcenter")
+        lv.faixa(ws, linha, quando.upper(), 10, fmt, 24)
+        linha += 1
+        for acao in acoes or ["Sem ação nova neste horizonte: executar e medir o que "
+                              "já está em andamento."]:
+            linha = _paragrafo(lv, ws, linha, f"• {acao}", tamanho=10)
+    linha += 1
+    for titulo, itens, fundo in [
+            ("O QUE NÃO FAZER (E POR QUÊ)", dados["nao_fazer"], "#FCE4E4"),
+            ("RISCOS DE NÃO AGIR", dados["riscos_nao_agir"], AMARELO_CLARO),
+            ("GATILHOS PARA MUDAR DE ROTA", dados["gatilhos"], "#EDF2FA")]:
+        if not itens:
+            continue
+        lv.faixa(ws, linha, titulo, 10)
+        linha += 1
+        for item in itens:
+            linha = _paragrafo(lv, ws, linha, f"• {item}", fundo=fundo, tamanho=10)
+        linha += 1
+
+
 def _insights_negocio(lv, c):
     projeto = c["projeto"]
-    ws = lv.aba(ABAS[6], f"DESCOBERTAS E SOLUÇÕES — {nome_exibicao(projeto, c['nome'])}",
+    ws = lv.aba(ABAS[7], f"DESCOBERTAS E SOLUÇÕES — {nome_exibicao(projeto, c['nome'])}",
                 "O que aconteceu, por que pode ter acontecido (hipótese, não causa provada) e o que fazer.",
                 10, [30, 15, 30, 15, 30, 15, 18, 15, 15, 15])
     ws.freeze_panes(3, 0)
@@ -1898,7 +2104,7 @@ def _insights_negocio(lv, c):
         "Diferença entre grupos ou períodos indica associação; não prova que uma característica causou o resultado.",
         "Período incompleto no fim da base e linhas separadas para revisão podem enviesar comparações — veja Qualidade e Confiança.",
         "Recomendação é ponto de partida para validar com a área responsável, com meta, custo e prazo definidos.",
-        "Próximo passo sugerido: escolha as 2–3 descobertas de maior impacto, defina dono e prazo, e meça na próxima execução.",
+        "Próximo passo: a aba 9. Tomada de Decisão transforma estas descobertas em opções priorizadas, com meta e prazo de revisão.",
     ]
     for i, texto in enumerate(limites, start=linha + 1):
         ws.merge_range(i, 0, i, 9, f"• {texto}", lv.nota)
@@ -1907,7 +2113,7 @@ def _insights_negocio(lv, c):
 
 def _qualidade_confianca(lv, c):
     projeto = c["projeto"]
-    ws = lv.aba(ABAS[7], f"QUALIDADE E CONFIANÇA — {nome_exibicao(projeto, c['nome'])}",
+    ws = lv.aba(ABAS[9], f"QUALIDADE E CONFIANÇA — {nome_exibicao(projeto, c['nome'])}",
                 "Dá para confiar nestes números? A nota, de onde ela vem e o que ficou de fora.",
                 10, [30, 15, 30, 15, 20, 15, 20, 15, 15, 15])
     ws.freeze_panes(3, 0)
@@ -1955,7 +2161,7 @@ GLOSSARIO_LEIGO = [
 
 def _como_ler(lv, c):
     projeto = c["projeto"]
-    ws = lv.aba(ABAS[8], f"COMO LER ESTE RELATÓRIO — {nome_exibicao(projeto, c['nome'])}",
+    ws = lv.aba(ABAS[10], f"COMO LER ESTE RELATÓRIO — {nome_exibicao(projeto, c['nome'])}",
                 "Glossário em linguagem simples, o que é cada arquivo do pacote e os limites da análise.",
                 10, [30, 15, 40, 15, 20, 15, 20, 15, 15, 15])
     ws.freeze_panes(3, 0)
@@ -1967,7 +2173,7 @@ def _como_ler(lv, c):
     ws.set_column(1, 1, 95)
     lv.faixa(ws, linha, "QUAL ARQUIVO ABRIR PARA QUÊ", 10)
     pacote = pd.DataFrame([
-        {"Arquivo": "Relatório completo (este)", "Para quê": "Decidir: visão executiva, descobertas e soluções."},
+        {"Arquivo": "Relatório completo (este)", "Para quê": "Decidir: visão executiva, análise descritiva, descobertas e tomada de decisão."},
         {"Arquivo": "Relatórios", "Para quê": "Conferir o número detalhado de cada relatório declarado."},
         {"Arquivo": "Relatório de erros", "Para quê": "Corrigir a fonte: linha, campo, valor e ação recomendada."},
         {"Arquivo": "Modelo", "Para quê": "Conferir fato/dimensões; no Power BI, use os arquivos Parquet da pasta modelo."},
@@ -2569,7 +2775,11 @@ def escrever_relatorio_completo(contexto, caminho):
         contexto["resultado"]["ml"] = {k: resultado_ml.get(k) for k in ("alvo", "titulo", "frase", "erro")}
     try:
         from motor_lake.analise_descritiva import analisar
-        contexto = {**contexto, "_analise": analisar(contexto)}
+        from motor_lake.narrativa_decisao import decisao, narrativa
+        analise = analisar(contexto)
+        contexto = {**contexto, "_analise": analise,
+                    "_narrativa": narrativa(contexto, analise),
+                    "_decisao": decisao(contexto, analise)}
     except Exception as erro:  # noqa: BLE001 - análise extra nunca derruba o relatório
         contexto = {**contexto, "_analise": None}
         contexto["resultado"]["aviso_analise"] = f"{type(erro).__name__}: {erro}"
@@ -2582,7 +2792,9 @@ def escrever_relatorio_completo(contexto, caminho):
     _, ws_s, linha_s = _negocio(lv, contexto, "segmentos", ABAS[4], "SEGMENTOS E RANKINGS")
     _rankings_extra(lv, contexto, ws_s, linha_s)
     _cruzamentos_distribuicao(lv, contexto)
+    _analise_descritiva(lv, contexto)
     _insights_negocio(lv, contexto)
+    _tomada_decisao(lv, contexto)
     _qualidade_confianca(lv, contexto)
     _como_ler(lv, contexto)
     _predicao_negocio(lv, contexto)
