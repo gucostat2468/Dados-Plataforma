@@ -13,11 +13,20 @@ def _lista(v) -> list:
     return list(v) if isinstance(v, (list, tuple)) else [v]
 
 
-def carregar(caminho=ARQUIVO_PADRAO) -> dict:
+def carregar(caminho=ARQUIVO_PADRAO, validar=True) -> dict:
+    """Lê projetos.yaml e valida a entrada antes de qualquer execução.
+
+    Configuração inválida falha aqui, em segundos, apontando o campo exato
+    (ver motor_lake/validacao_config.py), em vez de quebrar no meio da esteira.
+    """
     p = Path(caminho)
     if not p.exists():
         raise FileNotFoundError(f"Arquivo de configuração não encontrado: {p}")
-    return yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    projetos = yaml.safe_load(p.read_text(encoding="utf-8-sig")) or {}
+    if validar:
+        from motor_lake.validacao_config import garantir, validar_projetos
+        garantir(str(p), validar_projetos(projetos))
+    return projetos
 
 
 def linhas_do_arquivo(caminho=ARQUIVO_PADRAO) -> tuple[dict, set]:
