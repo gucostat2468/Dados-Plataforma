@@ -214,8 +214,12 @@ def validar_projetos(projetos) -> list[str]:
                 problemas.append(f"{base}.zonas.medida: zonas precisam declarar a medida")
             _checar_faixas(problemas, f"{base}.zonas.faixas", zonas.get("faixas"))
         eventos = projeto.get("eventos")
-        if eventos is not None and not isinstance(eventos, (str, list)):
-            problemas.append(f"{base}.eventos: precisa ser caminho de arquivo ou lista de eventos")
+        if eventos is not None and not isinstance(eventos, (str, list, dict)):
+            problemas.append(f"{base}.eventos: precisa ser caminho, lista ou mapa de herança")
+        if isinstance(eventos, dict):
+            for campo in ("remover", "eventos"):
+                if campo in eventos and not isinstance(eventos[campo], list):
+                    problemas.append(f"{base}.eventos.{campo}: precisa ser uma lista")
     return problemas
 
 

@@ -1,13 +1,40 @@
+# Eventos de negócio declarativos: regra nova = configuração + teste,
+# sem mexer no motor (transformacao/eventos.py documenta os tipos).
+# Janela = dias de análise antes/depois da data do evento.
+
 - evento: Dia das Mães
   tipo: sazonal
   prioridade: 2
   regra: {tipo: dia_da_semana_do_mes, mes: 5, dia_semana: domingo, ocorrencia: 2}
   janela: {dias_antes: 7, dias_depois: 0}
 
+- evento: Dia dos Pais
+  tipo: sazonal
+  prioridade: 2
+  regra: {tipo: dia_da_semana_do_mes, mes: 8, dia_semana: domingo, ocorrencia: 2}
+  janela: {dias_antes: 7, dias_depois: 0}
+
+- evento: Dia das Crianças
+  tipo: sazonal
+  prioridade: 3
+  regra: {tipo: data_fixa_anual, mes: 10, dia: 12}
+  janela: {dias_antes: 7, dias_depois: 0}
+
+- evento: Black November
+  tipo: promocional
+  prioridade: 3
+  regra: {tipo: mes_inteiro, mes: 11}
+
 - evento: Black Friday
   tipo: promocional
   prioridade: 1
-  regra: {tipo: dia_da_semana_do_mes, mes: 11, dia_semana: sexta, ocorrencia: 4}
+  # Sexta-feira após a 4ª quinta de novembro (Thanksgiving + 1 dia).
+  # Não é simplesmente a 4ª sexta: em anos em que novembro começa numa
+  # sexta/sábado, as duas regras caem em datas diferentes.
+  regra:
+    tipo: apos
+    dias: 1
+    base: {tipo: dia_da_semana_do_mes, mes: 11, dia_semana: quinta, ocorrencia: 4}
   janela: {dias_antes: 3, dias_depois: 2}
 
 - evento: Natal
