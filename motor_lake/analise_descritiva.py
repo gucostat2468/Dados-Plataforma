@@ -104,8 +104,17 @@ def score_qualidade(contexto):
                         round(float(np.mean(preenchidos)), 1) if preenchidos else 100.0, 20))
     componentes.append(("Sem duplicidade", "1 − duplicadas ÷ recebidas",
                         nota_pct(chegaram - duplicadas, chegaram), 15))
-    componentes.append(("Dentro das regras", "1 − separadas para revisão ÷ recebidas",
-                        nota_pct(chegaram - quarentena, chegaram), 20))
+    # Regras declaradas: bloqueia já virou quarentena (contada acima); alerta e
+    # regra de conjunto (volume/frescor) penalizam aqui, sem dupla contagem.
+    violacoes = (contexto.get("_qualidade") or {}).get("violacoes") or []
+    alertas = sum(1 for v in violacoes if v.get("severidade") == "alerta")
+    conjunto = sum(1 for v in violacoes if v.get("severidade") == "bloqueia"
+                   and v.get("_indice") is None
+                   and v.get("tipo_regra") in {"volume", "frescor"})
+    componentes.append(("Dentro das regras",
+                        "1 − (separadas para revisão + ½ alertas + volume/frescor) ÷ recebidas",
+                        max(0.0, nota_pct(chegaram - quarentena - 0.5 * alertas - conjunto,
+                                          chegaram)), 20))
     componentes.append(("Reconciliação", "validações aprovadas (Silver × Gold, grão, ligações)",
                         nota_pct(sum(1 for _, _, ok in validacoes if ok), len(validacoes)), 15))
     pesos = cfg_q.get("pesos") or {}
@@ -118,6 +127,7 @@ def score_qualidade(contexto):
         "chegaram": chegaram, "aproveitadas": aproveitadas,
         "duplicadas": duplicadas, "quarentena": quarentena,
         "cobertura": aproveitadas / chegaram if chegaram else 1.0,
+        "alertas_regras": alertas,
         "limiar_verde": float(cfg_q.get("limiar_verde", 90)),
         "limiar_ambar": float(cfg_q.get("limiar_ambar", 75)),
     }

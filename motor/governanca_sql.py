@@ -17,6 +17,8 @@ from motor.catalogo import InfoTabela, eh_coluna_lgpd
 from motor.conexao import quote_ident
 from motor.contrato_semantico_sql import metadados_colunas_normalizados
 from motor.silver_sql import normalizar_nome
+from motor_lake.qualidade import eh_pendente
+from motor_lake.relatorios_qualidade import GLOSSARIO
 
 
 def _origem_segura(engine: Engine, schema: str) -> dict:
@@ -172,7 +174,9 @@ def gerar_relatorio_governanca(
         recebidas = int(snapshot["linhas_por_tabela"].get(info.nome, 0))
         duplicadas = int(r.get("linhas_duplicadas", 0))
         revisao = int(r.get("linhas_quarentena", 0))
-        escopo.append({"Tabela de origem": f"{info.schema}.{info.nome}", "Tipo": r.get("papel", info.papel_sugerido),
+        papel_declarado = (cfg_banco.get("regras_tabelas") or {}).get(info.nome, {}).get("papel")
+        escopo.append({"Tabela de origem": f"{info.schema}.{info.nome}",
+                       "Tipo": papel_declarado or f"{info.papel_sugerido} (hipótese — não confirmado)",
                        "Linhas recebidas": recebidas, "Linhas válidas na Silver": int(r["linhas_silver"]),
                        "Duplicadas removidas": duplicadas, "Separadas para revisão": revisao,
                        "Destino": "Silver e/ou Gold"})
@@ -244,6 +248,27 @@ def gerar_relatorio_governanca(
             "Ocorrencia": f"Exibidos {len(detalhes_revisao):,} de {total_registros_separados:,} registros; os totais completos estao na aba 1.",
             "Destino do registro": "Detalhes limitados por limite_detalhes_governanca."})
 
+    hipoteses = []
+    regras_declaradas_sql = list(cfg_banco.get("regras") or [])
+    for nt_regra, regra_tab in (cfg_banco.get("regras_tabelas") or {}).items():
+        for regra in (regra_tab or {}).get("regras") or []:
+            if isinstance(regra, dict):
+                regras_declaradas_sql.append({**regra, "tabela": regra.get("tabela", nt_regra)})
+    for regra in regras_declaradas_sql:
+        linha_regra = {"Tabela": regra.get("tabela", ""), "Regra": regra.get("id") or regra.get("tipo", ""),
+                       "Configuração": json.dumps(regra, ensure_ascii=False, default=str),
+                       "Efeito": ("HIPÓTESE aguardando confirmação — NÃO aplicada."
+                                  if eh_pendente(regra) else
+                                  "Regra declarada/confirmada na configuração."),
+                       "Versão": versao_regras}
+        (hipoteses if eh_pendente(regra) else regras).append(linha_regra)
+    for info in infos:
+        if not (cfg_banco.get("regras_tabelas") or {}).get(info.nome, {}).get("papel"):
+            hipoteses.append({"Tabela": info.nome, "Regra": "papel da tabela",
+                              "Configuração": info.papel_sugerido,
+                              "Efeito": "HIPÓTESE de papel (FATO/DIM) — só vale se declarado "
+                                        "em regras_tabelas no bancos.yaml.",
+                              "Versão": versao_regras})
     controles = [
         {"Validação": "Origem e destino SQL separados", "Resultado": "APROVADO", "Evidência":
          f"{origem_id['dialeto']} {origem_id['host']}:{origem_id['porta']}/{origem_id['banco']} -> {destino_id['dialeto']} {destino_id['host']}:{destino_id['porta']}/{destino_id['banco']}"},
@@ -265,7 +290,11 @@ def gerar_relatorio_governanca(
              "linhas_quarentena": sum(r["linhas_quarentena"] + r.get("linhas_duplicadas", 0) for r in resumos_silver),
              "tabelas_gold": len(gold_info["tabelas"]), "orfaos": reconciliacao["total_orfaos"],
              "divergencia_max": reconciliacao["divergencia_max"], "reconciliacao": reconciliacao["status"],
-             "alertas_drift": len(schema_drift), "duracao_s": round(duracao_s, 2)}
+             "alertas_drift": len(schema_drift), "duracao_s": round(duracao_s, 2),
+             "cobertura_pct": round(100 * sum(r["linhas_silver"] for r in resumos_silver)
+                                    / snapshot["linhas_total"], 1)
+             if snapshot["linhas_total"] else 100.0,
+             "hipoteses_pendentes": len(hipoteses)}
     historico = _ler_historico((pasta_historico or pasta.parent.parent / "_controle" / "execucoes.csv"), atual)
     resumo = [
         {"Item": "Identificador da execução", "Valor": run_id}, {"Item": "Executada em (UTC)", "Valor": gerado},
@@ -282,7 +311,25 @@ def gerar_relatorio_governanca(
         {"Item": "Alertas de schema drift", "Valor": len(schema_drift)},
         {"Item": "Duração total (segundos)", "Valor": round(duracao_s, 2)},
     ]
+    comece_aqui = [
+        {"Pergunta": "O que é este relatório?",
+         "Resposta simples": "É o recibo da análise: de onde cada número veio, o que foi "
+                             "feito com os dados e quais regras foram aplicadas."},
+        {"Pergunta": "Quantas linhas tinham problema?",
+         "Resposta simples": f"De {snapshot['linhas_total']:,} linhas recebidas, "
+                             f"{total_registros_separados:,} foram separadas para revisão "
+                             "(duplicadas ou fora das regras declaradas). O detalhe está "
+                             "nas abas 4 e 5.".replace(",", ".")},
+        {"Pergunta": "O que é hipótese aqui?",
+         "Resposta simples": "Algo que o computador percebeu e está propondo (aba 13). "
+                             "Nenhuma hipótese foi aplicada: só regra declarada na "
+                             "configuração vale."},
+        {"Pergunta": "O que eu faço agora?",
+         "Resposta simples": "Corrija os registros da aba 5 na origem e rode de novo; "
+                             "confirme ou descarte as hipóteses da aba 13 no bancos.yaml."},
+    ]
     sheets = [
+        ("0. Comece aqui", comece_aqui),
         ("1. Resumo", resumo), ("2. Dados recebidos", escopo), ("3. Regras", regras),
         ("4. Problemas", problemas or [{"Tabela": "-", "Tipo de ocorrência": "Nenhuma ocorrência detectada.",
                                           "Quantidade exata": 0, "Evidência por registro": "-"}]),
@@ -290,6 +337,12 @@ def gerar_relatorio_governanca(
         ("7. Reconciliação", recon_rows), ("8. Linhagem", linhagem),
         ("9. Schema drift", drift_rows), ("10. Histórico", historico),
         ("11. Desempenho", desempenho), ("12. Versões regras", arquivos_regras),
+        ("13. Hipóteses pendentes", hipoteses or [
+            {"Tabela": "-", "Regra": "nenhuma hipótese pendente",
+             "Configuração": "-", "Efeito": "Tudo o que foi aplicado estava declarado.",
+             "Versão": versao_regras}]),
+        ("14. Glossário", [{"Palavra": palavra, "O que significa, sem jargão": significado}
+                           for palavra, significado in GLOSSARIO]),
     ]
     doc = {"banco": banco, "run_id": run_id, "gerado_em_utc": gerado, "responsavel": responsavel,
            "origem": origem_id, "destino_analitico": destino_id, "somente_leitura_na_origem": True,
@@ -307,6 +360,10 @@ def gerar_relatorio_governanca(
     for sheet_name, rows in sheets:
         ws = wb.add_worksheet(sheet_name[:31])
         ws.hide_gridlines(2)
+        ws.set_landscape()
+        ws.set_paper(9)
+        ws.fit_to_pages(1, 0)
+        ws.set_footer("&LPlataforma de Dados&CDe onde cada número veio&R Página &P de &N")
         ws.freeze_panes(1, 0)
         columns = list(dict.fromkeys(k for row in rows for k in row)) or ["Sem dados"]
         ws.autofilter(0, 0, max(1, len(rows)), len(columns) - 1)

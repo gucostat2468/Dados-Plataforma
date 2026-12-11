@@ -74,6 +74,14 @@ def _checar_faixas(problemas, caminho, faixas):
                 anterior = ate
 
 
+def _validar_regras(problemas, caminho, regras, tabelas=None):
+    """Regras declarativas (anti-adivinhação): estrutura validada antes de rodar."""
+    if regras is None:
+        return
+    from motor_lake.qualidade import validar_regras
+    problemas += validar_regras(regras, tabelas=tabelas, caminho=caminho)
+
+
 def validar_projetos(projetos) -> list[str]:
     """Valida o conteúdo de config/projetos.yaml. Devolve lista de problemas."""
     problemas = []
@@ -234,6 +242,17 @@ def validar_projetos(projetos) -> list[str]:
             for campo in ("remover", "eventos"):
                 if campo in eventos and not isinstance(eventos[campo], list):
                     problemas.append(f"{base}.eventos.{campo}: precisa ser uma lista")
+        tabelas_conhecidas = {nt: list((t or {}).get("colunas") or {})
+                              for nt, t in tabelas.items()}
+        _validar_regras(problemas, f"{base}.regras", projeto.get("regras"),
+                        tabelas_conhecidas)
+        for nt, tabela in tabelas.items():
+            if isinstance(tabela, dict) and tabela.get("regras"):
+                regras_tab = [dict(r, tabela=nt) if isinstance(r, dict) else r
+                              for r in tabela["regras"]] \
+                    if isinstance(tabela["regras"], list) else tabela["regras"]
+                _validar_regras(problemas, f"{base}.tabelas.{nt}.regras",
+                                regras_tab, tabelas_conhecidas)
     return problemas
 
 
@@ -291,6 +310,15 @@ def validar_bancos(bancos) -> list[str]:
                 for coluna in _lista(regra.get(campo)):
                     if colunas and coluna not in colunas:
                         problemas.append(f"{ct}.{campo}: coluna '{coluna}' não declarada em colunas")
+        tabelas_banco = {t: [] for t in tabelas} or None
+        _validar_regras(problemas, f"{base}.regras", banco.get("regras"), tabelas_banco)
+        for nt, regra in regras.items():
+            if isinstance(regra, dict) and regra.get("regras"):
+                regras_tab = [dict(r, tabela=nt) if isinstance(r, dict) else r
+                              for r in regra["regras"]] \
+                    if isinstance(regra["regras"], list) else regra["regras"]
+                _validar_regras(problemas, f"{base}.regras_tabelas.{nt}.regras",
+                                regras_tab, tabelas_banco)
         for i, rel in enumerate(banco.get("relacionamentos") or []):
             cr = f"{base}.relacionamentos[{i}]"
             if not isinstance(rel, dict):

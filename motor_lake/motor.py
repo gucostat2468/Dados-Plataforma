@@ -44,9 +44,25 @@ from motor_lake.limpeza import (
     de_para_por_frequencia,
     ponto_e_milhar,
 )
-from motor_lake.relatorio_completo import (
-    escrever_relatorio_completo,
-    escrever_relatorio_erros,
+from motor_lake.qualidade import (
+    avaliar_regras,
+    escrever_regras_sugeridas_yaml,
+    gravar_auditoria_jsonl,
+    hash_tabela,
+    indices_rejeitados,
+    ler_historico_jsonl,
+    montar_catalogo,
+    montar_qualidade,
+    perfilar_tabelas,
+    regras_declaradas_projeto,
+    violacoes_legadas,
+)
+from motor_lake.relatorio_completo import escrever_relatorio_completo
+from motor_lake.relatorios_qualidade import (
+    alertas_atipicos,
+    escrever_arquivo_devolucao,
+    escrever_relatorio_erros_unificado,
+    escrever_relatorio_governanca_unificado,
 )
 from transformacao import eventos as ev
 
@@ -814,6 +830,82 @@ def _trocar_conteudo(temporaria, destino):
 # Projeto inteiro
 # =========================================================================
 
+def _qualidade_planilha(nome, projeto, resultado, silver, dims, fatos, violacoes,
+                        perfil, sugestoes, regras_aplicadas, regras_pendentes,
+                        sensiveis, raiz):
+    """Pacote de qualidade/governança da esteira de planilhas."""
+    etapas = []
+    for nt, r in resultado["tabelas"].items():
+        for reg in r.get("linhagem") or []:
+            origem = reg.get("origem") or {}
+            etapas.append({"Etapa": "Fonte → Bronze", "Tabela": nt,
+                           "De onde veio": origem.get("arquivo", ""),
+                           "Linhas": reg.get("linhas_lidas", ""),
+                           "Impressão digital (hash)": str(origem.get("sha256", ""))[:16],
+                           "O que foi feito": reg.get("regra", "")})
+        etapas.append({"Etapa": "Bronze → Silver", "Tabela": nt,
+                       "De onde veio": ", ".join(r.get("arquivos") or []),
+                       "Linhas": len(silver.get(nt, [])),
+                       "Impressão digital (hash)": hash_tabela(silver.get(nt)),
+                       "O que foi feito": f"{r['linhas_bronze']} recebidas; "
+                       f"{r['duplicadas']} duplicadas; {r['quarentena']} separadas "
+                       "para revisão (regras declaradas)"})
+    for nm, df in {**dims, **fatos}.items():
+        etapas.append({"Etapa": "Silver → Gold", "Tabela": nm,
+                       "De onde veio": "Silver (tabelas tratadas)",
+                       "Linhas": len(df), "Impressão digital (hash)": hash_tabela(df),
+                       "O que foi feito": "modelo declarado no YAML (dimensão/fato)"})
+    etapas.append({"Etapa": "Gold → Relatório", "Tabela": nome,
+                   "De onde veio": "Gold (modelo + relatórios declarados)",
+                   "Linhas": sum(len(df) for df in fatos.values()),
+                   "Impressão digital (hash)": "",
+                   "O que foi feito": f"{nome}_relatorio_completo.xlsx; "
+                   f"{nome}_relatorio_erros.xlsx; {nome}_governanca_rastreabilidade.xlsx"})
+    declaradas = {nt: {"descricao": t.get("descricao", ""),
+                       "chave": cfg._lista(t.get("chave")),
+                       "colunas": t.get("colunas") or {}}
+                  for nt, t in projeto["tabelas"].items()}
+    recebidas = sum(r["linhas_bronze"] for r in resultado["tabelas"].values())
+    aproveitadas = sum(r["linhas_silver"] for r in resultado["tabelas"].values())
+    historico = [h for h in ler_historico_jsonl(
+        Path(raiz) / CONTROLE / "auditoria_qualidade.jsonl")
+        if h.get("nome") == nome]
+    return montar_qualidade(
+        nome=nome, esteira="planilhas (motor_lake)", tabelas=silver,
+        regras_aplicadas=regras_aplicadas, regras_pendentes=regras_pendentes,
+        violacoes=violacoes, perfil=perfil, sugestoes=sugestoes,
+        linhagem_etapas=etapas, catalogo=montar_catalogo(declaradas, silver),
+        mascaramento=[{"Coluna": c, "Tipo": t or "declarada em privacidade.mascarar",
+                       "Como aparece nas entregas": "mascarada (só o mínimo p/ conferir)"}
+                      for c, t in sensiveis.items()],
+        config=projeto, responsavel=projeto.get("responsavel"),
+        contagens={"linhas_recebidas": recebidas,
+                   "linhas_aproveitadas": aproveitadas,
+                   "linhas_rejeitadas": sum(r["quarentena"] + r["duplicadas"]
+                                            for r in resultado["tabelas"].values()),
+                   "cobertura_pct": round(100 * aproveitadas / recebidas, 1)
+                   if recebidas else 100.0},
+        arquivos={"erros": f"{nome}_relatorio_erros.xlsx",
+                  "governanca": f"{nome}_governanca_rastreabilidade.xlsx",
+                  "devolucao": f"{nome}_devolucao_erros.xlsx",
+                  "regras_sugeridas": f"{nome}_regras_sugeridas.yaml",
+                  "auditoria": f"{nome}_auditoria.jsonl"},
+        historico_anterior=historico)
+
+
+def _duplicadas_df(duplicadas, projeto, sensiveis):
+    """Duplicadas das tabelas num quadro só, com dado pessoal mascarado."""
+    from motor_lake.privacidade import mascarar_dataframe
+    partes = []
+    for nt, df in (duplicadas or {}).items():
+        if df is None or not len(df):
+            continue
+        parte = mascarar_dataframe(df.copy(), sensiveis)
+        parte.insert(0, "Tabela", nt)
+        partes.append(parte)
+    return pd.concat(partes, ignore_index=True) if partes else pd.DataFrame()
+
+
 def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, raiz_projeto=RAIZ_PROJETO):
     inicio = time.time()
     raiz = Path(raiz_lake)
@@ -863,6 +955,54 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
         # arquivo que não deu para ler BLOQUEIA: publicar sem ele faria os números caírem em silêncio
         for il in leitura["ilegiveis"]:
             resultado["validacoes"].append((f"bronze: {il['arquivo']} não pôde ser lido ({il['motivo']})", 1, False))
+
+    # ANTI-ADIVINHAÇÃO: só regra declarada/confirmada é avaliada; hipótese do
+    # perfilamento sai como sugestão e nunca rejeita nem altera linha.
+    sensiveis = colunas_sensiveis(projeto)
+    regras_aplicadas, regras_pendentes = regras_declaradas_projeto(projeto)
+    chaves_cfg = {nt: cfg._lista(t.get("chave"))
+                  for nt, t in projeto["tabelas"].items()}
+    declaradas_cfg = {nt: {"descricao": t.get("descricao", ""),
+                           "chave": chaves_cfg[nt],
+                           "colunas": t.get("colunas") or {}}
+                      for nt, t in projeto["tabelas"].items()}
+    perfil, sugestoes = perfilar_tabelas(silver, declaradas_cfg, sensiveis, chaves_cfg)
+    violacoes = violacoes_legadas(erros_detalhados, duplicadas, sensiveis)
+    violacoes += avaliar_regras(silver, regras_aplicadas, sensiveis, chaves_cfg)
+    for nt in list(silver):
+        rejeitados = indices_rejeitados(violacoes, nt)
+        rejeitados = {i for i in rejeitados if i in silver[nt].index}
+        if not rejeitados:
+            continue
+        motivos_por_linha = {}
+        for v in violacoes:
+            if v["tabela"] == nt and v["_indice"] in rejeitados:
+                motivos_por_linha.setdefault(v["_indice"], []).append(
+                    f"{v['coluna']}: {v['mensagem']} (regra {v['regra_id']})")
+        novas_q = []
+        for idx in sorted(rejeitados, key=str):
+            linha_s = silver[nt].loc[idx]
+            registro = {"_arquivo": linha_s.get("_arquivo"), "_linha": linha_s.get("_linha"),
+                        "motivos": "; ".join(motivos_por_linha.get(idx, []))}
+            for coluna in projeto["tabelas"][nt]["colunas"]:
+                registro[f"original_{coluna}"] = linha_s.get(coluna)
+            novas_q.append(registro)
+        quarentenas[nt] = pd.concat([quarentenas[nt], pd.DataFrame(novas_q)],
+                                    ignore_index=True)
+        silver[nt] = silver[nt].drop(index=list(rejeitados)).reset_index(drop=True)
+        resultado["tabelas"][nt]["quarentena"] += len(rejeitados)
+        resultado["tabelas"][nt]["linhas_silver"] = len(silver[nt])
+        limite = projeto.get("limite_quarentena_pct", 5)
+        pct = 100 * resultado["tabelas"][nt]["quarentena"] / max(
+            resultado["tabelas"][nt]["linhas_bronze"]
+            - resultado["tabelas"][nt]["duplicadas"], 1)
+        resultado["validacoes"] = [
+            (nome_v, round(pct, 2), pct <= limite)
+            if nome_v.startswith(f"silver: {nt} com quarentena") else
+            (nome_v, len(silver[nt]), len(silver[nt]) > 0)
+            if nome_v == f"silver: {nt} sem nenhuma linha válida" else
+            (nome_v, valor_v, ok_v)
+            for nome_v, valor_v, ok_v in resultado["validacoes"]]
 
     modelo = projeto.get("modelo") or {}
     dims_cfg, fatos_cfg = modelo.get("dimensoes") or {}, modelo.get("fatos") or {}
@@ -977,8 +1117,13 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
         # descobertas e previsão). Erros, qualidade e modelagem ficam em entregáveis próprios.
         # Se ele falhar, os dados (já validados)
         # continuam publicados e o erro aparece na tela.
+        qualidade_ctx = _qualidade_planilha(
+            nome, projeto, resultado, silver, dims, fatos, violacoes, perfil,
+            sugestoes, regras_aplicadas, regras_pendentes, sensiveis, raiz)
+        resultado["qualidade_resumo"] = qualidade_ctx["resumo"]
         try:
             escrever_relatorio_completo({
+                "_qualidade": qualidade_ctx,
                 "nome": nome, "projeto": projeto, "resultado": resultado, "silver": silver_pub,
                 "quarentenas": quarentenas_pub, "duplicadas": duplicadas_pub, "erros_detalhados": erros_detalhados,
                 "qualidade": qualidade, "de_paras": de_paras, "dims": dims_pub,
@@ -987,12 +1132,28 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
         except Exception as erro:  # noqa: BLE001 - o relat?rio nunca derruba a publica??o dos dados
             resultado["aviso_relatorio_completo"] = f"{type(erro).__name__}: {erro}"
         try:
-            escrever_relatorio_erros({
-                "nome": nome, "projeto": projeto, "resultado": resultado, "silver": silver_pub,
-                "quarentenas": quarentenas_pub, "duplicadas": duplicadas_pub,
-                "erros_detalhados": erros_detalhados, "de_paras": de_paras,
-            }, tmp / "gold" / f"{nome}_relatorio_erros.xlsx")
-        except Exception as erro:  # noqa: BLE001 - o registro de erros nÃ£o bloqueia a publicaÃ§Ã£o dos dados
+            contagens_q = {"linhas_recebidas": qualidade_ctx["registro"]["linhas_recebidas"],
+                           "linhas_aproveitadas": qualidade_ctx["registro"]["linhas_aproveitadas"]}
+            escrever_relatorio_erros_unificado(
+                qualidade_ctx, tmp / "gold" / f"{nome}_relatorio_erros.xlsx",
+                duplicadas=_duplicadas_df(duplicadas_pub, projeto, sensiveis),
+                de_paras=pd.DataFrame(de_paras).rename(columns={
+                    "tabela": "Tabela", "coluna": "Campo",
+                    "como_chegou": "Grafia recebida", "padronizado": "Grafia adotada"})
+                if de_paras else pd.DataFrame(),
+                atipicos=alertas_atipicos(silver_pub, projeto),
+                contagens=contagens_q, projeto=projeto)
+            escrever_relatorio_governanca_unificado(
+                qualidade_ctx, tmp / "gold" / f"{nome}_governanca_rastreabilidade.xlsx",
+                projeto=projeto)
+            escrever_arquivo_devolucao(
+                qualidade_ctx, tmp / "gold" / f"{nome}_devolucao_erros.xlsx")
+            escrever_regras_sugeridas_yaml(
+                tmp / "gold" / f"{nome}_regras_sugeridas.yaml",
+                sugestoes, regras_pendentes)
+            gravar_auditoria_jsonl(tmp / "gold" / f"{nome}_auditoria.jsonl",
+                                   qualidade_ctx)
+        except Exception as erro:  # noqa: BLE001 - erros/governança não bloqueiam os dados
             resultado["aviso_relatorio_erros"] = f"{type(erro).__name__}: {erro}"
         # o guia do star schema e do Power BI deste projeto (medidas DAX, ligações, números para validar).
         # Como o relatório completo, é um extra: se falhar, os dados (já validados) são publicados assim mesmo
@@ -1016,6 +1177,39 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
         publicar(tmp / "silver", raiz / SILVER / nome)
         publicar(tmp / "gold", raiz / GOLD / nome)
         apagar_pasta(tmp)
+        try:
+            gravar_auditoria_jsonl(raiz / CONTROLE / "auditoria_qualidade.jsonl",
+                                   qualidade_ctx)
+        except OSError as erro_auditoria:
+            resultado["aviso_auditoria"] = str(erro_auditoria)
+    else:
+        # Não publicou: erros e governança vão para a pasta de controle, para a
+        # linha rejeitada continuar contada e rastreável mesmo sem publicação.
+        try:
+            qualidade_ctx = _qualidade_planilha(
+                nome, projeto, resultado, silver, dims, fatos, violacoes, perfil,
+                sugestoes, regras_aplicadas, regras_pendentes, sensiveis, raiz)
+            resultado["qualidade_resumo"] = qualidade_ctx["resumo"]
+            pasta_controle = raiz / CONTROLE
+            pasta_controle.mkdir(parents=True, exist_ok=True)
+            escrever_relatorio_erros_unificado(
+                qualidade_ctx, pasta_controle / f"{nome}_relatorio_erros.xlsx",
+                duplicadas=_duplicadas_df(duplicadas, projeto, sensiveis),
+                atipicos=alertas_atipicos(
+                    mascarar_tabelas(silver, sensiveis), projeto),
+                contagens={"linhas_recebidas":
+                           qualidade_ctx["registro"]["linhas_recebidas"],
+                           "linhas_aproveitadas":
+                           qualidade_ctx["registro"]["linhas_aproveitadas"]},
+                projeto=projeto)
+            escrever_relatorio_governanca_unificado(
+                qualidade_ctx,
+                pasta_controle / f"{nome}_governanca_rastreabilidade.xlsx",
+                projeto=projeto)
+            gravar_auditoria_jsonl(pasta_controle / "auditoria_qualidade.jsonl",
+                                   qualidade_ctx)
+        except Exception as erro:  # noqa: BLE001
+            resultado["aviso_relatorio_erros"] = f"{type(erro).__name__}: {erro}"
 
     resultado["segundos"] = round(time.time() - inicio, 1)
     _registrar_execucao(raiz, resultado)

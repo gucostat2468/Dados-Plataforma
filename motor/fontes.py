@@ -104,6 +104,19 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
         papel = str(regra.get("papel") or "").upper()
         if papel and papel not in {"FATO", "DIM", "TABELA"}:
             problemas.append(f"{base}.tabelas.{nome_tabela}.papel: use FATO, DIM ou TABELA")
+    # regras declarativas anti-adivinhação: validadas antes de ler a fonte
+    from motor_lake.qualidade import validar_regras
+    tabelas_conhecidas = {str(n): [] for n in tabelas_declaradas(cfg)}
+    problemas += validar_regras(cfg.get("regras"), tabelas=tabelas_conhecidas,
+                                caminho=f"{base}.regras")
+    for nome_tabela, regra in tabelas_declaradas(cfg).items():
+        if regra.get("regras"):
+            regras_tab = [dict(r, tabela=nome_tabela) if isinstance(r, dict) else r
+                          for r in regra["regras"]] \
+                if isinstance(regra["regras"], list) else regra["regras"]
+            problemas += validar_regras(
+                regras_tab, tabelas=tabelas_conhecidas,
+                caminho=f"{base}.tabelas.{nome_tabela}.regras")
     return problemas
 
 

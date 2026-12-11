@@ -223,6 +223,12 @@ bancos:
   #     - produtos
 
 # ---------------------------------------------------------------------------
+# REGRAS DECLARATIVAS anti-adivinhação: bloco 'regras:' no banco, em
+# regras_tabelas -> <tabela> -> regras, na fonte ou em fontes -> tabelas ->
+# <tabela> -> regras. Só regra declarada/confirmada vale; sugestão do
+# perfilamento é hipótese (status: sugerida não é aplicado). Tipos e exemplos
+# em docs/regras_erros_governanca.md.
+#
 # FONTES para o relatório completo (mesmo motor da esteira de planilhas).
 # PostgreSQL, MySQL, SQLite, MongoDB e Databricks entram pelo mesmo caminho:
 #   python -m motor.relatorio_fonte --fonte minha_fonte

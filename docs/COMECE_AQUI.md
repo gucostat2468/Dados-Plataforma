@@ -64,6 +64,16 @@ Opções úteis por tabela: `aba` (nome ou índice), `cabecalho_linha`
 linha de total) e `lista: dados.itens` (JSON com a lista aninhada).
 CSV com separador/codificação variados é detectado na leitura.
 
+## 4.1 Regras de qualidade, erros e governança
+
+Só vale regra declarada no YAML ou confirmada por uma pessoa: o
+perfilamento sugere hipóteses com evidência e confiança, mas nunca aplica
+sem confirmação. Cada execução entrega relatório de erros humanizado
+(frase simples antes do detalhe técnico), governança/rastreabilidade
+(de onde cada número veio), arquivo de devolução para a fonte, regras
+sugeridas em YAML e auditoria em JSONL — nas duas esteiras. Guia:
+[regras_erros_governanca.md](regras_erros_governanca.md).
+
 ## 5. Adicionar uma regra de evento nova
 
 Eventos são declarativos em `regras/eventos.yaml`. Exemplos:
