@@ -199,7 +199,7 @@ def _cap_composicao(analise):
             f"Na outra ponta, o menor item é {tab.iloc[-1].iloc[0]}, com apenas "
             f"{fmt_pct(float(tab.iloc[-1]['Participação']))} de participação; o quarto "
             f"final da lista soma {fmt_pct(float(cauda['Participação'].sum()))}. "
-            f"Cauda longa consome atenção, estoque e operação — vale decidir item a item "
+            f"Cauda longa consome atenção, recursos e operação — vale decidir item a item "
             f"o que merece investimento e o que deve sair.")
     segundo = next((x for x in ranks[1:] if x["dimensao"] != r["dimensao"]), None)
     if segundo is not None:
@@ -229,17 +229,17 @@ def _cap_oportunidade(analise):
         f"{op['item']} chama atenção: valor médio alto "
         f"({fmt_valor(op['medio'], r['formato'])} por {_legivel(op['volume']).lower()}) "
         f"com só {fmt_pct(op['share'])} de participação em "
-        f"{_legivel(r['medida']).lower()}. Quem compra, paga bem — o gargalo "
-        f"parece ser alcance, não preço.",
+        f"{_legivel(r['medida']).lower()}. O valor por registro já é alto — o gargalo "
+        f"parece ser volume/alcance.",
         f"Se a participação de {op['item']} dobrasse mantendo o valor médio, "
         f"o ganho seria da ordem de {fmt_valor(op['share'] * r['total'], r['formato'])} "
         f"no período (estimativa com premissa explícita: mesmo valor médio, "
-        f"dobro do volume). É hipótese para testar com exposição ou condição "
-        f"comercial, não promessa."]
+        f"dobro do volume). É hipótese para testar com mais visibilidade ou "
+        f"capacidade, não promessa."]
     return _capitulo(
         "oportunidade", "Onde está a oportunidade", paragrafos,
         "Item de valor alto e volume baixo é o candidato natural a teste de "
-        "crescimento: o mercado já validou o preço, falta gente conhecendo.",
+        "crescimento: o valor por registro já se sustenta, falta volume/alcance.",
         "Valor médio alto com volume baixo também pode ser nicho pequeno por "
         "natureza; o teste de 30–60 dias é o que separa oportunidade de ilusão.")
 
@@ -470,7 +470,7 @@ def _decisoes(contexto, analise, revisao_padrao):
                               f"{fmt_pct(float(lider['Participação']))}; os 3 primeiros "
                               f"somam {fmt_pct(r['top3_share'])} de {med}.",
                 "opcoes": [
-                    _opcao(f"Proteger {lider.iloc[0]} (disponibilidade, preço, exposição)",
+                    _opcao(f"Proteger {lider.iloc[0]} (capacidade, qualidade e continuidade)",
                            "O líder sustenta o resultado; tropeço dele é tropeço do total.",
                            f"Qualitativo: defender {fmt_pct(float(lider['Participação']))} "
                            f"de {med} que já existe.",
@@ -488,10 +488,10 @@ def _decisoes(contexto, analise, revisao_padrao):
                            "90 dias", "Participação acumulada dos 3 primeiros",
                            "Abaixo de 60%", "90 dias"),
                     _opcao("Manter a concentração como estratégia de foco",
-                           "Se a concentração é escolha e margem, diversificar dilui.",
+                           "Se a concentração é escolha deliberada, diversificar dilui o foco.",
                            "Qualitativo: foco e simplicidade operacional.",
                            2, 1, "Alto se o líder perder relevância.",
-                           "Imediato", f"Margem e participação de {lider.iloc[0]}",
+                           "Imediato", f"Valor e participação de {lider.iloc[0]}",
                            "Revisar se a participação cair 5 p.p.", f"{revisao_padrao} dias"),
                 ]})
             break
@@ -505,8 +505,8 @@ def _decisoes(contexto, analise, revisao_padrao):
                 "descoberta": f"Valor médio alto ({fmt_valor(op['medio'], r['formato'])}) "
                               f"com só {fmt_pct(op['share'])} de participação em {med}.",
                 "opcoes": [
-                    _opcao(f"Teste de exposição/condição comercial para {op['item']} por 30–60 dias",
-                           "Preço já validado por quem compra; falta alcance.",
+                    _opcao(f"Teste de visibilidade/capacidade para {op['item']} por 30–60 dias",
+                           "Valor por registro já validado; falta volume/alcance.",
                            f"Estimativa: dobrar a participação rende "
                            f"{fmt_valor(op['share'] * r['total'], r['formato'])} no período "
                            f"(premissa: mesmo valor médio, dobro do volume).",
@@ -514,15 +514,15 @@ def _decisoes(contexto, analise, revisao_padrao):
                            "30–60 dias", f"Participação e volume de {op['item']}",
                            f"Participação de {fmt_pct(op['share'])} para "
                            f"{fmt_pct(op['share'] * 1.5)} ou mais", "60 dias"),
-                    _opcao("Investir direto em escala (mídia/estoque) sem teste",
+                    _opcao("Investir direto em escala sem teste",
                            "Ganha tempo se a hipótese estiver certa.",
                            "Mesma estimativa do teste, sem a proteção de validar antes.",
                            3, 4, "Alto — nicho pequeno por natureza não escala.",
                            "60 dias", f"Participação de {op['item']}",
                            "Dobrar a participação", "60 dias"),
                     _opcao("Não mexer: tratar como nicho lucrativo",
-                           "Se o volume baixo for característica do item, forçar destrói margem.",
-                           "Qualitativo: preserva margem e atenção.",
+                           "Se o volume baixo for característica do item, forçar pode destruir valor.",
+                           "Qualitativo: preserva valor e atenção.",
                            1, 1, "Baixo.", "Imediato",
                            f"Valor médio de {op['item']}", "Manter o valor médio atual",
                            f"{revisao_padrao} dias"),
@@ -545,7 +545,7 @@ def _decisoes(contexto, analise, revisao_padrao):
                                   f"{_periodo_legivel(serie.index[-1])} "
                                   f"({fmt_valor(float(serie.iloc[-1]), t['formato'])}).",
                     "opcoes": [
-                        _opcao("Diagnosticar antes de agir: cobertura, calendário e preço/promoção",
+                        _opcao("Diagnosticar antes de agir: cobertura, calendário e mudanças recentes",
                                "Queda de um período é sintoma; agir sem causa é chute caro.",
                                f"Estimativa: recuperar metade da queda vale "
                                f"{fmt_valor(perda / 2, t['formato'])} por período "
@@ -554,12 +554,12 @@ def _decisoes(contexto, analise, revisao_padrao):
                                f"{_legivel(t['medida'])} do próximo período",
                                "Voltar ao patamar da média móvel de 3 períodos",
                                "30 dias"),
-                        _opcao("Ação comercial imediata (promoção/condição) no recorte que caiu",
+                        _opcao("Ação imediata no recorte que caiu, sem esperar diagnóstico completo",
                                "Se a causa for demanda, velocidade importa.",
-                               "Qualitativo: pode recuperar volume, ao custo de margem.",
-                               3, 3, "Médio-alto — desconto sem diagnóstico vira hábito.",
-                               "30 dias", f"{_legivel(t['medida'])} e margem do recorte",
-                               "Recuperar a queda sem perder margem média", "30 dias"),
+                               "Qualitativo: pode recuperar volume, com custo a medir.",
+                               3, 3, "Médio-alto — agir sem diagnóstico pode virar hábito caro.",
+                               "30 dias", f"{_legivel(t['medida'])} e valor médio do recorte",
+                               "Recuperar a queda sem perder valor médio", "30 dias"),
                         _opcao("Esperar mais um período para confirmar tendência",
                                "Um período pode ser ruído ou sazonalidade.",
                                "Qualitativo: evita reação desnecessária.",
@@ -576,10 +576,10 @@ def _decisoes(contexto, analise, revisao_padrao):
                                   f"(média móvel).",
                     "opcoes": [
                         _opcao("Planejar capacidade pela média móvel, não pelo pico",
-                               "Crescimento consistente pede estoque/equipe no patamar, não no recorde.",
+                               "Crescimento consistente pede capacidade/equipe no patamar, não no recorde.",
                                "Qualitativo: menos ruptura e menos excesso.",
                                4, 2, "Baixo.", "30 dias",
-                               "Ruptura/atraso e nível de estoque ou fila",
+                               "Ruptura/atraso e nível de capacidade ou fila",
                                "Sem ruptura nos itens líderes", f"{revisao_padrao} dias"),
                         _opcao("Registrar o que mudou e repetir deliberadamente",
                                "Sem registro, o crescimento vira sorte não replicável.",

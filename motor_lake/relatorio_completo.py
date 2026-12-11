@@ -2057,7 +2057,7 @@ def _tomada_decisao(lv, c):
             f"{_ap.fmt_valor(_prox['min80'], _moeda_ml)} a "
             f"{_ap.fmt_valor(_prox['max80'], _moeda_ml)}. " +
             ("O modelo provou no teste com o passado que erra menos que o chute "
-             "simples: dimensione estoque/caixa perto do topo da faixa e cobre "
+             "simples: dimensione capacidade/caixa perto do topo da faixa e cobre "
              "meta perto da previsão central. Detalhes e gráfico atual × "
              "preditivo na aba 12."
              if _bt["aprovado"] else
@@ -2221,9 +2221,7 @@ GLOSSARIO_LEIGO = [
     ("Média", "Soma dividida pela quantidade. Valores muito altos puxam a média para cima."),
     ("Participação", "Quanto um item representa do total, em porcentagem."),
     ("Concentração", "Quando poucos itens respondem pela maior parte do total."),
-    ("Ticket médio", "Valor médio por pedido/compra."),
-    ("Rotatividade (turnover)", "Saídas divididas pelo quadro médio no período."),
-    ("Saldo", "Entradas menos saídas no período."),
+    ("Saldo", "Entradas menos saídas no período, quando o projeto declara fluxo."),
     ("Média móvel", "Média dos últimos períodos; suaviza picos isolados para ver a tendência."),
     ("Valor atípico", "Valor muito fora do padrão. Pode ser caso real ou erro: confira antes de corrigir."),
     ("Separadas para revisão", "Linhas com problema que ficaram fora dos cálculos, com o motivo registrado."),
@@ -2240,7 +2238,18 @@ def _como_ler(lv, c):
     ws.freeze_panes(3, 0)
     linha = 3
     lv.faixa(ws, linha, "GLOSSÁRIO RÁPIDO", 10)
-    tabela = pd.DataFrame(GLOSSARIO_LEIGO, columns=["Termo", "O que significa"])
+    glossario = list(GLOSSARIO_LEIGO)
+    analise_cfg = projeto.get("analise") or {}
+    if analise_cfg.get("fluxo"):
+        fluxo_cfg = analise_cfg["fluxo"]
+        glossario += [
+            ("Rotatividade", "Saídas divididas pela média do quadro no período "
+             f"({fluxo_cfg.get('rotulo_saida', 'saídas')} sobre a média do quadro)."),
+            (str(fluxo_cfg.get("rotulo_entrada", "Entradas")),
+             "Quantos entraram no período, pela data de entrada declarada."),
+            (str(fluxo_cfg.get("rotulo_saida", "Saídas")),
+             "Quantos saíram no período, pela data de saída declarada.")]
+    tabela = pd.DataFrame(glossario, columns=["Termo", "O que significa"])
     linha = lv.tabela(ws, linha + 1, tabela)
     ws.set_column(0, 0, 30)
     ws.set_column(1, 1, 95)
@@ -3592,7 +3601,7 @@ def escrever_relatorio_erros(contexto, caminho):
                     "Faixa usual nesta base": f"{_br(inferior)} a {_br(superior)}",
                     "Severidade": "Alta — conferir antes de usar",
                     "Leitura": "Valor muito distante do padr\u00e3o da coluna. Pode ser um caso real "
-                               "(venda grande) ou erro de digita\u00e7\u00e3o — confira na fonte.",
+                               "(valor grande de verdade) ou erro de digita\u00e7\u00e3o — confira na fonte.",
                 })
     df_atipicos = pd.DataFrame(alertas_atipicos)
 

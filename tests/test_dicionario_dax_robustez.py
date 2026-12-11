@@ -314,7 +314,8 @@ def test_maximo_por_persona_extremos_e_condicional_declarada():
         "fatos": {"fato_vendas": {"grao": ["pedido_id"], "data": "data",
                                   "dimensoes": ["dim_produto", "dim_local"],
                                   "medidas": ["valor", "quantidade", "custo"]}}},
-        "analise": {"condicoes": {
+        "analise": {"personas": {"gerencia": "Gerência comercial"},
+                    "condicoes": {
             "entregues": {"fato": "fato_vendas", "coluna": "status", "operador": "=",
                           "valor": "Entregue", "rotulo": "Pedidos entregues"}}}}
     dims = {"dim_produto": pd.DataFrame({"sk_produto": [-1, 1], "produto": ["-", "Notebook"],

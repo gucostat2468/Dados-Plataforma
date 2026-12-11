@@ -29,8 +29,8 @@ GLOSSARIO = [
      "Algo que o computador percebeu nos dados e está propondo. Não vale até alguém confirmar."),
     ("Quarentena / separadas para revisão",
      "Linhas com problema, guardadas com o motivo. Ficam fora dos cálculos até corrigir."),
-    ("Chave", "O código que identifica cada linha (ex.: número do pedido). Não pode repetir."),
-    ("Órfã", "Uma linha que aponta para um cadastro que não existe (ex.: venda de cliente não cadastrado)."),
+    ("Chave", "O código que identifica cada linha. Não pode repetir."),
+    ("Órfã", "Uma linha que aponta para um cadastro que não existe."),
     ("Hash", "Uma 'impressão digital' do arquivo/dado: se mudar um caractere, o código muda."),
     ("Mascaramento", "Esconder parte do dado pessoal (ex.: M*** S***) para proteger a pessoa."),
     ("Score / nota de qualidade", "Nota de 0 a 100 do quanto dá para confiar nos números."),
@@ -204,7 +204,7 @@ def escrever_relatorio_erros_unificado(qualidade: dict, caminho, *,
          "outras estão aqui, contadas e rastreáveis.",
          duplicadas, "Nenhuma linha duplicada."),
         ("5. Órfãs", "LINHAS APONTANDO PARA CADASTRO QUE NÃO EXISTE",
-         "Exemplo: uma venda de um cliente que não está no cadastro de clientes.",
+         "Exemplo: um registro apontando para um cadastro que não existe.",
          orfas, "Nenhuma linha órfã."),
         ("6. Fora do padrão", "VALORES FORA DO COMBINADO",
          "Formato, lista de valores, faixa, comparação e conta que não fecha — "
@@ -216,7 +216,7 @@ def escrever_relatorio_erros_unificado(qualidade: dict, caminho, *,
          de_paras, "Nenhuma grafia precisou ser padronizada."),
         ("8. Alertas", "VALORES MUITO DIFERENTES DO RESTO (SÓ CONFERIR)",
          "Sinalização estatística, não regra: um valor distante pode ser um "
-         "caso real (uma venda grande) e continua na análise.",
+         "caso real (um valor grande de verdade) e continua na análise.",
          atipicos, "Nenhum valor atípico sinalizado."),
         ("9. Devolução", "PARA DEVOLVER A QUEM GEROU OS DADOS",
          "Resumo do que precisa ser corrigido na origem. O mesmo conteúdo vai "
@@ -480,7 +480,7 @@ def alertas_atipicos(silver: dict, projeto: dict) -> pd.DataFrame:
                     "Faixa usual nesta base": f"{_br(inferior)} a {_br(superior)}",
                     "Gravidade": SEVERIDADE_LEIGA["alerta"],
                     "Leitura": "Valor muito distante do padrão da coluna. Pode ser "
-                               "um caso real (venda grande) ou erro de digitação — "
+                               "um caso real (valor grande de verdade) ou erro de digitação — "
                                "confira na fonte. Isto é hipótese, não regra.",
                 })
     return pd.DataFrame(alertas)
