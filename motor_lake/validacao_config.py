@@ -121,6 +121,10 @@ def validar_projetos(projetos) -> list[str]:
                 problemas.append(f"{ct}.fonte: fonte '{tabela['fonte']}' não declarada em fontes")
             if not tabela.get("fonte") and not tabela.get("arquivos"):
                 problemas.append(f"{ct}: tabela precisa de 'arquivos' ou de 'fonte'")
+            if "remover_linha_total" in tabela and not isinstance(tabela["remover_linha_total"], bool):
+                problemas.append(f"{ct}.remover_linha_total: precisa ser true ou false")
+            if "lista" in tabela and not isinstance(tabela["lista"], str):
+                problemas.append(f"{ct}.lista: precisa ser o caminho da lista no JSON (texto)")
             cab = tabela.get("cabecalho_linha", 1)
             if not isinstance(cab, int) or isinstance(cab, bool) or cab < 1:
                 problemas.append(f"{ct}.cabecalho_linha: precisa ser inteiro >= 1 (veio {cab!r})")

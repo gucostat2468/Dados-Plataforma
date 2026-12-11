@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 from ingestao.leitor import ArquivoIlegivel, ler_planilha
+from ingestao.linhagem import gravar_linhagem, registro_de_leitura
 from motor_lake import config as cfg
 from motor_lake.caminhos import BRONZE, CONTROLE, GOLD, SILVER, migrar_pastas_antigas
 from motor_lake.excel_saida import escrever_livro_modelo, escrever_livro_relatorios
@@ -145,13 +146,20 @@ def ler_tabela(pasta_bronze, nome_tabela, t):
     """Lê todos os arquivos da tabela e devolve os valores BRUTOS das colunas configuradas."""
     arquivos, copias = listar_arquivos(pasta_bronze, padrao_da_tabela(t))
     colunas_cfg = t["colunas"]
-    blocos, avisos, ilegiveis = [], [], []
+    blocos, avisos, ilegiveis, linhagem = [], [], [], []
     for ordem, caminho in enumerate(arquivos):
         try:
-            lida = ler_planilha(caminho, aba=t.get("aba", 0), cabecalho_linha=t.get("cabecalho_linha", 1))
+            lida = ler_planilha(caminho, aba=t.get("aba", 0),
+                                cabecalho_linha=t.get("cabecalho_linha", 1),
+                                remover_linha_total=bool(t.get("remover_linha_total")),
+                                lista=t.get("lista"))
         except ArquivoIlegivel as erro:
             ilegiveis.append({"arquivo": caminho.name, "motivo": str(erro)})
             continue
+        linhagem.append(registro_de_leitura(
+            lida.metadados, tabela=nome_tabela,
+            regra=f"arquivos={padrao_da_tabela(t)} aba={t.get('aba', 0)} "
+                  f"cabecalho_linha={t.get('cabecalho_linha', 1)}"))
         if not lida.colunas:                      # arquivo vazio: não tem o que ler, só avisa
             avisos.append({"arquivo": caminho.name, "colunas_ausentes": "(arquivo vazio)", "colunas_ignoradas": ""})
             continue
@@ -175,7 +183,7 @@ def ler_tabela(pasta_bronze, nome_tabela, t):
     bruto = (pd.concat(blocos, ignore_index=True) if blocos
              else pd.DataFrame(columns=list(colunas_cfg) + ["_arquivo", "_linha", "_ordem", "_ausentes"]))
     return bruto, {"arquivos": [a.name for a in arquivos], "copias": copias, "avisos": avisos,
-                   "ilegiveis": ilegiveis}
+                   "ilegiveis": ilegiveis, "linhagem": linhagem}
 
 
 def _tipar(serie, tipo):
@@ -816,6 +824,10 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
         de_paras += [{"tabela": nt, **x} for x in dp]
         erros_detalhados += [{"tabela": nt, **x} for x in erros.to_dict("records")]
         resultado["tabelas"][nt] = {**resumo, **leitura}
+        if leitura.get("linhagem"):
+            for registro in leitura["linhagem"]:
+                registro["projeto"] = nome
+            gravar_linhagem(raiz / CONTROLE, leitura["linhagem"])
         limite = projeto.get("limite_quarentena_pct", 5)
         pct = 100 * resumo["quarentena"] / max(resumo["linhas_bronze"] - resumo["duplicadas"], 1)
         resultado["validacoes"].append((f"silver: {nt} com quarentena acima de {limite}%", round(pct, 2),
