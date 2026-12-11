@@ -70,3 +70,27 @@ O motor aplica uma estrutura visual comum, inferencia de formatos numericos sema
 - Tabelas de apoio com zebra suave, total, participação e barras de dados;
   cruzamento dimensão × dimensão também vira mapa de calor com fonte branca
   nas células quentes.
+
+## Análise Descritiva (aba 7) e Tomada de Decisão (aba 9)
+
+- A aba 7 é texto corrido de analista, não tabela: retrato geral, capítulos
+  por tema (evolução com sazonalidade e comparação ano a ano, composição e
+  concentração, oportunidade, cruzamentos, distribuição, fluxo de pessoas,
+  qualidade), cada um com números citados, "o que isso significa" e ressalva
+  quando a leitura é fraca. Tema sem dado é omitido e registrado; capítulo
+  pode ser desligado por projeto com `analise.descritiva.omitir: [eventos]`.
+  Fecha com a síntese "a história que os dados contam" em até 5 linhas.
+- A aba 9 traduz as descobertas em caminho: recomendação principal em
+  destaque (melhor relação impacto × esforço; qualidade abaixo do limiar
+  âmbar vira portão e vem primeiro), opções por decisão com impacto estimado
+  **com premissa explícita** (nunca promessa), esforço, risco, prazo, métrica,
+  meta e data de revisão; matriz impacto × esforço em células com os códigos
+  das opções; plano 30/60/90; o que não fazer; riscos de não agir; gatilhos
+  para mudar de rota. Queda mensal com comparação ano a ano positiva é
+  sazonalidade e não dispara decisão de reação.
+- Ajustes por projeto: `analise.decisao.recomendacao` (texto do dono
+  substitui a automática), `analise.decisao.nao_fazer` (lista) e
+  `analise.decisao.revisao_dias` (prazo padrão de revisão das metas).
+- A Visão Executiva mostra a recomendação principal e links internos para
+  as abas 7 e 9. Ordem das abas: dados (1–6) → narrativa (7) → descobertas
+  (8) → decisão (9) → qualidade (10) → glossário (11) → preditiva (12).

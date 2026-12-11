@@ -287,8 +287,9 @@ def test_relatorio_completo_contem_somente_analise_de_negocio(tmp_path: Path):
     assert workbook.sheetnames == [
         "1. Visão Executiva", "2. Dashboard", "3. Indicadores", "4. Tendências",
         "5. Segmentos e Rankings", "6. Cruzamentos e Distribuição",
-        "7. Descobertas e Soluções", "8. Qualidade e Confiança",
-        "9. Como Ler e Glossário", "10. Inteligência Preditiva",
+        "7. Análise Descritiva", "8. Descobertas e Soluções", "9. Tomada de Decisão",
+        "10. Qualidade e Confiança", "11. Como Ler e Glossário",
+        "12. Inteligência Preditiva",
     ]
     assert len(workbook["4. Tendências"]._charts) == 2
     assert len(workbook["4. Tendências"]._charts[1].ser) == 2
