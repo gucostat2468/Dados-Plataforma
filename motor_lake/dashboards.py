@@ -504,7 +504,7 @@ def montar_paineis(contexto, analise):
         paineis.append(dispersao)
     else:
         ausencias.append("Dispersão: nenhum relatório por categoria com duas medidas comparáveis "
-                         "(ex.: unidades × faturamento).")
+                         "(duas medidas por categoria).")
     if cruzes:
         heatmap = _painel_heatmap(contexto, cruzes[0])
         if heatmap:

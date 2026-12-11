@@ -412,25 +412,25 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
             f"os 3 primeiros somam {fmt_pct(r['top3_share'])}.",
             "Concentração alta pode ser força (foco) ou risco (dependência de poucos itens) — "
             "o dado sozinho não diz qual dos dois.",
-            f"Proteja o líder (estoque, preço, exposição) e defina um plano para reduzir a "
+            f"Proteja o líder (capacidade, qualidade e continuidade) e defina um plano para reduzir a "
             f"dependência se os 3 primeiros passarem de 70%.",
             40 + 60 * float(lider["Participação"]))
         if len(tab) >= 4 and float(ultimo["Participação"]) < 0.02:
             add(f"{ultimo.iloc[0]} quase não aparece em {med}",
                 f"{ultimo.iloc[0]} é o menor {dim}: {fmt_valor(ultimo.iloc[1], r['formato'])} "
                 f"({fmt_pct(ultimo['Participação'])} do total).",
-                "Pode ser item novo, mal exposto, caro para o público ou simplesmente sem demanda.",
-                "Decida com a área: investir em exposição/preço por um período de teste ou "
-                "descontinuar para liberar capital e atenção.",
+                "Pode ser item novo, pouco visível, com capacidade limitada ou simplesmente sem demanda.",
+                "Decida com a área: investir por um período de teste ou "
+                "descontinuar para liberar recursos e atenção.",
                 25 + 30 * (1 - float(ultimo["Participação"])))
         if r["oportunidade"]:
             op = r["oportunidade"]
             add(f"Oportunidade: {op['item']}",
                 f"{op['item']} tem valor médio alto ({fmt_valor(op['medio'], r['formato'])} por "
                 f"{_legivel(op['volume']).lower()}) mas só {fmt_pct(op['share'])} de participação.",
-                "Quem compra, paga bem; o gargalo parece ser alcance/volume, não preço — "
-                "hipótese a validar com a área comercial.",
-                "Teste exposição, mídia ou condição comercial para esse item e meça por 30–60 dias "
+                "O valor por registro já é alto; o gargalo parece ser volume/alcance — "
+                "hipótese a validar com a área responsável.",
+                "Teste dar mais visibilidade/capacidade a esse item e meça por 30–60 dias "
                 "antes de escalar o investimento.",
                 55)
     for t in tends[:4]:
@@ -443,10 +443,10 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
                 add(f"{_legivel(t['medida'])} {direcao} {fmt_pct(abs(var))} no último período",
                     f"{rotulo_valor(serie.index[-1])} fechou em {fmt_valor(ultimo, t['formato'])}, "
                     f"contra {fmt_valor(anterior, t['formato'])} em {rotulo_valor(serie.index[-2])}.",
-                    "Pode ser sazonalidade, evento do calendário, preço/promoção ou mudança real "
+                    "Pode ser sazonalidade, evento do calendário, mudança de regra/capacidade ou mudança real "
                     "de demanda; compare com o mesmo período do ano anterior antes de concluir.",
                     "Confirme se o período está completo e cruze com o calendário de eventos; "
-                    "se a variação se repetir por 2–3 períodos, trate como tendência e ajuste meta/estoque.",
+                    "se a variação se repetir por 2–3 períodos, trate como tendência e ajuste meta/capacidade.",
                     45 + min(abs(var), 1) * 50)
         if t["crescimento_total"] is not None and abs(t["crescimento_total"]) >= 0.2 and len(serie) >= 6:
             add(f"Trajetória de {med}: {fmt_pct(t['crescimento_total'], sinal=True)} no período analisado",

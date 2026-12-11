@@ -79,27 +79,34 @@ def _numerica(df, coluna: str) -> bool:
     return bool(pd.api.types.is_numeric_dtype(df[coluna]))
 
 
-def _persona(familia: str, nome: str) -> str:
-    """Quem pede esta medida na reunião: persona dona da pergunta."""
+def _persona(familia: str, nome: str, personas: dict | None = None) -> str:
+    """Quem pede esta medida na reunião: persona dona da pergunta.
+
+    Os rótulos são do PROJETO (``analise.personas: {gerencia: ..., fluxo: ...}``):
+    cada negócio chama suas áreas do seu jeito. Sem declarar, usa nomes
+    genéricos — nunca presume que é comércio ou RH.
+    """
+    personas = personas or {}
     texto = nome.lower()
     if familia == "Fluxo (entrada e saída)" or any(
             p in texto for p in ("turnover", "rotatividade", "admitid", "demitid", "quadro")):
-        return "RH"
+        return personas.get("fluxo") or "Gestão"
     if familia == "Qualidade" or texto.startswith(("linhas", "membros", "% sem", "% vazio", "duplicadas")):
         return "Operação"
     if any(p in texto for p in ("margem", "meta", "atingimento", "acumulado", "ytd", "ano fiscal")):
         return "Financeiro"
     if familia in ("Participação e concentração",) or any(
             p in texto for p in ("ranking", "top 5", "ticket", "oportunidade", "maior ", "menor ")):
-        return "Gerência comercial"
+        return personas.get("gerencia") or "Gerência"
     if familia in ("Tempo", "Machine Learning", "Comparativos e metas"):
         return "Diretoria"
     return "Diretoria"
 
 
 class _Catalogo:
-    def __init__(self, projeto_nome: str, reservados=()):
+    def __init__(self, projeto_nome: str, reservados=(), personas=None):
         self.projeto = projeto_nome
+        self.personas = personas or {}
         self.medidas: list[dict] = []
         # medida não pode colidir com outra medida nem com nome de coluna/tabela
         self._nomes: set[str] = {str(r).strip().lower() for r in reservados if str(r).strip()}
@@ -123,7 +130,7 @@ class _Catalogo:
             "dax": dax, "responde": responde, "formato": formato,
             "dependencias": dependencias, "exemplo": exemplo,
             "armadilha": armadilha, "status": status, "tabela": tabela,
-            "persona": _persona(familia, nome_final),
+            "persona": _persona(familia, nome_final, self.personas),
         })
         return nome_final
 
@@ -174,7 +181,7 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
     fim_fiscal = _fim_ano_fiscal(projeto)
     reservados = [c for df in {**dims, **fatos}.values() for c in _colunas(df)]
     reservados += list(dims) + list(fatos)
-    cat = _Catalogo(nome, reservados)
+    cat = _Catalogo(nome, reservados, (projeto.get("analise") or {}).get("personas"))
     dax_cfg = (projeto.get("analise") or {}).get("dax") or {}
     limite_rankings = int(dax_cfg.get("limite_rankings_por_fato") or 36)
     principais: dict[str, str] = {}  # fato -> nome da medida principal
@@ -204,7 +211,7 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
                 "Base", f"Média {leg} ({rotulo})", f"Média {leg} ({rotulo}) = AVERAGE({_ref(nf, m)})",
                 f"Valor típico de {leg.lower()} por linha, no recorte escolhido.", _formato(m), _ref(nf, m),
                 "Compare a média entre categorias para achar onde o valor por linha é maior.",
-                "Média simples por linha; se o grão for item, não é média por pedido.", tabela=nf)
+                "Média simples por linha do fato; confira o grão antes de comparar.", tabela=nf)
             cat.add(
                 "Base", f"Menor {leg} ({rotulo})", f"Menor {leg} ({rotulo}) = MIN({_ref(nf, m)})",
                 f"O menor {leg.lower()} encontrado no recorte.", _formato(m), _ref(nf, m),
@@ -233,7 +240,7 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
                     "Base", f"{_legivel(g)} distintos ({rotulo})",
                     f"{_legivel(g)} distintos ({rotulo}) = DISTINCTCOUNT({_ref(nf, g)})",
                     f"Quantos {_legivel(g).lower()} diferentes existem, sem contar repetido.",
-                    "Inteiro", _ref(nf, g), "Base do ticket médio: total dividido por pedidos distintos.",
+                    "Inteiro", _ref(nf, g), "Base da média por registro distinto: total dividido pela quantidade distinta.",
                     "DISTINCTCOUNT conta o vazio como um valor; trate nulos na origem.", tabela=nf)
         # participação / concentração / ranking de TODAS as medidas de soma
         # (máximo que o modelo suporta, com teto anti-explosão configurável)
@@ -244,7 +251,7 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
                 "Participação e concentração", f"% do total {alvo}",
                 f"% do total {alvo} = DIVIDE({_mref(alvo)}, CALCULATE({_mref(alvo)}, ALL({_tab(nf)})))",
                 "Que fatia do total geral o recorte representa.", "Percentual", alvo,
-                "Barra por estado/produto: quem concentra o resultado.",
+                "Barra por categoria: quem concentra o resultado.",
                 "ALL remove também os filtros de dimensão do fato; para respeitar segmentações, use a versão ALLSELECTED.", tabela=nf)
             cat.add(
                 "Participação e concentração", f"% do selecionado {alvo}",
@@ -297,14 +304,14 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
                     "Quanto o resultado rende por dia do período selecionado.",
                     _formato(principal), f"{principal}; dim_calendario[data]",
                     "Comparar meses de tamanhos diferentes sem distorcer.",
-                    "Conta os dias do calendário no filtro, não só os dias com venda.", tabela=nf)
+                    "Conta os dias do calendário no filtro, não só os dias com registro.", tabela=nf)
         for g in cfg._lista(fcfg.get("grao"))[:2]:
             if g in cols:
                 cat.add("Base", f"{principal} por {_legivel(g)}",
                         f"{principal} por {_legivel(g)} = DIVIDE({_mref(principal)}, DISTINCTCOUNT({_ref(nf, g)}))",
-                        f"Valor médio por {_legivel(g).lower()} distinto: o ticket desta operação.",
+                        f"Valor médio por {_legivel(g).lower()} distinto.",
                         _formato(principal), f"{principal}; {_ref(nf, g)}",
-                        "Cartão de ticket médio ao lado do total.",
+                        "Cartão com a média ao lado do total.",
                         "DISTINCTCOUNT conta o vazio como um valor; trate nulos na origem.", tabela=nf)
         # tempo: oficial só com calendário confiável E data ativa declarada
         # presente no fato; várias datas sem declarar qual manda = sugestão
