@@ -1,0 +1,979 @@
+"""Camada anti-adivinhação: regras declaradas, perfilamento e hipóteses.
+
+Princípio único das duas esteiras (planilhas ``motor_lake`` e fontes/SQL
+``motor``): uma regra só vale quando está DECLARADA em configuração validada
+ou CONFIRMADA por uma pessoa. O que o perfilamento infere dos dados é
+HIPÓTESE: sai no relatório de regras sugeridas com evidência e confiança e
+NUNCA é aplicado em silêncio nem apresentado como fato.
+
+Regras declarativas (YAML, em ``regras:`` do projeto/fonte ou de cada tabela):
+
+    regras:
+      - id: valor_nao_negativo        # opcional; gerado se faltar
+        tipo: faixa                   # ver TIPOS_REGRA
+        tabela: vendas
+        coluna: valor
+        minimo: 0
+        severidade: bloqueia          # bloqueia (linha sai) | alerta (linha fica)
+        mensagem: "Valor da venda não pode ser negativo."
+        acao: "Corrigir na fonte ou declarar estorno em outra coluna."
+      - tipo: formula
+        tabela: vendas
+        coluna: total                 # coluna conferida
+        expressao: "quantidade * preco_unitario"
+        tolerancia: 0.01
+      - tipo: referencial
+        tabela: vendas
+        coluna: id_cliente
+        tabela_referencia: clientes
+        coluna_referencia: id_cliente
+      - tipo: condicional
+        tabela: pedidos
+        quando: {coluna: status, operador: "==", valor: entregue}
+        entao: {coluna: data_entrega, obrigatoria: true}
+
+Uma regra com ``status: sugerida`` (ou ``confirmada: false``) é hipótese
+pendente: é listada na governança e NÃO é avaliada. Confirmar = tirar o
+status (ou pôr ``confirmada: true``) no YAML — a confirmação fica versionada.
+"""
+from __future__ import annotations
+
+import ast
+import getpass
+import hashlib
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import yaml
+
+from motor_lake.privacidade import mascarar_valor
+
+TIPOS_REGRA = {
+    "obrigatoriedade", "unicidade", "dominio", "faixa", "formato",
+    "referencial", "comparacao", "formula", "frescor", "volume",
+    "condicional",
+}
+SEVERIDADES = {"bloqueia", "alerta"}
+OPERADORES = {"==", "!=", ">", ">=", "<", "<="}
+_STATUS_PENDENTE = {"sugerida", "sugerido", "hipotese", "hipótese", "pendente"}
+
+MENSAGEM_PADRAO = {
+    "obrigatoriedade": "Campo obrigatório veio vazio.",
+    "unicidade": "Chave repetida: já existe outra linha com o mesmo valor.",
+    "dominio": "Valor fora da lista permitida declarada.",
+    "faixa": "Valor fora da faixa permitida declarada.",
+    "formato": "Valor fora do formato (padrão) declarado.",
+    "referencial": "Valor sem correspondência na tabela de referência (órfã).",
+    "comparacao": "Comparação entre colunas/valores não confere.",
+    "formula": "O total não bate com a fórmula declarada.",
+    "frescor": "Dado mais recente está velho demais para o limite declarado.",
+    "volume": "Quantidade de linhas fora do volume declarado.",
+    "condicional": "Na condição declarada, o campo exigido não confere.",
+}
+ACAO_PADRAO = {
+    "obrigatoriedade": "Preencher na fonte, ou tornar a coluna opcional nas regras.",
+    "unicidade": "Verificar a exportação na origem; manter uma linha por chave.",
+    "dominio": "Valor novo ou grafia diferente: corrigir na fonte ou declarar o valor novo.",
+    "faixa": "Conferir na fonte. Se o valor é real, ajustar minimo/maximo nas regras.",
+    "formato": "Corrigir o formato na fonte conforme o padrão declarado.",
+    "referencial": "Cadastrar o registro na tabela de referência ou corrigir a chave na fonte.",
+    "comparacao": "Conferir as duas colunas na fonte; uma delas está errada.",
+    "formula": "Recalcular na fonte: total precisa ser igual à fórmula declarada.",
+    "frescor": "Verificar se a carga/exportação rodou; dado parado costuma ser falha de processo.",
+    "volume": "Conferir se a exportação veio completa (filtro, período, arquivo trocado).",
+    "condicional": "Preencher/corrigir o campo exigido para essa situação na fonte.",
+}
+
+
+def _lista(v):
+    if v is None:
+        return []
+    return list(v) if isinstance(v, (list, tuple)) else [v]
+
+
+def _vazio(v) -> bool:
+    if v is None:
+        return True
+    try:
+        if pd.isna(v):
+            return True
+    except (TypeError, ValueError):
+        pass
+    return isinstance(v, str) and not v.strip()
+
+
+def eh_pendente(regra: dict) -> bool:
+    """Hipótese ainda não confirmada: nunca é avaliada."""
+    if regra.get("confirmada") is False:
+        return True
+    return str(regra.get("status") or "").strip().lower() in _STATUS_PENDENTE
+
+
+def _id_regra(regra: dict, indice: int) -> str:
+    if regra.get("id"):
+        return str(regra["id"])
+    alvo = regra.get("coluna") or "+".join(map(str, _lista(regra.get("colunas")))) or "tabela"
+    return f"{regra.get('tabela', '?')}.{alvo}.{regra.get('tipo', '?')}#{indice + 1}"
+
+
+# ------------------------------------------------------------------ validação
+def validar_regras(regras, tabelas=None, caminho="regras") -> list[str]:
+    """Problemas de configuração das regras declaradas ([] = ok).
+
+    ``tabelas``: {tabela: [colunas]} conhecidas, quando disponíveis; sem ele,
+    valida só a estrutura (a existência é conferida na avaliação).
+    """
+    problemas = []
+    if regras is None:
+        return problemas
+    if not isinstance(regras, list):
+        return [f"{caminho}: precisa ser uma lista de regras"]
+    ids = set()
+    for i, regra in enumerate(regras):
+        c = f"{caminho}[{i}]"
+        if not isinstance(regra, dict):
+            problemas.append(f"{c}: regra precisa ser um mapa")
+            continue
+        tipo = regra.get("tipo")
+        if tipo not in TIPOS_REGRA:
+            problemas.append(f"{c}.tipo: use um de {sorted(TIPOS_REGRA)} (veio {tipo!r})")
+            continue
+        if regra.get("severidade", "bloqueia") not in SEVERIDADES:
+            problemas.append(f"{c}.severidade: use 'bloqueia' ou 'alerta'")
+        if "confirmada" in regra and not isinstance(regra["confirmada"], bool):
+            problemas.append(f"{c}.confirmada: precisa ser true ou false")
+        rid = _id_regra(regra, i)
+        if rid in ids:
+            problemas.append(f"{c}.id: id de regra repetido: {rid!r}")
+        ids.add(rid)
+        tabela = regra.get("tabela")
+        if not tabela:
+            problemas.append(f"{c}.tabela: regra precisa declarar a tabela")
+        elif tabelas is not None and tabela not in tabelas:
+            problemas.append(f"{c}.tabela: tabela '{tabela}' não declarada")
+        colunas = _lista(regra.get("colunas") or regra.get("coluna"))
+        precisa_coluna = tipo not in {"volume", "condicional"}
+        if precisa_coluna and not colunas:
+            problemas.append(f"{c}.coluna: regra do tipo {tipo} precisa declarar 'coluna'")
+        if tabelas is not None and tabela in (tabelas or {}):
+            conhecidas = set(tabelas[tabela] or [])
+            if conhecidas:
+                for coluna in colunas:
+                    if coluna not in conhecidas:
+                        problemas.append(f"{c}.coluna: '{coluna}' não existe em {tabela}")
+        if tipo == "dominio" and not isinstance(regra.get("valores"), list):
+            problemas.append(f"{c}.valores: domínio precisa da lista de valores permitidos")
+        if tipo == "faixa":
+            minimo, maximo = regra.get("minimo"), regra.get("maximo")
+            if minimo is None and maximo is None:
+                problemas.append(f"{c}: faixa precisa de 'minimo' e/ou 'maximo'")
+            for campo, valor in (("minimo", minimo), ("maximo", maximo)):
+                if valor is not None and not isinstance(valor, (int, float)):
+                    # datas em texto ISO são aceitas para coluna de data
+                    if not (isinstance(valor, str) and _data(valor) is not None):
+                        problemas.append(f"{c}.{campo}: precisa ser número ou data ISO")
+            if isinstance(minimo, (int, float)) and isinstance(maximo, (int, float)) \
+                    and minimo > maximo:
+                problemas.append(f"{c}: minimo maior que maximo")
+        if tipo == "formato":
+            padrao = regra.get("padrao") or regra.get("regex")
+            if not padrao:
+                problemas.append(f"{c}.padrao: formato precisa do padrão (regex)")
+            else:
+                try:
+                    re.compile(str(padrao))
+                except re.error as erro:
+                    problemas.append(f"{c}.padrao: regex inválida ({erro})")
+        if tipo == "referencial":
+            if not regra.get("tabela_referencia"):
+                problemas.append(f"{c}.tabela_referencia: referencial precisa da tabela de referência")
+            elif tabelas is not None and regra["tabela_referencia"] not in tabelas:
+                problemas.append(
+                    f"{c}.tabela_referencia: '{regra['tabela_referencia']}' não declarada")
+        if tipo == "comparacao":
+            if regra.get("operador", ">=") not in OPERADORES:
+                problemas.append(f"{c}.operador: use um de {sorted(OPERADORES)}")
+            if not regra.get("coluna_comparacao") and "valor" not in regra:
+                problemas.append(f"{c}: comparação precisa de 'coluna_comparacao' ou 'valor'")
+        if tipo == "formula":
+            if not regra.get("expressao"):
+                problemas.append(f"{c}.expressao: fórmula precisa da expressão (ex.: 'quantidade * preco')")
+            else:
+                problemas += [f"{c}.expressao: {p}" for p in _validar_expressao(str(regra["expressao"]))]
+        if tipo == "frescor" and not isinstance(regra.get("max_dias"), (int, float)):
+            problemas.append(f"{c}.max_dias: frescor precisa do limite em dias")
+        if tipo == "volume" and regra.get("minimo_linhas") is None \
+                and regra.get("maximo_linhas") is None:
+            problemas.append(f"{c}: volume precisa de 'minimo_linhas' e/ou 'maximo_linhas'")
+        if tipo == "condicional":
+            quando, entao = regra.get("quando") or {}, regra.get("entao") or {}
+            if not quando.get("coluna") or "valor" not in quando:
+                problemas.append(f"{c}.quando: precisa de 'coluna' e 'valor'")
+            if quando.get("operador", "==") not in OPERADORES:
+                problemas.append(f"{c}.quando.operador: use um de {sorted(OPERADORES)}")
+            if not entao.get("coluna"):
+                problemas.append(f"{c}.entao: precisa declarar a coluna exigida")
+            elif not (entao.get("obrigatoria") or entao.get("valores")
+                      or entao.get("minimo") is not None or entao.get("maximo") is not None):
+                problemas.append(f"{c}.entao: declare 'obrigatoria: true', 'valores' ou faixa")
+    return problemas
+
+
+def _validar_expressao(expressao: str) -> list[str]:
+    """Expressão aritmética segura: só colunas, números e + - * / ( )."""
+    try:
+        arvore = ast.parse(expressao, mode="eval")
+    except SyntaxError as erro:
+        return [f"expressão inválida ({erro.msg})"]
+    problemas = []
+    for no in ast.walk(arvore):
+        if isinstance(no, ast.Expression):
+            continue
+        if isinstance(no, ast.BinOp) and isinstance(
+                no.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+            continue
+        if isinstance(no, ast.UnaryOp) and isinstance(no.op, (ast.USub, ast.UAdd)):
+            continue
+        if isinstance(no, (ast.Load, ast.Add, ast.Sub, ast.Mult, ast.Div,
+                           ast.USub, ast.UAdd)):
+            continue
+        if isinstance(no, ast.Name):
+            continue
+        if isinstance(no, ast.Constant) and isinstance(no.value, (int, float)):
+            continue
+        problemas.append("só são aceitas colunas, números e + - * / ( )")
+        break
+    return problemas
+
+
+def _colunas_expressao(expressao: str) -> list[str]:
+    return sorted({no.id for no in ast.walk(ast.parse(expressao, mode="eval"))
+                   if isinstance(no, ast.Name)})
+
+
+def _avaliar_expressao(expressao: str, linha: dict):
+    def rec(no):
+        if isinstance(no, ast.Expression):
+            return rec(no.body)
+        if isinstance(no, ast.Constant):
+            return float(no.value)
+        if isinstance(no, ast.Name):
+            valor = linha.get(no.id)
+            return None if _vazio(valor) else float(valor)
+        if isinstance(no, ast.UnaryOp):
+            v = rec(no.operand)
+            return None if v is None else (-v if isinstance(no.op, ast.USub) else v)
+        if isinstance(no, ast.BinOp):
+            a, b = rec(no.left), rec(no.right)
+            if a is None or b is None:
+                return None
+            if isinstance(no.op, ast.Add):
+                return a + b
+            if isinstance(no.op, ast.Sub):
+                return a - b
+            if isinstance(no.op, ast.Mult):
+                return a * b
+            return a / b if b else None
+        return None
+    try:
+        return rec(ast.parse(expressao, mode="eval"))
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _data(valor):
+    if _vazio(valor):
+        return None
+    try:
+        ts = pd.to_datetime(valor, errors="raise")
+    except Exception:  # noqa: BLE001 - valor ilegível vira None, não exceção
+        return None
+    return None if pd.isna(ts) else ts
+
+
+# ------------------------------------------------------- regras já declaradas
+def _regras_do_bloco(bloco: dict, tabela_padrao=None) -> list[dict]:
+    """'regras:' de um bloco (projeto/fonte/tabela), com a tabela preenchida."""
+    saida = []
+    for regra in (bloco or {}).get("regras") or []:
+        if isinstance(regra, dict):
+            regra = dict(regra)
+            regra.setdefault("tabela", tabela_padrao)
+            regra.setdefault("origem_config", "regras declaradas no YAML")
+            saida.append(regra)
+    return saida
+
+
+def regras_declaradas_projeto(projeto: dict) -> tuple[list[dict], list[dict]]:
+    """(aplicadas, pendentes) do projeto de planilhas.
+
+    Inclui as regras legadas das colunas (obrigatória/faixa/valores/chave) como
+    aplicadas — elas já são executadas no tratamento e entram no catálogo —
+    marcadas com ``legada: True`` para não serem avaliadas duas vezes.
+    """
+    aplicadas, pendentes = [], []
+    for nt, tabela in (projeto.get("tabelas") or {}).items():
+        tabela = tabela or {}
+        chave = _lista(tabela.get("chave"))
+        if chave:
+            aplicadas.append({"id": f"{nt}.chave.unicidade", "tipo": "unicidade",
+                              "tabela": nt, "colunas": chave, "severidade": "bloqueia",
+                              "legada": True, "origem_config": "chave declarada da tabela"})
+        for nc, coluna in (tabela.get("colunas") or {}).items():
+            coluna = coluna or {}
+            if coluna.get("obrigatoria") or nc in chave:
+                aplicadas.append({"id": f"{nt}.{nc}.obrigatoriedade",
+                                  "tipo": "obrigatoriedade", "tabela": nt, "coluna": nc,
+                                  "severidade": "bloqueia", "legada": True,
+                                  "origem_config": "coluna obrigatória declarada"})
+            if coluna.get("valores"):
+                aplicadas.append({"id": f"{nt}.{nc}.dominio", "tipo": "dominio",
+                                  "tabela": nt, "coluna": nc, "valores": coluna["valores"],
+                                  "severidade": "bloqueia", "legada": True,
+                                  "origem_config": "valores permitidos declarados"})
+            if coluna.get("minimo") is not None or coluna.get("maximo") is not None:
+                aplicadas.append({"id": f"{nt}.{nc}.faixa", "tipo": "faixa", "tabela": nt,
+                                  "coluna": nc, "minimo": coluna.get("minimo"),
+                                  "maximo": coluna.get("maximo"), "severidade": "bloqueia",
+                                  "legada": True, "origem_config": "faixa declarada da coluna"})
+        for regra in _regras_do_bloco(tabela, nt):
+            (pendentes if eh_pendente(regra) else aplicadas).append(regra)
+    for regra in _regras_do_bloco(projeto):
+        (pendentes if eh_pendente(regra) else aplicadas).append(regra)
+    return aplicadas, pendentes
+
+
+def regras_declaradas_fonte(cfg: dict, tabelas_cfg: dict) -> tuple[list[dict], list[dict]]:
+    """(aplicadas, pendentes) de uma fonte SQL/Mongo declarada em bancos.yaml."""
+    aplicadas, pendentes = [], []
+    for nt, regra_tab in (tabelas_cfg or {}).items():
+        regra_tab = regra_tab or {}
+        chave = _lista(regra_tab.get("chave"))
+        if chave:
+            aplicadas.append({"id": f"{nt}.chave.unicidade", "tipo": "unicidade",
+                              "tabela": nt, "colunas": chave, "severidade": "bloqueia",
+                              "origem_config": "chave declarada da tabela"})
+        for coluna in _lista(regra_tab.get("obrigatorias")):
+            aplicadas.append({"id": f"{nt}.{coluna}.obrigatoriedade",
+                              "tipo": "obrigatoriedade", "tabela": nt, "coluna": coluna,
+                              "severidade": "bloqueia",
+                              "origem_config": "obrigatorias declaradas da tabela"})
+        for coluna in _lista(regra_tab.get("positivas")):
+            aplicadas.append({"id": f"{nt}.{coluna}.faixa", "tipo": "faixa", "tabela": nt,
+                              "coluna": coluna, "minimo": 0, "severidade": "bloqueia",
+                              "origem_config": "positivas declaradas da tabela"})
+        for nc, coluna in (regra_tab.get("colunas") or {}).items():
+            coluna = coluna or {}
+            if coluna.get("valores"):
+                aplicadas.append({"id": f"{nt}.{nc}.dominio", "tipo": "dominio", "tabela": nt,
+                                  "coluna": nc, "valores": coluna["valores"],
+                                  "severidade": "bloqueia",
+                                  "origem_config": "valores permitidos declarados"})
+            if coluna.get("minimo") is not None or coluna.get("maximo") is not None:
+                aplicadas.append({"id": f"{nt}.{nc}.faixa", "tipo": "faixa", "tabela": nt,
+                                  "coluna": nc, "minimo": coluna.get("minimo"),
+                                  "maximo": coluna.get("maximo"), "severidade": "bloqueia",
+                                  "origem_config": "faixa declarada da coluna"})
+        for regra in _regras_do_bloco(regra_tab, nt):
+            (pendentes if eh_pendente(regra) else aplicadas).append(regra)
+    for regra in _regras_do_bloco(cfg):
+        (pendentes if eh_pendente(regra) else aplicadas).append(regra)
+    # ids repetidos (ex.: obrigatoria também em regras:) ficam uma vez só
+    vistos, unicas = set(), []
+    for i, regra in enumerate(aplicadas):
+        rid = _id_regra(regra, i)
+        if rid not in vistos:
+            vistos.add(rid)
+            unicas.append(regra)
+    return unicas, pendentes
+
+
+def versao_config(config: dict) -> str:
+    """Versão rastreável da configuração: declarada ou hash do conteúdo."""
+    if config.get("versao_regras"):
+        return str(config["versao_regras"])
+    base = json.dumps(config, sort_keys=True, ensure_ascii=False, default=str)
+    return "hash:" + hashlib.sha256(base.encode("utf-8")).hexdigest()[:16]
+
+
+def hash_tabela(df: pd.DataFrame) -> str:
+    """SHA-256 do conteúdo (colunas + linhas) para a linhagem."""
+    if df is None:
+        return ""
+    texto = df.to_csv(index=False)
+    return hashlib.sha256(texto.encode("utf-8")).hexdigest()[:16]
+
+
+# ------------------------------------------------------------------ avaliação
+def _comparar(a, operador, b) -> bool:
+    if a is None or b is None:
+        return True  # vazio é problema de obrigatoriedade, não desta regra
+    da, db = _data(a), _data(b)
+    if da is not None and db is not None and not isinstance(a, (int, float)):
+        a, b = da, db
+    else:
+        try:
+            a, b = float(a), float(b)
+        except (TypeError, ValueError):
+            a, b = str(a), str(b)
+    return {"==": a == b, "!=": a != b, ">": a > b, ">=": a >= b,
+            "<": a < b, "<=": a <= b}[operador]
+
+
+def _esperado(regra: dict) -> str:
+    tipo = regra["tipo"]
+    if tipo == "obrigatoriedade":
+        return "preenchimento obrigatório"
+    if tipo == "unicidade":
+        return "valor único (uma linha por chave)"
+    if tipo == "dominio":
+        return "um de: " + ", ".join(map(str, regra.get("valores") or []))
+    if tipo == "faixa":
+        return (f"entre {regra.get('minimo', 'sem mínimo')} e "
+                f"{regra.get('maximo', 'sem máximo')}")
+    if tipo == "formato":
+        return f"formato {regra.get('padrao') or regra.get('regex')}"
+    if tipo == "referencial":
+        return (f"existir em {regra.get('tabela_referencia')}."
+                f"{regra.get('coluna_referencia') or regra.get('coluna')}")
+    if tipo == "comparacao":
+        alvo = regra.get("coluna_comparacao") or regra.get("valor")
+        return f"{regra.get('coluna')} {regra.get('operador', '>=')} {alvo}"
+    if tipo == "formula":
+        return f"{regra.get('coluna')} = {regra.get('expressao')}"
+    if tipo == "frescor":
+        return f"dado mais recente com no máximo {regra.get('max_dias')} dia(s)"
+    if tipo == "volume":
+        return (f"entre {regra.get('minimo_linhas', 'sem mínimo')} e "
+                f"{regra.get('maximo_linhas', 'sem máximo')} linhas")
+    if tipo == "condicional":
+        q, e = regra.get("quando") or {}, regra.get("entao") or {}
+        return (f"quando {q.get('coluna')} {q.get('operador', '==')} {q.get('valor')}, "
+                f"{e.get('coluna')} precisa estar "
+                + ("preenchido" if e.get("obrigatoria") else "dentro do declarado"))
+    return tipo
+
+
+def avaliar_regras(tabelas: dict, regras: list[dict], sensiveis=None,
+                   chaves=None, origens=None, referencia=None) -> list[dict]:
+    """Avalia SOMENTE regras declaradas/confirmadas. Devolve as violações.
+
+    Cada violação identifica a linha (origem/arquivo, linha, chave), a coluna,
+    o valor (mascarado se sensível), a regra esperada, a severidade e a ação.
+    Regra pendente (sugerida/não confirmada) é ignorada aqui por construção.
+    """
+    sensiveis = sensiveis or {}
+    chaves = chaves or {}
+    origens = origens or {}
+    violacoes = []
+
+    def registrar(regra, tabela, indice, coluna, valor, detalhe=""):
+        df = tabelas[tabela]
+        linha_origem = df.at[indice, "_linha"] if "_linha" in df.columns else int(indice) + 1 \
+            if isinstance(indice, (int, np.integer)) else indice
+        origem = df.at[indice, "_arquivo"] if "_arquivo" in df.columns \
+            else origens.get(tabela, tabela)
+        chave_cols = _lista(chaves.get(tabela))
+        chave = " | ".join(f"{c}={df.at[indice, c]}" for c in chave_cols
+                           if c in df.columns) if indice is not None else ""
+        if coluna in sensiveis:
+            valor_txt = mascarar_valor(valor, sensiveis.get(coluna))
+        elif _vazio(valor):
+            valor_txt = "(vazio)"
+        else:
+            valor_txt = str(valor)[:250]
+        severidade = regra.get("severidade", "bloqueia")
+        violacoes.append({
+            "tabela": tabela, "origem": str(origem), "linha": linha_origem,
+            "chave": chave, "coluna": coluna or "(tabela)",
+            "valor": valor_txt, "regra_id": regra.get("_id") or _id_regra(regra, 0),
+            "tipo_regra": regra["tipo"], "esperado": _esperado(regra),
+            "severidade": severidade, "rejeitada": severidade == "bloqueia",
+            "mensagem": regra.get("mensagem") or MENSAGEM_PADRAO[regra["tipo"]],
+            "acao": regra.get("acao") or ACAO_PADRAO[regra["tipo"]],
+            "detalhe": detalhe, "_indice": indice,
+        })
+
+    for i, regra in enumerate(regras):
+        if eh_pendente(regra) or regra.get("legada"):
+            continue  # hipótese não se aplica; legada já foi executada no tratamento
+        regra = {**regra, "_id": _id_regra(regra, i)}
+        tabela, tipo = regra.get("tabela"), regra["tipo"]
+        if tabela not in tabelas:
+            continue
+        df = tabelas[tabela]
+        coluna = regra.get("coluna")
+        if tipo == "volume":
+            n = len(df)
+            if (regra.get("minimo_linhas") is not None and n < regra["minimo_linhas"]) or \
+                    (regra.get("maximo_linhas") is not None and n > regra["maximo_linhas"]):
+                violacoes.append({
+                    "tabela": tabela, "origem": origens.get(tabela, tabela), "linha": "-",
+                    "chave": "", "coluna": "(tabela)", "valor": f"{n} linhas",
+                    "regra_id": regra["_id"], "tipo_regra": tipo,
+                    "esperado": _esperado(regra),
+                    "severidade": regra.get("severidade", "bloqueia"),
+                    "rejeitada": False,  # volume não rejeita linha: é do conjunto
+                    "mensagem": regra.get("mensagem") or MENSAGEM_PADRAO[tipo],
+                    "acao": regra.get("acao") or ACAO_PADRAO[tipo],
+                    "detalhe": "volume do conjunto fora do declarado", "_indice": None})
+            continue
+        if tipo == "frescor":
+            if coluna in df.columns and len(df):
+                datas = pd.to_datetime(df[coluna], errors="coerce").dropna()
+                if len(datas):
+                    ref = _data(regra.get("referencia")) or referencia or pd.Timestamp.now()
+                    idade = (pd.Timestamp(ref).normalize() - datas.max().normalize()).days
+                    if idade > float(regra["max_dias"]):
+                        idx = datas.idxmax()
+                        registrar(regra, tabela, idx, coluna, datas.max().date(),
+                                  f"dado mais recente há {idade} dia(s)")
+            continue
+        if tipo == "unicidade":
+            cols = [c for c in _lista(regra.get("colunas") or coluna) if c in df.columns]
+            if cols and len(df):
+                dup = df.duplicated(subset=cols, keep="first") & df[cols].notna().all(axis=1)
+                for idx in df.index[dup]:
+                    registrar(regra, tabela, idx, "+".join(cols),
+                              " | ".join(str(df.at[idx, c]) for c in cols),
+                              "cópia repetida da chave (a primeira foi mantida)")
+            continue
+        if tipo == "referencial":
+            ref_df = tabelas.get(regra.get("tabela_referencia"))
+            ref_col = regra.get("coluna_referencia") or coluna
+            if coluna in df.columns and ref_df is not None and ref_col in ref_df.columns:
+                validos = set(ref_df[ref_col].dropna().astype(str))
+                for idx, valor in df[coluna].items():
+                    if not _vazio(valor) and str(valor) not in validos:
+                        registrar(regra, tabela, idx, coluna, valor, "chave órfã")
+            continue
+        if tipo == "condicional":
+            q, e = regra.get("quando") or {}, regra.get("entao") or {}
+            if q.get("coluna") in df.columns and e.get("coluna") in df.columns:
+                for idx in df.index:
+                    if _vazio(df.at[idx, q["coluna"]]) or not _comparar(
+                            df.at[idx, q["coluna"]], q.get("operador", "=="), q.get("valor")):
+                        continue
+                    valor = df.at[idx, e["coluna"]]
+                    falhou = (e.get("obrigatoria") and _vazio(valor)) or (
+                        e.get("valores") and not _vazio(valor)
+                        and str(valor) not in {str(v) for v in e["valores"]}) or (
+                        not _vazio(valor) and (
+                            (e.get("minimo") is not None and not _comparar(valor, ">=", e["minimo"]))
+                            or (e.get("maximo") is not None
+                                and not _comparar(valor, "<=", e["maximo"]))))
+                    if falhou:
+                        registrar(regra, tabela, idx, e["coluna"], valor,
+                                  f"condição: {q['coluna']}={df.at[idx, q['coluna']]}")
+            continue
+        if coluna not in df.columns:
+            continue
+        serie = df[coluna]
+        if tipo == "obrigatoriedade":
+            for idx, valor in serie.items():
+                if _vazio(valor):
+                    registrar(regra, tabela, idx, coluna, valor)
+        elif tipo == "dominio":
+            permitidos = {str(v).strip().casefold() for v in regra.get("valores") or []}
+            for idx, valor in serie.items():
+                if not _vazio(valor) and str(valor).strip().casefold() not in permitidos:
+                    registrar(regra, tabela, idx, coluna, valor)
+        elif tipo == "faixa":
+            for idx, valor in serie.items():
+                if _vazio(valor):
+                    continue
+                if (regra.get("minimo") is not None
+                        and not _comparar(valor, ">=", regra["minimo"])) or (
+                        regra.get("maximo") is not None
+                        and not _comparar(valor, "<=", regra["maximo"])):
+                    registrar(regra, tabela, idx, coluna, valor)
+        elif tipo == "formato":
+            padrao = re.compile(str(regra.get("padrao") or regra.get("regex")))
+            for idx, valor in serie.items():
+                if not _vazio(valor) and not padrao.fullmatch(str(valor).strip()):
+                    registrar(regra, tabela, idx, coluna, valor)
+        elif tipo == "comparacao":
+            outra = regra.get("coluna_comparacao")
+            for idx, valor in serie.items():
+                alvo = df.at[idx, outra] if outra in df.columns else regra.get("valor")
+                if not _vazio(valor) and not _vazio(alvo) and not _comparar(
+                        valor, regra.get("operador", ">="), alvo):
+                    registrar(regra, tabela, idx, coluna, valor,
+                              f"{outra or 'valor'}={alvo}")
+        elif tipo == "formula":
+            tolerancia = float(regra.get("tolerancia", 0.01))
+            for idx, valor in serie.items():
+                if _vazio(valor):
+                    continue
+                esperado = _avaliar_expressao(str(regra["expressao"]),
+                                              {c: df.at[idx, c] for c in df.columns})
+                if esperado is not None and abs(float(valor) - esperado) > tolerancia:
+                    registrar(regra, tabela, idx, coluna, valor,
+                              f"esperado {esperado:.2f} por {regra['expressao']}")
+    return violacoes
+
+
+def indices_rejeitados(violacoes, tabela) -> set:
+    """Índices de linha rejeitados (severidade bloqueia) de uma tabela."""
+    return {v["_indice"] for v in violacoes
+            if v["tabela"] == tabela and v["rejeitada"] and v["_indice"] is not None}
+
+
+# --------------------------------------------------------------- perfilamento
+_PADROES = [
+    ("email", re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")),
+    ("cpf", re.compile(r"^\d{3}\.?\d{3}\.?\d{3}-?\d{2}$")),
+    ("cep", re.compile(r"^\d{5}-?\d{3}$")),
+    ("uf", re.compile(r"^[A-Z]{2}$")),
+    ("telefone", re.compile(r"^\+?[\d\s()\-]{10,16}$")),
+]
+
+
+def _tipo_inferido(serie: pd.Series) -> str:
+    valores = serie.dropna()
+    valores = valores[[not _vazio(v) for v in valores]]
+    if not len(valores):
+        return "texto (sem valores)"
+    if pd.api.types.is_bool_dtype(serie):
+        return "booleano"
+    if pd.api.types.is_datetime64_any_dtype(serie):
+        return "data"
+    if pd.api.types.is_numeric_dtype(serie):
+        return "inteiro" if (valores % 1 == 0).all() else "numero"
+    texto = valores.astype(str)
+    for nome, padrao in _PADROES:
+        if texto.str.fullmatch(padrao).mean() >= 0.95:
+            return nome
+    if pd.to_numeric(texto.str.replace(",", ".", regex=False),
+                     errors="coerce").notna().mean() >= 0.95:
+        return "numero (em texto)"
+    if pd.to_datetime(texto, errors="coerce", format="mixed").notna().mean() >= 0.95:
+        return "data (em texto)"
+    return "texto"
+
+
+def _padrao_formato(valores: pd.Series) -> tuple[str, float]:
+    """Padrão dominante (ex.: AA-9999) e sua cobertura nos valores."""
+    def forma(v):
+        return re.sub(r"\d", "9", re.sub(r"[A-Za-zÀ-ÿ]", "A", str(v).strip()))
+    formas = valores.astype(str).map(forma)
+    if not len(formas):
+        return "", 0.0
+    dominante, contagem = formas.value_counts().index[0], formas.value_counts().iloc[0]
+    return dominante, float(contagem / len(formas))
+
+
+def perfilar_tabelas(tabelas: dict, declaradas=None, sensiveis=None,
+                     chaves=None) -> tuple[list[dict], list[dict]]:
+    """Perfil por coluna + regras SUGERIDAS (hipóteses, nunca aplicadas).
+
+    ``declaradas``: {tabela: {coluna: {tipo, descricao}}} do YAML — o perfil
+    mostra tipo declarado × inferido e só sugere o que ainda não é regra.
+    Cada sugestão traz evidência, confiança (0–1) e o YAML pronto para
+    confirmar (copiar para ``regras:`` sem o ``status: sugerida``).
+    """
+    declaradas = declaradas or {}
+    sensiveis = sensiveis or {}
+    chaves = chaves or {}
+    perfil, sugestoes = [], []
+
+    def sugerir(tabela, coluna, tipo, evidencia, confianca, regra_yaml):
+        sugestoes.append({
+            "tabela": tabela, "coluna": coluna, "tipo_sugerido": tipo,
+            "evidencia": evidencia, "confianca": round(float(confianca), 2),
+            "status": "HIPÓTESE — aguardando confirmação (não aplicada)",
+            "yaml_para_confirmar": yaml.safe_dump(
+                {"regras": [{**regra_yaml, "status": "sugerida"}]},
+                allow_unicode=True, sort_keys=False).strip(),
+        })
+
+    for nt, df in tabelas.items():
+        if df is None:
+            continue
+        colunas = [c for c in df.columns if not str(c).startswith("_")]
+        for coluna in colunas:
+            serie = df[coluna]
+            n = len(df)
+            nulos = int(serie.map(_vazio).sum()) if n else 0
+            preenchidos = serie[[not _vazio(v) for v in serie]]
+            unicos = int(preenchidos.nunique(dropna=True))
+            inferido = _tipo_inferido(serie)
+            declarado = (declaradas.get(nt, {}).get(coluna) or {})
+            numerica = pd.to_numeric(preenchidos, errors="coerce").dropna() \
+                if inferido.startswith(("numero", "inteiro")) else pd.Series(dtype=float)
+            datas = pd.to_datetime(preenchidos, errors="coerce", format="mixed").dropna() \
+                if inferido.startswith("data") else pd.Series(dtype="datetime64[ns]")
+            frequentes = preenchidos.astype(str).value_counts().head(3)
+            forma, cobertura_forma = _padrao_formato(preenchidos) \
+                if inferido in {"texto", "uf", "cep", "cpf", "email", "telefone"} else ("", 0.0)
+            perfil.append({
+                "tabela": nt, "coluna": coluna,
+                "significado_declarado": declarado.get("descricao") or "(não declarado)",
+                "tipo_declarado": declarado.get("tipo") or "(não declarado)",
+                "tipo_inferido": inferido + " (hipótese)",
+                "linhas": n, "nulos": nulos,
+                "preenchido_pct": round(100 * (1 - nulos / n), 1) if n else 0.0,
+                "unicos": unicos,
+                "cardinalidade_pct": round(100 * unicos / len(preenchidos), 1)
+                if len(preenchidos) else 0.0,
+                "minimo": (float(numerica.min()) if len(numerica)
+                           else str(datas.min().date()) if len(datas) else ""),
+                "maximo": (float(numerica.max()) if len(numerica)
+                           else str(datas.max().date()) if len(datas) else ""),
+                "padrao_formato": forma, "cobertura_padrao_pct": round(100 * cobertura_forma, 1),
+                "mais_frequentes": "(oculto por privacidade)" if coluna in sensiveis else
+                "; ".join(f"{v} ({c})" for v, c in frequentes.items()),
+                "possivel_chave": "sim (hipótese)" if n and nulos == 0 and unicos == n
+                else "não",
+            })
+            if n < 5:
+                continue
+            ja_chave = coluna in _lista(chaves.get(nt))
+            if nulos == 0 and not declarado.get("obrigatoria") and not ja_chave:
+                sugerir(nt, coluna, "obrigatoriedade",
+                        f"{n} de {n} linhas preenchidas (100%) nesta execução",
+                        0.7 if n < 100 else 0.9,
+                        {"id": f"{nt}.{coluna}.obrigatoriedade", "tipo": "obrigatoriedade",
+                         "tabela": nt, "coluna": coluna, "severidade": "alerta"})
+            if nulos == 0 and unicos == n and not ja_chave:
+                sugerir(nt, coluna, "unicidade (possível chave)",
+                        f"{unicos} valores distintos em {n} linhas, sem vazios",
+                        0.85,
+                        {"id": f"{nt}.{coluna}.unicidade", "tipo": "unicidade",
+                         "tabela": nt, "coluna": coluna, "severidade": "alerta"})
+            if 2 <= unicos <= 20 and len(preenchidos) >= 3 * unicos \
+                    and not declarado.get("valores") and coluna not in sensiveis:
+                valores = sorted(preenchidos.astype(str).unique())
+                sugerir(nt, coluna, "dominio",
+                        f"só {unicos} valores distintos em {len(preenchidos)} linhas: "
+                        + ", ".join(valores[:10]),
+                        0.75,
+                        {"id": f"{nt}.{coluna}.dominio", "tipo": "dominio", "tabela": nt,
+                         "coluna": coluna, "valores": valores, "severidade": "alerta"})
+            if len(numerica) >= 20 and declarado.get("minimo") is None \
+                    and declarado.get("maximo") is None and not ja_chave:
+                sugerir(nt, coluna, "faixa",
+                        f"valores observados entre {numerica.min():g} e {numerica.max():g} "
+                        f"em {len(numerica)} linhas (faixa observada, não regra de negócio)",
+                        0.5,
+                        {"id": f"{nt}.{coluna}.faixa", "tipo": "faixa", "tabela": nt,
+                         "coluna": coluna, "minimo": float(numerica.min()),
+                         "maximo": float(numerica.max()), "severidade": "alerta"})
+            if inferido in {"email", "cpf", "cep", "uf"} and not declarado.get("tipo"):
+                sugerir(nt, coluna, f"formato ({inferido})",
+                        f"≥95% dos valores seguem o formato de {inferido}",
+                        0.9,
+                        {"id": f"{nt}.{coluna}.formato", "tipo": "formato", "tabela": nt,
+                         "coluna": coluna,
+                         "padrao": dict(_PADROES)[inferido].pattern,
+                         "severidade": "alerta"})
+        # possíveis relacionamentos: coluna com nome de chave de outra tabela
+        for coluna in colunas:
+            for outra, df_outra in tabelas.items():
+                if outra == nt or df_outra is None or coluna not in df_outra.columns:
+                    continue
+                if coluna not in _lista(chaves.get(outra)):
+                    continue
+                valores = set(df[coluna].dropna().astype(str))
+                referencia = set(df_outra[coluna].dropna().astype(str))
+                if valores and len(valores & referencia) / len(valores) >= 0.9:
+                    sugerir(nt, coluna, "referencial",
+                            f"{len(valores & referencia)} de {len(valores)} valores "
+                            f"distintos existem em {outra}.{coluna} (chave declarada lá)",
+                            0.9,
+                            {"id": f"{nt}.{coluna}.referencial", "tipo": "referencial",
+                             "tabela": nt, "coluna": coluna, "tabela_referencia": outra,
+                             "coluna_referencia": coluna, "severidade": "alerta"})
+        # fórmula exata entre colunas numéricas: c = a * b ou c = a + b
+        numericas = [c for c in colunas
+                     if pd.api.types.is_numeric_dtype(df[c])
+                     and c not in _lista(chaves.get(nt))]
+        for alvo in numericas:
+            for a in numericas:
+                for b in numericas:
+                    if len({alvo, a, b}) < 3 or a >= b:
+                        continue
+                    base = df[[alvo, a, b]].dropna()
+                    if len(base) < 10:
+                        continue
+                    for simbolo, calculado in (("*", base[a] * base[b]),
+                                               ("+", base[a] + base[b])):
+                        if np.allclose(base[alvo], calculado, atol=0.01):
+                            sugerir(nt, alvo, "formula",
+                                    f"{alvo} = {a} {simbolo} {b} exato em "
+                                    f"{len(base)} de {len(base)} linhas",
+                                    0.95,
+                                    {"id": f"{nt}.{alvo}.formula", "tipo": "formula",
+                                     "tabela": nt, "coluna": alvo,
+                                     "expressao": f"{a} {simbolo} {b}",
+                                     "tolerancia": 0.01, "severidade": "alerta"})
+    # uma sugestão por (tabela, coluna, tipo)
+    vistos, unicas = set(), []
+    for s in sugestoes:
+        chave = (s["tabela"], s["coluna"], s["tipo_sugerido"])
+        if chave not in vistos:
+            vistos.add(chave)
+            unicas.append(s)
+    return perfil, sorted(unicas, key=lambda s: -s["confianca"])
+
+
+# ------------------------------------------------- contexto, auditoria, score
+def montar_qualidade(*, nome, esteira, tabelas, regras_aplicadas, regras_pendentes,
+                     violacoes, perfil, sugestoes, linhagem_etapas, catalogo,
+                     mascaramento, config, comando=None, responsavel=None,
+                     contagens=None, arquivos=None, historico_anterior=None) -> dict:
+    """Pacote único de qualidade que alimenta erros, governança, capa e score."""
+    bloqueios = [v for v in violacoes if v["severidade"] == "bloqueia"]
+    alertas = [v for v in violacoes if v["severidade"] == "alerta"]
+    linhas_rejeitadas = {(v["tabela"], v["_indice"]) for v in bloqueios
+                         if v["_indice"] is not None}
+    # quem chama conhece a quarentena legada (sem índice): ela também conta
+    total_rejeitadas = (contagens or {}).get("linhas_rejeitadas",
+                                             len(linhas_rejeitadas))
+    agora = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    registro = {
+        "executado_em_utc": agora, "nome": nome, "esteira": esteira,
+        "quem": responsavel or _quem(), "comando": comando or " ".join(sys.argv),
+        "versao_config": versao_config(config),
+        "regras_aplicadas": len(regras_aplicadas),
+        "hipoteses_pendentes": len(sugestoes) + len(regras_pendentes),
+        "violacoes_bloqueia": len(bloqueios), "violacoes_alerta": len(alertas),
+        "linhas_rejeitadas": total_rejeitadas,
+        **(contagens or {}),
+    }
+    return {
+        "nome": nome, "esteira": esteira, "registro": registro,
+        "violacoes": violacoes, "perfil": perfil, "sugestoes": sugestoes,
+        "regras_aplicadas": regras_aplicadas, "regras_pendentes": regras_pendentes,
+        "linhagem_etapas": linhagem_etapas, "catalogo": catalogo,
+        "mascaramento": mascaramento, "arquivos": arquivos or {},
+        "historico": list(historico_anterior or []) + [registro],
+        "resumo": {
+            "violacoes": len(violacoes), "bloqueia": len(bloqueios),
+            "alerta": len(alertas), "linhas_rejeitadas": total_rejeitadas,
+            "regras_aplicadas": len(regras_aplicadas),
+            "hipoteses_pendentes": len(sugestoes) + len(regras_pendentes),
+            "versao_config": registro["versao_config"],
+        },
+    }
+
+
+def _quem() -> str:
+    try:
+        return getpass.getuser()
+    except Exception:  # noqa: BLE001
+        return os.environ.get("USER") or "não informado"
+
+
+def gravar_auditoria_jsonl(caminho, qualidade: dict) -> Path:
+    """Anexa o registro da execução ao JSONL de auditoria (nunca reescreve)."""
+    caminho = Path(caminho)
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    with caminho.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({**qualidade["registro"],
+                             "resumo": qualidade["resumo"],
+                             "linhagem_etapas": qualidade["linhagem_etapas"],
+                             "arquivos": qualidade["arquivos"]},
+                            ensure_ascii=False, default=str) + "\n")
+    return caminho
+
+
+def ler_historico_jsonl(caminho, limite=50) -> list[dict]:
+    caminho = Path(caminho)
+    if not caminho.exists():
+        return []
+    linhas = [json.loads(l) for l in caminho.read_text(encoding="utf-8").splitlines()
+              if l.strip()]
+    return linhas[-limite:]
+
+
+def escrever_regras_sugeridas_yaml(caminho, sugestoes, regras_pendentes=None) -> Path:
+    """YAML das hipóteses: confirmar = copiar p/ a config sem 'status: sugerida'."""
+    caminho = Path(caminho)
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    cabecalho = (
+        "# REGRAS SUGERIDAS (hipóteses do perfilamento) — NADA aqui está aplicado.\n"
+        "# Para confirmar uma regra: copie o bloco para 'regras:' do projeto/fonte\n"
+        "# no YAML de configuração, apague a linha 'status: sugerida', ajuste a\n"
+        "# severidade (bloqueia/alerta) e rode de novo. Sem confirmação, a\n"
+        "# sugestão continua sendo só hipótese com evidência e confiança.\n\n")
+    blocos = []
+    for s in sugestoes:
+        blocos.append(f"# {s['tabela']}.{s['coluna']} — {s['tipo_sugerido']} "
+                      f"(confiança {s['confianca']:.2f})\n# Evidência: {s['evidencia']}\n"
+                      + s["yaml_para_confirmar"])
+    for regra in regras_pendentes or []:
+        blocos.append("# Declarada como sugerida na config (pendente de confirmação)\n"
+                      + yaml.safe_dump({"regras": [regra]}, allow_unicode=True,
+                                       sort_keys=False).strip())
+    caminho.write_text(cabecalho + ("\n\n".join(blocos) or "# Nenhuma hipótese nesta execução.")
+                       + "\n", encoding="utf-8")
+    return caminho
+
+
+def montar_catalogo(declaradas: dict, tabelas: dict) -> list[dict]:
+    """Catálogo: significado/tipo só quando declarados; resto é '(não declarado)'."""
+    catalogo = []
+    for nt, df in (tabelas or {}).items():
+        meta_tab = declaradas.get(nt) or {}
+        catalogo.append({
+            "Tabela": nt, "Coluna": "(tabela inteira)",
+            "Significado declarado": meta_tab.get("descricao") or "(não declarado)",
+            "Tipo declarado": meta_tab.get("papel") or "(não declarado)",
+            "Chave declarada": ", ".join(map(str, _lista(meta_tab.get("chave"))))
+            or "(não declarada)",
+            "Linhas": len(df) if df is not None else 0,
+        })
+        colunas = [c for c in (df.columns if df is not None else [])
+                   if not str(c).startswith("_")]
+        for coluna in colunas:
+            meta = (meta_tab.get("colunas") or {}).get(coluna) or {}
+            catalogo.append({
+                "Tabela": nt, "Coluna": coluna,
+                "Significado declarado": meta.get("descricao") or "(não declarado)",
+                "Tipo declarado": meta.get("tipo") or "(não declarado)",
+                "Chave declarada": "sim" if coluna in _lista(meta_tab.get("chave")) else "",
+                "Linhas": len(df) if df is not None else 0,
+            })
+    return catalogo
+
+
+def violacoes_legadas(erros_detalhados, duplicadas, sensiveis=None) -> list[dict]:
+    """Erros do tratamento legado (planilha) no formato único de violação."""
+    violacoes = []
+    for item in erros_detalhados or []:
+        problema = str(item.get("problema", ""))
+        tipo = ("obrigatoriedade" if "obrigatória" in problema or "ausente" in problema
+                else "faixa" if "faixa" in problema
+                else "dominio" if "lista" in problema else "formato")
+        violacoes.append({
+            "tabela": item.get("tabela", ""), "origem": item.get("arquivo", ""),
+            "linha": item.get("linha"), "chave": "", "coluna": item.get("campo", ""),
+            "valor": "(vazio)" if _vazio(item.get("valor_recebido"))
+            else mascarar_valor(item.get("valor_recebido"),
+                                (sensiveis or {}).get(item.get("campo")))
+            if item.get("campo") in (sensiveis or {})
+            else str(item.get("valor_recebido"))[:250],
+            "regra_id": f"{item.get('tabela')}.{item.get('campo')}.{tipo}",
+            "tipo_regra": tipo, "esperado": "regra declarada da coluna no YAML",
+            "severidade": "bloqueia", "rejeitada": True, "mensagem": problema,
+            "acao": ACAO_PADRAO[tipo], "detalhe": "", "_indice": None})
+    for nt, df in (duplicadas or {}).items():
+        if df is None or not len(df):
+            continue
+        for _, linha in df.iterrows():
+            violacoes.append({
+                "tabela": nt, "origem": linha.get("arquivo", ""),
+                "linha": linha.get("linha"), "chave": "", "coluna": "(chave)",
+                "valor": "cópia repetida", "regra_id": f"{nt}.chave.unicidade",
+                "tipo_regra": "unicidade", "esperado": "uma linha por chave declarada",
+                "severidade": "bloqueia", "rejeitada": True,
+                "mensagem": MENSAGEM_PADRAO["unicidade"],
+                "acao": ACAO_PADRAO["unicidade"], "detalhe": "", "_indice": None})
+    return violacoes

@@ -45,6 +45,20 @@ Guia rápido de uso, projeto novo e regra nova: [COMECE_AQUI](docs/COMECE_AQUI.m
 
 O [padrao de entregas](docs/padrao_entregas.md) e comum a todos os projetos, com dados reais ou ficticios: define as planilhas, o modelo Gold, os Parquets e o desenho/guia interativo de Power BI ou de modelagem relacional.
 
+## Regras, erros e governança (anti-adivinhação)
+
+Nas duas esteiras, só vale regra declarada na configuração ou confirmada
+por uma pessoa. O perfilamento das tabelas sugere regras com evidência e
+confiança (`<nome>_regras_sugeridas.yaml`), mas hipótese nunca é aplicada
+em silêncio. Cada execução entrega, além do relatório completo:
+`<nome>_relatorio_erros.xlsx` (humanizado: frase simples antes do detalhe
+técnico, linha a linha), `<nome>_governanca_rastreabilidade.xlsx` (de onde
+cada número veio: linhagem com hash/contagens, catálogo declarado, perfil,
+regras aplicadas e versão da config, hipóteses pendentes, mascaramento,
+histórico e auditoria), `<nome>_devolucao_erros.xlsx` para quem gerou a
+fonte e `<nome>_auditoria.jsonl`. Guia em linguagem simples:
+[`docs/regras_erros_governanca.md`](docs/regras_erros_governanca.md).
+
 ## Dependências
 
 No PowerShell, crie o ambiente e instale as dependências:

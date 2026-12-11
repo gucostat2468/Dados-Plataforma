@@ -328,7 +328,23 @@ def gerar_relatorios_analiticos_sql(
     validacoes = [(c["regra"], c["diferenca"], bool(c["ok"])) for c in reconciliacao.get("checagens", [])]
     resultado = {"tabelas": resultado_tabelas, "validacoes": validacoes,
                  "publicado": bool(reconciliacao.get("aprovado")), "bronze": {"arquivos": len(infos)}}
+    regras_sql = list(projeto_sql.get("regras") or []) + [
+        r for regra_tab in (projeto_sql.get("regras_tabelas") or {}).values()
+        for r in (regra_tab or {}).get("regras") or []]
+    from motor_lake.qualidade import eh_pendente as _eh_pendente
     contexto = {
+        "_qualidade": {
+            "resumo": {
+                "regras_aplicadas": sum(1 for r in regras_sql if not _eh_pendente(r)),
+                "hipoteses_pendentes": sum(1 for r in regras_sql if _eh_pendente(r)),
+                "bloqueia": sum(r.get("quarentena", 0) for r in resultado_tabelas.values()),
+                "alerta": 0, "versao_config": str(projeto_sql.get("versao_regras") or "hash da config"),
+            },
+            "arquivos": {"erros": f"{nome}_governanca_rastreabilidade.xlsx (abas 4 e 5)",
+                         "governanca": f"{nome}_governanca_rastreabilidade.xlsx",
+                         "devolucao": "aba 5 do relatório de governança"},
+            "violacoes": [],
+        },
         "nome": nome, "projeto": projeto, "resultado": resultado, "silver": silver,
         "quarentenas": quarentenas, "duplicadas": duplicadas, "erros_detalhados": erros_detalhados,
         "qualidade": qualidade, "de_paras": [], "dims": dims, "fatos": fatos,

@@ -24,6 +24,18 @@
 #   valores     lista dos valores permitidos (fora dela -> quarentena)
 #   minimo / maximo   faixa permitida para números (fora dela -> quarentena)
 #
+# REGRAS DECLARATIVAS (em <projeto> -> regras, ou tabelas -> <tabela> -> regras)
+#   Só vale regra declarada aqui ou confirmada: o perfilamento sugere hipóteses
+#   em <projeto>_regras_sugeridas.yaml, mas NUNCA aplica sem confirmação.
+#   tipos: obrigatoriedade | unicidade | dominio | faixa | formato (padrao regex)
+#          referencial (tabela_referencia/coluna_referencia) | comparacao
+#          formula (expressao: "quantidade * preco") | frescor (max_dias)
+#          volume (minimo_linhas/maximo_linhas) | condicional (quando/entao)
+#   severidade: bloqueia (linha sai da análise) | alerta (linha fica, sinalizada)
+#   mensagem/acao: texto leigo exibido no relatório de erros.
+#   status: sugerida -> hipótese pendente, NÃO é aplicada (confirmar = tirar a linha).
+#   Guia completo: docs/regras_erros_governanca.md
+#
 # DERIVADAS (em tabelas -> <tabela> -> derivadas): faixas a partir de um número
 #   classificacao: {coluna: nota, faixas: [{ate: 6, rotulo: Detrator}, ...]}
 #

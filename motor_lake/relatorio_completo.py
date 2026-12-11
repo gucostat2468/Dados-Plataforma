@@ -1651,10 +1651,19 @@ def _banner_score(lv, ws, linha, c, colunas=10):
     if score["quarentena"] or score["duplicadas"]:
         frase += (f" {br_int(score['quarentena'])} ficaram separadas para revisão e "
                   f"{br_int(score['duplicadas'])} eram duplicadas (detalhe no relatório de erros).")
+    qualidade = c.get("_qualidade") or {}
+    if qualidade:
+        resumo_q = qualidade.get("resumo") or {}
+        arquivos = qualidade.get("arquivos") or {}
+        frase += (f" Erros linha a linha: {arquivos.get('erros', 'relatório de erros')}; "
+                  f"de onde cada número veio: {arquivos.get('governanca', 'relatório de governança')}. "
+                  f"{resumo_q.get('regras_aplicadas', 0)} regra(s) declarada(s) aplicada(s); "
+                  f"{resumo_q.get('hipoteses_pendentes', 0)} hipótese(s) aguardando confirmação "
+                  f"(nenhuma aplicada sem confirmação).")
     ws.merge_range(linha, 0, linha, colunas - 1, frase,
                    lv.fmt("texto", bold=True, font_size=12, bg_color=fundo, font_color=NAVY,
                           indent=1, valign="vcenter"))
-    ws.set_row(linha, 34)
+    ws.set_row(linha, 52 if qualidade else 34)
     return linha + 2
 
 
@@ -2136,6 +2145,32 @@ def _qualidade_confianca(lv, c):
             {"Item": "Duplicadas removidas", "Quantidade": score["duplicadas"]},
         ])
         linha = lv.tabela(ws, linha + 1, cobertura, {"Quantidade": "inteiro"})
+    qualidade = c.get("_qualidade") or {}
+    if qualidade:
+        lv.faixa(ws, linha, "REGRAS: O QUE VALEU E O QUE É SÓ HIPÓTESE", 10)
+        resumo_q = qualidade.get("resumo") or {}
+        arquivos = qualidade.get("arquivos") or {}
+        regras_df = pd.DataFrame([
+            {"Item": "Regras declaradas aplicadas (só elas valem)",
+             "Quantidade": resumo_q.get("regras_aplicadas", 0)},
+            {"Item": "Problemas que tiraram linha da análise",
+             "Quantidade": resumo_q.get("bloqueia", 0)},
+            {"Item": "Alertas (linha continuou, vale conferir)",
+             "Quantidade": resumo_q.get("alerta", 0)},
+            {"Item": "Hipóteses aguardando confirmação (não aplicadas)",
+             "Quantidade": resumo_q.get("hipoteses_pendentes", 0)},
+            {"Item": "Versão da configuração/regras",
+             "Quantidade": resumo_q.get("versao_config", "")},
+            {"Item": "Arquivo de erros (linha a linha)",
+             "Quantidade": arquivos.get("erros", "")},
+            {"Item": "Arquivo de governança (de onde cada número veio)",
+             "Quantidade": arquivos.get("governanca", "")},
+            {"Item": "Arquivo de devolução (para quem gerou a fonte)",
+             "Quantidade": arquivos.get("devolucao", "")},
+        ])
+        linha = lv.tabela(ws, linha + 1, regras_df)
+        ws.set_column(0, 0, 58)
+        ws.set_column(1, 1, 52)
     ws.merge_range(linha, 0, linha, 9,
                    "O detalhe linha a linha do que ficou de fora, com arquivo, linha e ação recomendada, "
                    "está no relatório de erros. Corrija na fonte e rode de novo: a nota deve subir.",
@@ -2175,7 +2210,10 @@ def _como_ler(lv, c):
     pacote = pd.DataFrame([
         {"Arquivo": "Relatório completo (este)", "Para quê": "Decidir: visão executiva, análise descritiva, descobertas e tomada de decisão."},
         {"Arquivo": "Relatórios", "Para quê": "Conferir o número detalhado de cada relatório declarado."},
-        {"Arquivo": "Relatório de erros", "Para quê": "Corrigir a fonte: linha, campo, valor e ação recomendada."},
+        {"Arquivo": "Relatório de erros", "Para quê": "Corrigir a fonte: linha, campo, valor e ação recomendada, em linguagem simples."},
+        {"Arquivo": "Relatório de governança", "Para quê": "Saber de onde cada número veio, quais regras valeram e o que é só hipótese."},
+        {"Arquivo": "Devolução de erros", "Para quê": "Enviar a quem gerou os dados, para corrigir na origem."},
+        {"Arquivo": "Regras sugeridas (YAML)", "Para quê": "Hipóteses do perfilamento com evidência; só valem depois de confirmadas na configuração."},
         {"Arquivo": "Modelo", "Para quê": "Conferir fato/dimensões; no Power BI, use os arquivos Parquet da pasta modelo."},
         {"Arquivo": "Dados e qualidade (Silver)", "Para quê": "Conferência técnica das tabelas tratadas."},
     ])
@@ -2959,60 +2997,37 @@ def escrever_relatorio_erros(contexto, caminho):
                           "Ocorr\u00eancias": len(grupo)})
     df_resumo = pd.DataFrame(contagens, columns=["Tabela", "Campo", "Problema encontrado", "Ocorr\u00eancias"])
 
-    lv = Livro(caminho)
-    ws = lv.aba("1. Resumo", f"REGISTRO DE ERROS \u2014 {nome_exibicao(projeto, nome)}",
-                (f"Amostra de ate {contexto.get('_limite_amostra', 5000):,} linhas por tabela. Totais completos ficam no relatorio de governanca; valores pessoais sao ocultados."
-                 if contexto.get("_sql_governanca") else
-                 "Auditoria da qualidade na origem. Cada ocorrencia mantem arquivo, linha, campo e orientacao de correcao."),
-                10, [20] * 10)
-    total_dup = sum(len(df) for df in duplicadas.values())
-    total_erros = len(df_erros)
     total_quarentena = sum(len(df) for df in contexto.get("quarentenas", {}).values())
-    total_grafias = len(df_deparas)
-    total_atipicos = len(df_atipicos)
-    metricas = [(("Erros observados na amostra" if contexto.get("_sql_governanca") else "Erros de campo"), total_erros),
-        (("Duplicadas na amostra" if contexto.get("_sql_governanca") else "Linhas duplicadas"), total_dup),
-        (("Para revisão na amostra" if contexto.get("_sql_governanca") else "Separadas para revisão"), total_quarentena), ("Grafias padronizadas", total_grafias),
-                ("Possíveis valores atípicos", total_atipicos)]
-    for i, (rotulo, valor) in enumerate(metricas):
-        col = i * 2
-        ws.merge_range(3, col, 3, col + 1, rotulo,
-                       lv.fmt("texto", bold=True, bg_color=AZUL_CLARO, font_color=NAVY, align="center"))
-        ws.merge_range(4, col, 4, col + 1, "", lv.fmt("inteiro", bold=True, font_size=20,
-                       font_color=VERMELHO if valor else VERDE, align="center", border=0, bg_color="#F7F9FC"))
-        ws.write_number(4, col, valor, lv.fmt("inteiro", bold=True, font_size=20,
-                       font_color=VERMELHO if valor else VERDE, align="center", border=0, bg_color="#F7F9FC"))
-    lv.faixa(ws, 6, "OCORRÊNCIAS E ALERTAS POR TIPO", 10)
-    if len(df_resumo):
-        linha = lv.tabela(ws, 7, df_resumo, {"Ocorr\u00eancias": "inteiro"}, coluna=0)
-        ws.write(linha, 0, "Os detalhes por linha est\u00e3o nas abas seguintes. Grafias padronizadas aparecem separadas porque foram corrigidas automaticamente.", lv.nota)
-    else:
-        ws.write(7, 0, "Nenhum erro, duplicidade ou grafia corrigida foi encontrado nesta execu\u00e7\u00e3o.", lv.nota)
-
-    for nome_aba, titulo, dados, observacao in [
-        ("2. Erros por linha", "ERROS POR LINHA E CAMPO", df_erros,
-         "Falhas de convers\u00e3o, datas inv\u00e1lidas, campos obrigat\u00f3rios vazios, valores fora de faixa ou da lista permitida."),
-        ("3. Duplicadas", "LINHAS DUPLICADAS", df_duplicadas,
-         "Linhas repetidas pela mesma chave. A outra c\u00f3pia foi mantida na Silver; valores pessoais ficam ocultos."),
-        ("4. Grafias", "GRAFIAS PADRONIZADAS", df_deparas,
-         "Varia\u00e7\u00f5es de escrita unificadas automaticamente para facilitar agrupamentos e relat\u00f3rios."),
-        ("5. Alertas", "POSS\u00cdVEIS VALORES AT\u00cdPICOS", df_atipicos,
-         "Sinaliza\u00e7\u00e3o estat\u00edstica para revis\u00e3o. Um valor distante do padr\u00e3o pode ser leg\u00edtimo e permanece na an\u00e1lise."),
-    ]:
-        colunas = max(len(dados.columns), 4)
-        larguras = {
-            "2. Erros por linha": [18, 34, 13, 22, 30, 42, 38, 48],
-            "3. Duplicadas": [18, 34, 13, 22, 46] + [18] * max(len(dados.columns) - 5, 0),
-            "4. Grafias": [20, 24, 38, 38],
-            "5. Alertas": [20, 34, 13, 24, 20, 28, 62],
-        }.get(nome_aba, [22] * colunas)
-        aba = lv.aba(nome_aba, titulo, observacao, colunas, larguras)
-        if len(dados):
-            lv.tabela(aba, 3, dados, {"Linha na origem": "inteiro", "Ocorr\u00eancias": "inteiro"})
-            if nome_aba == "3. Duplicadas":
-                aba.freeze_panes(4, 5)
-        else:
-            aba.write(3, 0, "Nenhum registro nesta categoria nesta execu\u00e7\u00e3o.", lv.nota)
-    lv.wb.worksheets()[0].activate()
-    lv.salvar()
-    return caminho
+    # Um só relatório de erros para as duas esteiras (motor_lake/relatorios_qualidade).
+    from motor_lake.relatorios_qualidade import escrever_relatorio_erros_unificado
+    qualidade = contexto.get("_qualidade")
+    if not qualidade:
+        # caminho legado/amostral (SQL): violações a partir dos erros detalhados
+        violacoes = [{
+            "tabela": d["Tabela"], "origem": d["Arquivo"], "linha": d["Linha na origem"],
+            "chave": "", "coluna": d["Campo"], "valor": d["Valor recebido"],
+            "regra_id": f"{d['Tabela']}.{d['Campo']}", "tipo_regra": "obrigatoriedade"
+            if "obrigat" in str(d["Problema encontrado"]) else "faixa"
+            if "faixa" in str(d["Problema encontrado"]) else "dominio"
+            if "lista" in str(d["Problema encontrado"]) else "formato",
+            "esperado": d["Regra esperada"], "severidade": "bloqueia",
+            "rejeitada": True, "mensagem": d["Problema encontrado"],
+            "acao": d["Ação recomendada"], "detalhe": "", "_indice": None,
+        } for d in detalhes]
+        tabelas_res = (contexto.get("resultado") or {}).get("tabelas") or {}
+        qualidade = {"nome": nome, "violacoes": violacoes,
+                     "resumo": {"linhas_rejeitadas": total_quarentena,
+                                "alerta": len(df_atipicos)},
+                     "registro": {
+                         "linhas_recebidas": sum(r.get("linhas_bronze", 0)
+                                                 for r in tabelas_res.values()),
+                         "linhas_aproveitadas": sum(r.get("linhas_silver", 0)
+                                                    for r in tabelas_res.values())}}
+    tabelas_res = (contexto.get("resultado") or {}).get("tabelas") or {}
+    contagens = {
+        "linhas_recebidas": sum(r.get("linhas_bronze", 0) for r in tabelas_res.values()),
+        "linhas_aproveitadas": sum(r.get("linhas_silver", 0) for r in tabelas_res.values()),
+    }
+    return escrever_relatorio_erros_unificado(
+        qualidade, caminho, duplicadas=df_duplicadas, de_paras=df_deparas,
+        atipicos=df_atipicos, contagens=contagens, projeto=projeto)
