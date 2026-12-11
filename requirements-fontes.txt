@@ -1,0 +1,6 @@
+# Drivers opcionais das fontes (instale só o da sua fonte):
+#   pip install -r requirements-fontes.txt
+# PostgreSQL (psycopg2-binary) já vem no requirements.txt; SQLite é da stdlib.
+PyMySQL>=1.1
+pymongo>=4.6
+databricks-sqlalchemy>=2.0

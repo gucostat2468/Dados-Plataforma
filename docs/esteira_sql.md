@@ -142,3 +142,50 @@ O arquivo `.env.example` oferece campos vazios para credenciais locais de origen
 
 - [SQLAlchemy: dialects incluidos e externos](https://docs.sqlalchemy.org/en/21/dialects/)
 - [Databricks: SQLAlchemy dialect e autenticacao](https://docs.databricks.com/aws/en/dev-tools/sqlalchemy)
+
+## Relatório completo a partir de qualquer fonte (PostgreSQL, MySQL, SQLite, MongoDB, Databricks)
+
+Além da esteira ELT completa (`rodar_sql.py`, destino PostgreSQL), qualquer
+fonte declarada na seção `fontes` de `config/bancos.yaml` gera o **mesmo
+relatório completo da esteira de planilhas** — Visão Executiva com score e
+melhor caminho, Dashboard colorido, Indicadores, Tendências,
+Segmentos/Rankings, Cruzamentos/Distribuição, Análise Descritiva,
+Descobertas e Soluções, Tomada de Decisão, Qualidade e Confiança, Glossário
+e Preditiva quando declarada — pelo mesmo motor, sem duplicação:
+
+```powershell
+pip install -r requirements-fontes.txt   # só o driver da sua fonte
+python -m motor.relatorio_fonte --fonte loja_postgres
+python -m motor.relatorio_fonte --fonte loja_sqlite --saida relatorios
+```
+
+Como configurar, em linguagem simples:
+
+1. No `.env`, coloque a conexão (a credencial nunca vai no YAML):
+   `LOJA_PG_URL=postgresql://leitor:senha@host:5432/loja` — troque pelo
+   formato da sua fonte (`mysql://...`, `mongodb://...`, URL do Databricks
+   SQL). SQLite não precisa: informe `arquivo: dados/loja.db`.
+2. Em `config/bancos.yaml`, na seção `fontes`, declare `tipo`
+   (`postgresql`, `mysql`, `sqlite`, `mongodb` ou `databricks`),
+   `conexao_env` com o nome da variável, e as `tabelas` com papel
+   (`FATO`/`DIM`), `chave` e `coluna_data`. Exemplos de todas as fontes
+   estão comentados no próprio arquivo.
+3. Opcional: `analise.destaques/fluxo/qualidade/decisao` e
+   `privacidade.mascarar` funcionam igual ao projeto de planilha;
+   colunas de nome/e-mail/CPF/telefone são mascaradas automaticamente.
+4. Rode o comando. Saem `<fonte>_relatorio_completo.xlsx` e
+   `<fonte>_relatorio_erros.xlsx`, com linhagem (fonte, banco, schema,
+   tabela, linhas lidas) sem nenhuma credencial.
+
+A leitura é somente leitura (`SELECT`/`find` nas tabelas declaradas;
+consulta declarada precisa começar com SELECT/WITH). Use um usuário de
+banco só com permissão de leitura. O score de qualidade usa checagens reais
+da leitura: cobertura, completude, duplicidade de chave, obrigatórias,
+ligações fato→dimensão sem órfãs e frescor quando declarado
+(`analise.qualidade.frescor_max_dias`).
+
+Nível de prova desta versão: SQLite provado vivo de ponta a ponta;
+PostgreSQL/MySQL/Databricks/MongoDB com conector implementado e testes de
+interface com dublê fiel ao driver — homologação em servidor real de cada
+um continua sendo um passo de validação no ambiente do projeto (tipos,
+permissões e volume), como já dizia a seção "Suporte de bancos" acima.

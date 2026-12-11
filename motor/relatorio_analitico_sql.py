@@ -308,6 +308,8 @@ def gerar_relatorios_analiticos_sql(
         "objetivo_analise": projeto_sql.get("objetivo_analise") or projeto_sql.get("descricao") or nome,
         "perguntas_negocio": projeto_sql.get("perguntas_negocio") or [],
         "tabelas": tabelas_cfg, "modelo": modelo, "relatorios": definicoes_relatorios,
+        "analise": projeto_sql.get("analise") or {},
+        "privacidade": projeto_sql.get("privacidade") or {},
         "ml": projeto_sql.get("ml"),
     }
     origem = origem or {}
