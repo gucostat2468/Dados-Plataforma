@@ -155,7 +155,35 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
         "descricao_modelagem": projeto.get("descricao_modelagem"),
     }
     (pasta_dest / "manifesto.json").write_text(json.dumps(manifesto, ensure_ascii=False, indent=2), encoding="utf-8")
+    _embutir_dados(pasta_dest, manifesto)
     return pasta_dest / "index.html"
+
+
+def _embutir_dados(pasta_dest: Path, manifesto: dict) -> None:
+    """Embute manifesto + dados no index.html: o painel abre com dois cliques (file://),
+    sem servidor. Os JSON continuam ao lado para quem serve via HTTP/auditoria."""
+    embutido = {"manifesto": manifesto, "relatorios": {}, "mapa": {}, "fluxo": None}
+    for rel in manifesto.get("relatorios") or []:
+        arq = pasta_dest / rel["arquivo"]
+        if arq.exists():
+            embutido["relatorios"][rel["id"]] = json.loads(arq.read_text(encoding="utf-8"))
+    for camada in (manifesto.get("mapa") or {}).get("camadas") or []:
+        arq = pasta_dest / camada["arquivo"]
+        if arq.exists():
+            embutido["mapa"][camada["id"]] = json.loads(arq.read_text(encoding="utf-8"))
+    if manifesto.get("fluxo"):
+        arq = pasta_dest / manifesto["fluxo"]
+        if arq.exists():
+            embutido["fluxo"] = json.loads(arq.read_text(encoding="utf-8"))
+    corpo = json.dumps(embutido, ensure_ascii=False).replace("</", "<\\/")
+    html = (pasta_dest / "index.html").read_text(encoding="utf-8")
+    marcador = "<!--DADOS_EMBUTIDOS-->"
+    bloco = f"<script>window.__PAINEL_EMBUTIDO__ = {corpo};</script>"
+    if marcador in html:
+        html = html.replace(marcador, bloco)
+    else:
+        html = html.replace("</body>", bloco + "\n</body>")
+    (pasta_dest / "index.html").write_text(html, encoding="utf-8")
 
 
 def gerar_indice_paineis(raiz_lake: Path) -> Path:
