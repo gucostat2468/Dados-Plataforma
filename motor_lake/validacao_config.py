@@ -116,6 +116,30 @@ def validar_projetos(projetos) -> list[str]:
                 if fonte.get(campo) and not _ENV.match(str(fonte[campo])):
                     problemas.append(f"{cf}.{campo}: precisa ser o NOME da variável no .env "
                                      "(maiúsculas), nunca a senha/URL com segredo")
+        ml = projeto.get("ml") or {}
+        if not isinstance(ml, dict):
+            problemas.append(f"{base}.ml: precisa ser um mapa")
+        else:
+            for secao, obrigatorios in {
+                    "serie": ("tabela", "data", "valor"),
+                    "classificacao": ("alvo",),
+                    "segmentacao": ("tabela", "cliente", "data", "valor"),
+                    "anomalias": ("tabela", "data", "valor"),
+                    "texto": ("tabela", "coluna"),
+                    "monitoramento": ("tabela", "previsto", "realizado")}.items():
+                cfg_secao = ml.get(secao)
+                if cfg_secao is None:
+                    continue
+                if not isinstance(cfg_secao, dict):
+                    problemas.append(f"{base}.ml.{secao}: precisa ser um mapa")
+                    continue
+                for campo in obrigatorios:
+                    if not cfg_secao.get(campo):
+                        problemas.append(f"{base}.ml.{secao}.{campo}: obrigatório")
+            for campo in ("horizonte", "periodo"):
+                valor = (ml.get("serie") or {}).get(campo)
+                if valor is not None and (not isinstance(valor, int) or valor < 1):
+                    problemas.append(f"{base}.ml.serie.{campo}: inteiro >= 1")
         tabelas = projeto.get("tabelas")
         if not isinstance(tabelas, dict) or not tabelas:
             problemas.append(f"{base}.tabelas: projeto precisa declarar pelo menos uma tabela")

@@ -1,0 +1,3 @@
+# Machine Learning validado (aba 12): instale só se for usar previsão/classificação.
+# O núcleo da plataforma funciona sem isto; sem o scikit-learn, a aba avisa.
+scikit-learn>=1.4

@@ -223,6 +223,20 @@ def escrever_relatorio_erros_unificado(qualidade: dict, caminho, *,
          "no arquivo de devolução separado, pronto para enviar.",
          _devolucao_df(violacoes), "Nada para devolver: a fonte veio limpa."),
     ]
+    # Panorama dos modelos: lê o registro acumulativo (5_controle/registro_modelos.jsonl)
+    try:
+        from motor_lake import registro_modelos as _reg
+        _caminho_reg = _reg.caminho_registro(caminho, {"nome": q.get("nome")})
+        _panorama = _reg.panorama(_reg.ler_registro(_caminho_reg), q.get("nome"))
+    except Exception:  # noqa: BLE001 - governança sai mesmo sem registro de ML
+        _panorama, _caminho_reg = pd.DataFrame(), ""
+    abas.append(("10. Panorama dos Modelos", "QUAIS MODELOS FORAM TESTADOS — E QUAIS PASSARAM?",
+                 "Todos os modelos de Machine Learning testados neste projeto: aprovado, "
+                 "barrado, monitorando ou degradado, erro no backtest contra o baseline, "
+                 f"quando treinou e próxima revisão. Registro completo e acumulativo em "
+                 f"{_caminho_reg} (uma linha JSON por experimento; nunca sobrescreve).",
+                 _panorama, "Nenhum modelo registrado ainda para este projeto. "
+                             "Declare o bloco ml no YAML e rode a esteira."))
     for nome_aba, titulo_aba, contexto, dados, aviso in abas:
         colunas = max(len(dados.columns) if dados is not None else 0, 4)
         aba = lv.aba(nome_aba, titulo_aba, contexto, colunas,
@@ -338,6 +352,7 @@ def escrever_relatorio_governanca_unificado(qualidade: dict, caminho, *,
         {"Aba": "7. Privacidade", "Responde": "Quais dados pessoais foram escondidos (mascarados) nas entregas?"},
         {"Aba": "8. Histórico", "Responde": "Como esta execução se compara com as anteriores?"},
         {"Aba": "9. Auditoria", "Responde": "Quem rodou, quando, com qual comando e qual versão das regras?"},
+        {"Aba": "10. Panorama dos Modelos", "Responde": "Quais modelos de ML foram testados, quais foram aprovados ou barrados, com que erro e quando revisar?"},
     ])
     linha = lv.tabela(ws, linha + 1, leitura)
     ws.set_column(0, 0, 30)
