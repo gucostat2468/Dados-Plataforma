@@ -260,7 +260,7 @@ def cruzamentos(contexto, limite=4):
         for g in grupos:
             tabela[g] = tabela[g].map(rotulo_valor)
         tabela.columns = [_legivel(c) if c != "Participação" else c for c in tabela.columns]
-        saida.append({"titulo": regra.get("titulo") or _legivel(nome), "grupos": grupos,
+        saida.append({"relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome), "grupos": grupos,
                       "medida": medida, "formato": formatos.get(medida, "decimal"),
                       "tabela": tabela, "total": total,
                       "melhor": dados.iloc[0], "share_melhor": float(dados.iloc[0][medida] / total)})

@@ -28,9 +28,10 @@ VERDE, AMBAR, VERMELHO = "#548235", "#BF8F00", "#C00000"
 VERDE_CLARO, AZUL_DIM, LILAS, AMARELO_CLARO = "#E2EFDA", "#DDEBF7", "#F0E6FF", "#FFF4E5"
 TEXTO_SUAVE = "#605E5C"
 
-ABAS = ["1. Visão Executiva", "2. Indicadores", "3. Tendências", "4. Segmentos e Rankings",
-        "5. Cruzamentos e Distribuição", "6. Descobertas e Soluções",
-        "7. Qualidade e Confiança", "8. Como Ler e Glossário", "9. Inteligência Preditiva"]
+ABAS = ["1. Visão Executiva", "2. Dashboard", "3. Indicadores", "4. Tendências",
+        "5. Segmentos e Rankings", "6. Cruzamentos e Distribuição",
+        "7. Descobertas e Soluções", "8. Qualidade e Confiança",
+        "9. Como Ler e Glossário", "10. Inteligência Preditiva"]
 O_QUE_TEM = {
     "2. Qualidade": "o estado de cada coluna: preenchida, inválida, padronizada",
     "3. Descritiva": "média, mediana e a faixa do valor típico de cada número, com a leitura pronta",
@@ -45,7 +46,7 @@ O_QUE_TEM = {
     "11. Glossário": "os termos técnicos explicados",
     "12. ML explicativo": "dá para prever o alvo com o que temos? o veredito, o que mais pesa e como melhorar",
 }
-ABA_ML = "9. Inteligência Preditiva"
+ABA_ML = "10. Inteligência Preditiva"
 TIPOS_PESSOAIS = {"email", "telefone", "cpf"}
 PALAVRAS_PESSOAIS = {"nome", "email", "e_mail", "cpf", "telefone", "celular", "endereco", "rg", "whatsapp"}
 PALAVRAS_MOEDA = {"valor", "preco", "receita", "faturamento", "custo", "salario", "frete", "desconto",
@@ -1331,7 +1332,7 @@ def _curva_abc(c):
 
 
 def _grafico_aux(lv, ws, linha, coluna, titulo, categorias, series, tipo="line",
-                 formato="decimal", largura=720, altura=300):
+                 formato="decimal", largura=720, altura=300, pontos=None):
     """Gráfico nativo do Excel ligado a colunas auxiliares ocultas (editável)."""
     if not categorias or not series:
         return linha
@@ -1360,9 +1361,11 @@ def _grafico_aux(lv, ws, linha, coluna, titulo, categorias, series, tipo="line",
             "marker": {"type": "circle", "size": 5,
                        "fill": {"color": SERIE_GRAFICO[(j - 1) % len(SERIE_GRAFICO)]}},
         }
-        if tipo == "doughnut":
-            opcoes["points"] = [{"fill": {"color": SERIE_GRAFICO[i % len(SERIE_GRAFICO)]}}
-                                for i in range(len(categorias))]
+        if tipo == "doughnut" or pontos:
+            cores_pontos = pontos or [SERIE_GRAFICO[i % len(SERIE_GRAFICO)]
+                                      for i in range(len(categorias))]
+            opcoes["points"] = [{"fill": {"color": cor}, "border": {"color": BRANCO, "width": 1}}
+                                for cor in cores_pontos]
             opcoes["data_labels"] = {"percentage": True, "category": False,
                                      "font": {"size": 10, "bold": True, "color": BRANCO}}
         elif len(series) == 1 and len(categorias) <= 8 and tipo != "bar":
@@ -1387,6 +1390,247 @@ def _grafico_aux(lv, ws, linha, coluna, titulo, categorias, series, tipo="line",
                                 "moeda0" if formato == "moeda" else formato, "[$-416]#,##0.##")})
     ws.insert_chart(linha, coluna, grafico, {"x_offset": 4, "y_offset": 5})
     return linha + max(16, altura // 20)
+
+
+# ------------------------------------------------------------------ dashboard
+
+def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
+    """Gráfico nativo do painel, ligado a colunas auxiliares ocultas (editável)."""
+    from motor_lake.dashboards import FAMILIAS
+    tipo = painel["tipo"]
+    if tipo == "heatmap" or not painel["series"]:
+        return
+    categorias = painel["categorias"]
+    series = painel["series"]
+    col_cat = 30 + 10 * lv._charts_negocio
+    col_fim = col_cat + len(series) + (1 if tipo == "scatter" else 0)
+    lv._charts_negocio += 1
+    ws.set_column(col_cat, col_fim, None, None, {"hidden": True})
+    ws.write(linha, col_cat, "Categoria")
+    for idx, categoria in enumerate(categorias, start=1):
+        ws.write(linha + idx, col_cat, str(categoria))
+    if tipo == "scatter":
+        ws.write(linha, col_cat + 1, painel.get("eixo_x") or "x")
+        for idx, valor in enumerate(painel.get("valores_x") or [], start=1):
+            ws.write_number(linha + idx, col_cat + 1, float(valor))
+    for j, serie in enumerate(series, start=1):
+        col = col_cat + j + (1 if tipo == "scatter" else 0)
+        ws.write(linha, col, serie["nome"])
+        for idx, valor in enumerate(serie["valores"], start=1):
+            if valor is not None:
+                ws.write_number(linha + idx, col, float(valor))
+    n = len(categorias)
+    nome_aba = ws.get_name()
+
+    def montar(tipo_grafico, subtype=None):
+        opcoes = {"type": tipo_grafico}
+        if subtype:
+            opcoes["subtype"] = subtype
+        g = lv.wb.add_chart(opcoes)
+        g.show_hidden_data()
+        return g
+
+    def opcoes_serie(j, serie):
+        col = col_cat + j + (1 if tipo == "scatter" else 0)
+        op = {"name": serie["nome"],
+              "categories": [nome_aba, linha + 1, col_cat + (1 if tipo == "scatter" else 0),
+                             linha + n, col_cat + (1 if tipo == "scatter" else 0)],
+              "values": [nome_aba, linha + 1, col, linha + n, col],
+              "fill": {"color": serie["cor"]},
+              "line": ({"none": True} if tipo == "scatter" else
+                       {"color": serie["cor"], "width": 2.5,
+                        **({"dash_type": "dash"} if serie.get("tracejada") else {})}),
+              "marker": {"type": "circle", "size": 6 if tipo == "scatter" else 5,
+                         "fill": {"color": serie["cor"]},
+                         "border": {"color": BRANCO, "width": 1}},
+              "border": {"color": BRANCO, "width": 1}}
+        if serie.get("pontos"):
+            op["points"] = [{"fill": {"color": cor}, "border": {"color": BRANCO, "width": 1}}
+                            for cor in serie["pontos"]]
+        if tipo in ("pie", "doughnut"):
+            op["data_labels"] = {"percentage": True, "font": {"size": 10, "bold": True,
+                                                               "color": BRANCO}}
+        elif tipo == "bar" or (tipo == "column" and n <= 10) or (tipo == "column_line" and j == 1):
+            op["data_labels"] = {"value": True,
+                                 "num_format": FORMATO_EXCEL.get(
+                                     "moeda0" if painel["formato"] == "moeda" else painel["formato"],
+                                     "[$-416]#,##0"),
+                                 "position": "outside_end",
+                                 "font": {"size": 9, "color": NAVY}}
+        return op
+
+    if tipo == "column_line":
+        grafico = montar("column")
+        grafico.add_series(opcoes_serie(1, series[0]))
+        linha_g = montar("line")
+        linha_g.add_series(opcoes_serie(2, series[1]))
+        grafico.combine(linha_g)
+    elif tipo == "column_stacked":
+        grafico = montar("column", "stacked")
+        for j, serie in enumerate(series, start=1):
+            grafico.add_series(opcoes_serie(j, serie))
+    elif tipo == "scatter":
+        grafico = montar("scatter")
+        grafico.add_series(opcoes_serie(1, series[0]))
+    else:
+        grafico = montar(tipo)
+        for j, serie in enumerate(series, start=1):
+            grafico.add_series(opcoes_serie(j, serie))
+    if tipo == "doughnut":
+        grafico.set_hole_size(52)
+    grafico.set_title({"name": painel["pergunta"],
+                       "name_font": {"size": 12, "bold": True, "color": NAVY}})
+    legenda = len(series) > 1 or tipo in ("pie", "doughnut")
+    grafico.set_legend({"none": not legenda, "position": "bottom",
+                        "font": {"size": 9, "color": TEXTO_SUAVE}})
+    grafico.set_size({"width": largura, "height": altura})
+    grafico.set_chartarea({"border": {"color": BORDA, "width": 0.75}, "fill": {"color": BRANCO}})
+    grafico.set_plotarea({"border": {"none": True}, "fill": {"color": BRANCO}})
+    if tipo not in ("pie", "doughnut"):
+        fmt_eixo = FORMATO_EXCEL.get("moeda0" if painel["formato"] == "moeda"
+                                     else painel["formato"], "[$-416]#,##0")
+        grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
+                            "num_format": fmt_eixo, "reverse": tipo == "bar",
+                            **({"min": painel["eixo_min"], "max": painel["eixo_max"]}
+                               if tipo == "bar" and painel.get("eixo_max") else {}),
+                            "name": painel.get("eixo_y") if tipo != "bar" else None,
+                            "name_font": {"size": 9, "color": TEXTO_SUAVE},
+                            "num_font": {"size": 9, "color": TEXTO_SUAVE}})
+        fmt_x = FORMATO_EXCEL.get("moeda0" if painel.get("formato_x") == "moeda"
+                                  else painel.get("formato_x") or painel["formato"],
+                                  "[$-416]#,##0")
+        grafico.set_x_axis({**({"min": painel["eixo_min"], "max": painel["eixo_max"]}
+                               if tipo == "bar" and painel.get("eixo_max") else {}),
+                            "num_font": {"size": 9, "color": TEXTO_SUAVE},
+                            "num_format": fmt_x if tipo in ("bar", "scatter") else "General",
+                            "name": painel.get("eixo_x") if tipo in ("bar", "scatter") else None,
+                            "name_font": {"size": 9, "color": TEXTO_SUAVE},
+                            "label_position": "low"})
+    ws.insert_chart(linha, coluna, grafico, {"x_offset": 4, "y_offset": 4})
+
+
+def _tabela_painel(lv, ws, linha, coluna, colunas_painel, painel):
+    """Tabela de apoio compacta do painel: zebra suave, total, barras de dados/mapa de calor."""
+    from motor_lake.dashboards import FAMILIAS
+    df = painel["tabela"]
+    if df is None or not len(df):
+        return linha
+    cor_familia, fundo = FAMILIAS[painel["familia"]]
+    tipos = painel["tipos_tabela"] or {}
+    # limita colunas exibidas ao espaço do painel (tabela horizontal já vem enxuta)
+    mostrar = df.iloc[:, :max(2, colunas_painel)] if painel["orientacao"] == "horizontal" else df
+    cab = lv.fmt("texto", bold=True, font_size=9, bg_color=cor_familia, font_color=BRANCO,
+                 align="center", valign="vcenter", text_wrap=True)
+    ws.set_row(linha, 30)
+    for j, nome in enumerate(mostrar.columns):
+        ws.write(linha, coluna + j, str(nome), cab)
+    for i, registro in enumerate(mostrar.itertuples(index=False), start=1):
+        rotulo = str(registro[0])
+        eh_total = rotulo.lower().startswith("total")
+        ws.set_row(linha + i, 17)
+        for j, (nome, valor) in enumerate(zip(mostrar.columns, registro)):
+            tipo = tipos.get(nome, "texto" if isinstance(valor, str) or valor is None else "decimal")
+            extra = {"font_size": 9, "bold": eh_total or j == 0,
+                     "bg_color": fundo if eh_total else ("#F7F9FC" if i % 2 == 0 else BRANCO)}
+            if j == 0 and painel["series"] and painel["series"][0].get("pontos") \
+                    and i - 1 < len(painel["series"][0]["pontos"]) and not eh_total:
+                extra["font_color"] = painel["series"][0]["pontos"][i - 1]
+            fmt = lv.fmt(tipo, **extra)
+            if tipo != "texto" and _num(valor) is not None:
+                ws.write_number(linha + i, coluna + j, float(valor), fmt)
+            elif valor is None or (not isinstance(valor, str) and pd.isna(valor)):
+                ws.write_blank(linha + i, coluna + j, None, fmt)
+            else:
+                ws.write(linha + i, coluna + j, str(valor), fmt)
+    ultima = linha + len(mostrar)
+    if painel.get("barra_dados") and painel["barra_dados"] in mostrar.columns and len(mostrar) > 1:
+        j = list(mostrar.columns).index(painel["barra_dados"])
+        ws.conditional_format(linha + 1, coluna + j, ultima - 1, coluna + j,
+                              {"type": "data_bar", "bar_color": cor_familia})
+    if painel.get("mapa_calor") and len(mostrar.columns) > 2:
+        ws.conditional_format(linha + 1, coluna + 1, ultima, coluna + len(mostrar.columns) - 2,
+                              {"type": "3_color_scale", "min_color": "#EAF1FA",
+                               "mid_color": "#7FB3D5", "max_color": "#1F3864"})
+        limiar = painel.get("mapa_calor_limiar")
+        if limiar:
+            from xlsxwriter.utility import xl_rowcol_to_cell
+            celula = xl_rowcol_to_cell(linha + 1, coluna + 1)
+            ws.conditional_format(linha + 1, coluna + 1, ultima,
+                                  coluna + len(mostrar.columns) - 2,
+                                  {"type": "formula", "criteria": f"={celula}>={limiar}",
+                                   "format": lv.wb.add_format({"font_color": BRANCO,
+                                                                "bold": True})})
+    return ultima + 1
+
+
+def _dashboard(lv, c):
+    from motor_lake.dashboards import FAMILIAS, montar_paineis
+    projeto = c["projeto"]
+    ws = lv.aba(ABAS[1], f"DASHBOARD — {nome_exibicao(projeto, c['nome'])}",
+                "Cada painel responde uma pergunta: gráfico, leitura em uma frase e a tabela "
+                "com os números. A mesma categoria tem sempre a mesma cor.", 12, [15] * 12)
+    ws.freeze_panes(3, 0)
+    ws.print_area(0, 0, 400, 11)
+    resultado = montar_paineis(c, c.get("_analise"))
+    c["_dashboard"] = resultado
+    linha = _banner_score(lv, ws, 3, c, colunas=12)
+    paineis = resultado["paineis"]
+    if not paineis:
+        ws.merge_range(linha, 0, linha + 2, 11,
+                       "Declare dimensões, medidas e períodos nos relatórios do projeto para "
+                       "gerar os painéis automaticamente.", lv.nota)
+        return
+    i = 0
+    while i < len(paineis):
+        painel = paineis[i]
+        if painel["largura"] == "inteira":
+            linha = _painel_na_grade(lv, ws, linha, 0, 12, painel, largura=1340)
+            i += 1
+        else:
+            fim = _painel_na_grade(lv, ws, linha, 0, 6, painel, largura=660)
+            if i + 1 < len(paineis) and paineis[i + 1]["largura"] != "inteira":
+                fim = max(fim, _painel_na_grade(lv, ws, linha, 6, 6, paineis[i + 1],
+                                                largura=660))
+                i += 2
+            else:
+                i += 1
+            linha = fim
+    if resultado["ausencias"]:
+        lv.faixa(ws, linha, "GRÁFICOS QUE NÃO ENTRARAM — E POR QUÊ", 12)
+        for j, texto in enumerate(resultado["ausencias"]):
+            ws.merge_range(linha + 1 + j, 0, linha + 1 + j, 11, f"• {texto}", lv.nota)
+            ws.set_row(linha + 1 + j, 26)
+        linha += len(resultado["ausencias"]) + 2
+    ws.merge_range(linha, 0, linha, 11,
+                   "Como ler as cores: a cor identifica a categoria (a mesma em todo o relatório) "
+                   "e a faixa colorida identifica a família da análise — azul tendência, roxo ranking, "
+                   "teal participação, laranja composição, verde/vermelho fluxo, rosa dispersão, "
+                   "âmbar qualidade. Nenhuma informação depende só da cor: há sempre rótulo e número.",
+                   lv.nota)
+    ws.set_row(linha, 38)
+
+
+def _painel_na_grade(lv, ws, linha, coluna, colunas_painel, painel, largura):
+    from motor_lake.dashboards import FAMILIAS
+    cor_familia, fundo = FAMILIAS[painel["familia"]]
+    ws.merge_range(linha, coluna, linha, coluna + colunas_painel - 1, painel["pergunta"],
+                   lv.fmt("texto", bold=True, font_size=12, bg_color=cor_familia,
+                          font_color=BRANCO, indent=1, valign="vcenter"))
+    ws.set_row(linha, 26)
+    altura_grafico = 0
+    if painel["tipo"] != "heatmap":
+        _grafico_painel(lv, ws, linha + 1, coluna, painel, largura=largura, altura=300)
+        altura_grafico = 16
+    linha_leitura = linha + 1 + altura_grafico
+    ws.merge_range(linha_leitura, coluna, linha_leitura + 1, coluna + colunas_painel - 1,
+                   f"Leitura: {painel['leitura']}",
+                   lv.fmt("texto", font_size=10, bg_color=fundo, font_color=NAVY,
+                          indent=1, valign="vcenter", text_wrap=True))
+    ws.set_row(linha_leitura, 24)
+    ws.set_row(linha_leitura + 1, 24)
+    fim = _tabela_painel(lv, ws, linha_leitura + 2, coluna, colunas_painel, painel)
+    return fim + 1
+
 
 
 def _banner_score(lv, ws, linha, c, colunas=10):
@@ -1502,16 +1746,27 @@ def _visao_executiva(lv, c):
                 [(_legivel(t["medida"]), [float(v) for v in serie.values])],
                 "line", t["formato"], largura=700, altura=300))
         if ranks:
+            from motor_lake.dashboards import RegistroCores
+            registro = RegistroCores()
+            for rk in ranks[:4]:
+                registro.cores(rk["tabela"].iloc[:10, 0].astype(str).tolist())
             r = ranks[0]
             tab = r["tabela"].head(10)
             tipo = "doughnut" if len(tab) <= 6 else "bar"
+            categorias = tab.iloc[:, 0].astype(str).tolist()
             fim = max(fim, _grafico_aux(
                 lv, ws, linha, 5, f"{r['titulo']} — participação" if tipo == "doughnut"
                 else f"{r['titulo']} — maiores",
-                tab.iloc[:, 0].astype(str).tolist(),
+                categorias,
                 [(_legivel(r["medida"]), tab.iloc[:, 1].astype(float).tolist())],
-                tipo, r["formato"], largura=620, altura=300))
-        linha = fim + 1
+                tipo, r["formato"], largura=620, altura=300,
+                pontos=registro.cores(categorias)))
+        ws.merge_range(fim, 0, fim, 9,
+                       "Resumo visual: o painel completo, com pizza, empilhados, dispersão, "
+                       "tabelas de apoio e a leitura de cada gráfico, está na aba 2. Dashboard. "
+                       "A mesma categoria tem sempre a mesma cor em todo o relatório.", lv.nota)
+        ws.set_row(fim, 30)
+        linha = fim + 2
     perguntas = projeto.get("perguntas_negocio") or []
     if perguntas:
         lv.faixa(ws, linha, "PERGUNTAS QUE ESTE RELATÓRIO RESPONDE", 10)
@@ -1560,7 +1815,7 @@ def _rankings_extra(lv, c, ws, linha):
 
 def _cruzamentos_distribuicao(lv, c):
     projeto = c["projeto"]
-    ws = lv.aba(ABAS[4], f"CRUZAMENTOS E DISTRIBUIÇÃO — {nome_exibicao(projeto, c['nome'])}",
+    ws = lv.aba(ABAS[5], f"CRUZAMENTOS E DISTRIBUIÇÃO — {nome_exibicao(projeto, c['nome'])}",
                 "Combinações que mais pesam, formato dos números e fluxo de entrada e saída.",
                 10, [26, 18, 18, 18, 18, 18, 18, 18, 18, 18])
     ws.freeze_panes(3, 0)
@@ -1614,7 +1869,7 @@ def _cruzamentos_distribuicao(lv, c):
 
 def _insights_negocio(lv, c):
     projeto = c["projeto"]
-    ws = lv.aba(ABAS[5], f"DESCOBERTAS E SOLUÇÕES — {nome_exibicao(projeto, c['nome'])}",
+    ws = lv.aba(ABAS[6], f"DESCOBERTAS E SOLUÇÕES — {nome_exibicao(projeto, c['nome'])}",
                 "O que aconteceu, por que pode ter acontecido (hipótese, não causa provada) e o que fazer.",
                 10, [30, 15, 30, 15, 30, 15, 18, 15, 15, 15])
     ws.freeze_panes(3, 0)
@@ -1652,7 +1907,7 @@ def _insights_negocio(lv, c):
 
 def _qualidade_confianca(lv, c):
     projeto = c["projeto"]
-    ws = lv.aba(ABAS[6], f"QUALIDADE E CONFIANÇA — {nome_exibicao(projeto, c['nome'])}",
+    ws = lv.aba(ABAS[7], f"QUALIDADE E CONFIANÇA — {nome_exibicao(projeto, c['nome'])}",
                 "Dá para confiar nestes números? A nota, de onde ela vem e o que ficou de fora.",
                 10, [30, 15, 30, 15, 20, 15, 20, 15, 15, 15])
     ws.freeze_panes(3, 0)
@@ -1700,7 +1955,7 @@ GLOSSARIO_LEIGO = [
 
 def _como_ler(lv, c):
     projeto = c["projeto"]
-    ws = lv.aba(ABAS[7], f"COMO LER ESTE RELATÓRIO — {nome_exibicao(projeto, c['nome'])}",
+    ws = lv.aba(ABAS[8], f"COMO LER ESTE RELATÓRIO — {nome_exibicao(projeto, c['nome'])}",
                 "Glossário em linguagem simples, o que é cada arquivo do pacote e os limites da análise.",
                 10, [30, 15, 40, 15, 20, 15, 20, 15, 15, 15])
     ws.freeze_panes(3, 0)
@@ -2320,10 +2575,11 @@ def escrever_relatorio_completo(contexto, caminho):
         contexto["resultado"]["aviso_analise"] = f"{type(erro).__name__}: {erro}"
     lv = Livro(caminho)
     _visao_executiva(lv, contexto)
-    _negocio(lv, contexto, "indicadores", ABAS[1], "INDICADORES DO NEGÓCIO")
-    _, ws_t, linha_t = _negocio(lv, contexto, "tendencias", ABAS[2], "TENDÊNCIAS E EVOLUÇÃO")
+    _dashboard(lv, contexto)
+    _negocio(lv, contexto, "indicadores", ABAS[2], "INDICADORES DO NEGÓCIO")
+    _, ws_t, linha_t = _negocio(lv, contexto, "tendencias", ABAS[3], "TENDÊNCIAS E EVOLUÇÃO")
     _comparativos_tendencia(lv, contexto, ws_t, linha_t)
-    _, ws_s, linha_s = _negocio(lv, contexto, "segmentos", ABAS[3], "SEGMENTOS E RANKINGS")
+    _, ws_s, linha_s = _negocio(lv, contexto, "segmentos", ABAS[4], "SEGMENTOS E RANKINGS")
     _rankings_extra(lv, contexto, ws_s, linha_s)
     _cruzamentos_distribuicao(lv, contexto)
     _insights_negocio(lv, contexto)

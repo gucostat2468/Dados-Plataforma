@@ -115,7 +115,7 @@ def test_descobertas_fato_hipotese_recomendacao(tmp_path):
     caminho = tmp_path / "completo.xlsx"
     escrever_relatorio_completo(contexto, caminho)
     livro = load_workbook(caminho)
-    assert livro.sheetnames[:3] == ["1. Visão Executiva", "2. Indicadores", "3. Tendências"]
+    assert livro.sheetnames[:3] == ["1. Visão Executiva", "2. Dashboard", "3. Indicadores"]
     assert len(livro["1. Visão Executiva"]._charts) >= 2  # dashboard
     textos = [str(c.value) for aba in livro.worksheets for linha in aba.iter_rows()
               for c in linha if c.value]

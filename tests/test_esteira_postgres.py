@@ -285,13 +285,14 @@ def test_relatorio_completo_contem_somente_analise_de_negocio(tmp_path: Path):
 
     workbook = load_workbook(caminho, read_only=False)
     assert workbook.sheetnames == [
-        "1. Visão Executiva", "2. Indicadores", "3. Tendências", "4. Segmentos e Rankings",
-        "5. Cruzamentos e Distribuição", "6. Descobertas e Soluções",
-        "7. Qualidade e Confiança", "8. Como Ler e Glossário", "9. Inteligência Preditiva",
+        "1. Visão Executiva", "2. Dashboard", "3. Indicadores", "4. Tendências",
+        "5. Segmentos e Rankings", "6. Cruzamentos e Distribuição",
+        "7. Descobertas e Soluções", "8. Qualidade e Confiança",
+        "9. Como Ler e Glossário", "10. Inteligência Preditiva",
     ]
-    assert len(workbook["3. Tendências"]._charts) == 2
-    assert len(workbook["3. Tendências"]._charts[1].ser) == 2
-    assert workbook["4. Segmentos e Rankings"]._charts
+    assert len(workbook["4. Tendências"]._charts) == 2
+    assert len(workbook["4. Tendências"]._charts[1].ser) == 2
+    assert workbook["5. Segmentos e Rankings"]._charts
     assert "Estrela" not in " ".join(workbook.sheetnames)
 
 
@@ -476,7 +477,7 @@ def test_ano_em_tendencia_e_exibido_sem_decimal(tmp_path: Path):
     caminho = tmp_path / "relatorio_ano.xlsx"
     escrever_relatorio_completo(contexto, caminho)
 
-    aba = load_workbook(caminho, data_only=True)["3. Tendências"]
+    aba = load_workbook(caminho, data_only=True)["4. Tendências"]
     linha_ano = next(linha for linha in range(1, aba.max_row + 1)
                      if aba.cell(linha, 1).value == 2019)
     assert aba.cell(linha_ano, 1).number_format == "[$-416]#,##0"  # pt-BR explícito
