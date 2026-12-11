@@ -89,3 +89,29 @@ def test_painel_de_arquivo_incorpora_guia_relacional(tmp_path):
 
     assert manifesto["star_schema"] == "projeto_relacional_guia_modelagem.html"
     assert (painel.parent / manifesto["star_schema"]).is_file()
+
+
+def test_painel_embute_dados_para_abrir_com_dois_cliques(tmp_path):
+    gold = tmp_path / "3_gold" / "loja"
+    (gold / "_painel").mkdir(parents=True)
+    (gold / "_painel" / "por_estado.json").write_text(json.dumps({
+        "agrupar_por": ["uf"],
+        "medidas": [{"nome": "receita", "formato": "moeda"}],
+        "linhas": [{"uf": "SP", "receita": 100.0}],
+    }), encoding="utf-8")
+    projeto = {"descricao": "Loja", "relatorios": {
+        "por_estado": {"titulo": "Receita por estado", "medidas": {"receita": {"soma": "valor"}}}}}
+    painel = gerar_painel("loja", projeto, tmp_path)
+    html = painel.read_text(encoding="utf-8")
+    assert "__PAINEL_EMBUTIDO__" in html
+    assert '"uf": "SP"' in html
+    assert "Ã" not in html.split("Não consegui")[0][-200:]  # sem mojibake no texto visível
+    assert "Sem internet, os gráficos não desenham" in html
+
+
+def test_star_schema_tem_busca_zoom_e_impressao():
+    from motor_lake.star_schema_html import MODELO_HTML
+    assert 'id="busca"' in MODELO_HTML
+    assert 'id="zoom-mais"' in MODELO_HTML
+    assert "@media print" in MODELO_HTML
+    assert "Fato = o que aconteceu" in MODELO_HTML

@@ -215,7 +215,7 @@ MODELO_HTML = r"""<!doctype html>
   .aba { display: none; } .aba.ativa { display: block; }
   .barra { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
   .barra label { color: var(--suave); font-size: 13px; }
-  select, .barra button, .copiar { font: inherit; font-size: 13px; padding: 6px 10px; border: 1px solid var(--borda);
+  select, .barra button, .barra input, .copiar { font: inherit; font-size: 13px; padding: 6px 10px; border: 1px solid var(--borda);
                                    border-radius: 6px; background: #fff; cursor: pointer; color: var(--texto); }
   select:hover, .barra button:hover, .copiar:hover { border-color: var(--azul); }
   .legenda { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--suave); margin: 0 0 8px; }
@@ -270,6 +270,15 @@ MODELO_HTML = r"""<!doctype html>
   .conceito .passo h2 { font-size: 15px; }
   .mini { width: 100%; max-width: 380px; height: auto; display: block; margin: 4px auto 8px; }
   .mini.larga { max-width: 560px; }
+  .rel:hover path.linha { stroke-width: 4.5; }
+  .card:focus { outline: none; } .card:focus .corpo { stroke: var(--azul); stroke-width: 2.5; }
+  @media print {
+    nav, .barra { display: none !important; }
+    .aba { display: block !important; page-break-before: always; }
+    .aba:first-of-type { page-break-before: avoid; }
+    .tela, .lado { height: auto; min-height: 480px; }
+    body { background: #fff; }
+  }
 </style>
 </head>
 <body>
@@ -289,6 +298,11 @@ MODELO_HTML = r"""<!doctype html>
       <select id="estrela"></select>
       <button type="button" id="organizar">Organizar de novo</button>
       <button type="button" id="ajustar">Caber na tela</button>
+      <button type="button" id="zoom-menos" aria-label="Diminuir zoom">−</button>
+      <button type="button" id="zoom-mais" aria-label="Aumentar zoom">+</button>
+      <label for="busca">Buscar:</label>
+      <input id="busca" type="search" placeholder="tabela ou coluna, ex.: cliente" aria-label="Buscar tabela ou coluna">
+      <span class="nota" id="busca-resultado" role="status"></span>
       <span class="nota">Arraste as tabelas · roda do mouse = zoom · arraste o fundo = mover · clique numa tabela ou linha</span>
     </div>
     <div class="legenda">
@@ -510,6 +524,21 @@ svg.addEventListener("wheel", e => {
 }, {passive: false});
 sel.addEventListener("change", () => { selecionada = null; relSel = null; organizar(); });
 document.getElementById("organizar").addEventListener("click", organizar);
+const zoomBotao = f => { const r = svg.getBoundingClientRect(), px = r.width / 2, py = r.height / 2;
+  const k = Math.min(Math.max(vista.k * f, 0.2), 3);
+  vista = {k, x: px - (px - vista.x) * k / vista.k, y: py - (py - vista.y) * k / vista.k}; aplicarVista(); };
+document.getElementById("zoom-mais").addEventListener("click", () => zoomBotao(1.25));
+document.getElementById("zoom-menos").addEventListener("click", () => zoomBotao(1 / 1.25));
+document.getElementById("busca").addEventListener("input", e => {
+  const termo = e.target.value.trim().toLocaleLowerCase("pt-BR");
+  const saida = document.getElementById("busca-resultado");
+  if (!termo) { selecionada = null; relSel = null; saida.textContent = ""; desenhar(); return; }
+  const achada = D.tabelas.find(t => visiveis.includes(t.nome) &&
+    (t.nome.toLocaleLowerCase("pt-BR").includes(termo) || t.colunas.some(c => c.nome.toLocaleLowerCase("pt-BR").includes(termo))));
+  if (achada) { selecionada = achada.nome; relSel = null; saida.textContent = "→ " + achada.nome; }
+  else { saida.textContent = "nada encontrado com esse nome"; }
+  desenhar();
+});
 document.getElementById("ajustar").addEventListener("click", caber);
 window.addEventListener("resize", caber);
 
