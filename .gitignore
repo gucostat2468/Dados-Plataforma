@@ -1,5 +1,36 @@
+# Segredos e ambiente local
 .env
+.env.*
+!.env.example
 .venv/
+venv/
+
+# Python e ferramentas
 __pycache__/
 *.py[cod]
+.pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Dados e saídas geradas pela plataforma
+# Os dados não vão para o Git; as regras, o código e a documentação sim.
+datalake/**
+!datalake/**/
+!datalake/**/_LEIA_ME.txt
+!datalake/**/.gitkeep
+dados/
+saida/
+saídas/
+
+# Travas e temporários de editores/planilhas
+.~lock.*#
+~$*
+*.tmp
+*.temp
+
+# Sistema operacional
+.DS_Store
+Thumbs.db
+Desktop.ini
