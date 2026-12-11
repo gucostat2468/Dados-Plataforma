@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from motor_lake import config as cfg
+from motor_lake.dicionario_dax import escrever_dicionario, montar_catalogo
 
 
 def gerar_guia(nome, projeto, dims, fatos, calendario, relatorios, pasta_gold_final, caminho_md):
@@ -28,6 +29,18 @@ def gerar_guia(nome, projeto, dims, fatos, calendario, relatorios, pasta_gold_fi
                 linhas.append(f"- `{nd}[{sk}]` (1) → (*) `{nf}[{sk}]`")
         if fcfg.get("data") and len(calendario):
             linhas.append(f"- `dim_calendario[data]` (1) → (*) `{nf}[data]`")
+
+    # dicionário DAX completo do projeto (.md para ler, .dax para colar)
+    catalogo = montar_catalogo(nome, projeto, dims, fatos, calendario)
+    arquivos = escrever_dicionario(catalogo, Path(caminho_md).parent, nome)
+    linhas += ["", "## Dicionário DAX completo", "",
+               f"{catalogo['oficiais']} medidas oficiais geradas do modelo publicado"
+               + (f" e {catalogo['sugestoes']} sugestão(ões) a confirmar." if catalogo["sugestoes"] else "."),
+               f"- Ler e buscar: `{arquivos['md'].name}` (nome leigo, o que responde, formato, exemplo e cuidado)",
+               f"- Colar no Power BI: `{arquivos['dax'].name}` (só medidas oficiais)",
+               "- No desenho interativo (`_star_schema.html`), aba **Dicionário DAX**: busca, filtro por família e copiar com um clique.",
+               "", "Medidas por família:"]
+    linhas += [f"- {familia}: {qtd}" for familia, qtd in catalogo["contagem_por_familia"].items()]
 
     Path(caminho_md).write_text("\n".join(linhas) + "\n", encoding="utf-8")
     return Path(caminho_md)

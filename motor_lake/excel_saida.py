@@ -17,6 +17,7 @@ Os números são exatamente os mesmos dos JSON do painel e dos .parquet do model
 """
 
 from datetime import datetime
+from pathlib import Path
 
 import pandas as pd
 
@@ -270,6 +271,37 @@ def escrever_livro_modelo(dims, fatos, calendario, projeto, caminho):
             ws.write(i, 4, liga, e.quebra)
         for j, largura in enumerate([22, 26, 44, 10, 60]):
             ws.set_column(j, j, largura)
+
+        # aba do dicionário DAX completo (mesmo catálogo do .md/.dax e do HTML)
+        from motor_lake.dicionario_dax import montar_catalogo
+        nome_projeto = Path(caminho).stem.removesuffix("_modelo")
+        catalogo = montar_catalogo(nome_projeto, projeto, dims, fatos, calendario)
+        ws_dax = livro.add_worksheet("Dicionário DAX")
+        _pagina(ws_dax, "Dicionário DAX")
+        ws_dax.set_tab_color(NAVY)
+        ws_dax.merge_range(0, 0, 0, 6, "Dicionário DAX — todas as medidas deste projeto", e.titulo)
+        ws_dax.set_row(0, 32)
+        ws_dax.write(1, 0, f"{catalogo['oficiais']} medidas oficiais geradas do modelo publicado"
+                           + (f" e {catalogo['sugestoes']} sugestão(ões) a confirmar (marcadas, não usar sem declarar a regra)."
+                              if catalogo["sugestoes"] else ".")
+                           + " Cole o DAX em Ferramentas de tabela → Nova medida.", e.texto)
+        cab_dax = ["Família", "Medida", "O que responde", "DAX (copiar)", "Formato", "Exemplo de leitura", "Cuidado"]
+        for j, c in enumerate(cab_dax):
+            ws_dax.write(3, j, c, e.cab)
+        for i, m in enumerate(catalogo["medidas"], start=4):
+            ws_dax.write(i, 0, m["familia"], e.topo)
+            ws_dax.write(i, 1, m["nome"] + (" ⚠️ sugestão" if m["status"] != "oficial" else ""), e.quebra)
+            ws_dax.write(i, 2, m["responde"], e.quebra)
+            ws_dax.write(i, 3, m["dax"], e.quebra)
+            ws_dax.write(i, 4, m["formato"], e.topo)
+            ws_dax.write(i, 5, m["exemplo"], e.quebra)
+            ws_dax.write(i, 6, m["armadilha"], e.quebra)
+            ws_dax.set_row(i, 42)
+        ws_dax.freeze_panes(4, 0)
+        if catalogo["medidas"]:
+            ws_dax.autofilter(3, 0, 3 + len(catalogo["medidas"]), 6)
+        for j, largura in enumerate([24, 34, 44, 62, 14, 44, 44]):
+            ws_dax.set_column(j, j, largura)
 
         for nome, _, _, _, df in tabelas:
             if len(df) > LIMITE_LINHAS_EXCEL:

@@ -118,22 +118,26 @@ def gerar_diagrama_e_dax(
   </g>
 </svg>"""
 
-    dax_blocks = []
-    if fatos:
-        f0 = fatos[0]
-        dax_blocks.append(("Total de Registros", f"Total de Registros = COUNTROWS('{f0}')"))
-        for col in tabelas[f0]["colunas"]:
-            if any(p in col.lower() for p in ("valor", "receita", "total", "salario", "frete", "mrr", "custo")):
-                dax_blocks.append((f"Total ({col})", f"Total {col} = SUM('{f0}'[{col}])"))
-                dax_blocks.append((f"Média ({col})", f"Média {col} = AVERAGE('{f0}'[{col}])"))
-                break
-
+    from motor_lake.dicionario_dax import escrever_dicionario, montar_catalogo_sql
+    catalogo = montar_catalogo_sql(nome_banco, gold_info)
+    escrever_dicionario(catalogo, pasta_gold, nome_banco)
+    familias = sorted({m["familia"] for m in catalogo["medidas"]})
     dax_html = "".join(
-        f'<div class="dax-card"><div class="dax-head"><strong>{html.escape(n)}</strong>'
+        f'<div class="dax-card{" sugestao" if m["status"] != "oficial" else ""}" '
+        f'data-familia="{html.escape(m["familia"], quote=True)}" '
+        f'data-busca="{html.escape((m["nome"] + " " + m["responde"] + " " + m["dax"]).lower(), quote=True)}">'
+        f'<div class="dax-familia">{html.escape(m["familia"])}'
+        f'{" · ⚠️ sugestão a confirmar" if m["status"] != "oficial" else ""}</div>'
+        f'<div class="dax-head"><strong>{html.escape(m["nome"])}</strong>'
         f'<button onclick="copiar({i}, this)">📋 Copiar DAX</button></div>'
-        f'<pre id="dax-{i}">{html.escape(c)}</pre></div>'
-        for i, (n, c) in enumerate(dax_blocks)
+        f'<p><b>Responde:</b> {html.escape(m["responde"])}</p>'
+        f'<pre id="dax-{i}">{html.escape(m["dax"])}</pre>'
+        f'<p class="nota"><b>Formato:</b> {html.escape(m["formato"])} · <b>Depende de:</b> {html.escape(m["dependencias"])}</p>'
+        f'<p class="nota"><b>Exemplo:</b> {html.escape(m["exemplo"])}</p>'
+        f'<p class="nota"><b>Cuidado:</b> {html.escape(m["armadilha"])}</p></div>'
+        for i, m in enumerate(catalogo["medidas"])
     )
+    opcoes_familia = "".join(f"<option>{html.escape(f)}</option>" for f in familias)
 
     selo_cls = "selo-ok" if reconciliacao["aprovado"] else "selo-err"
     selo_txt = (
@@ -159,6 +163,11 @@ def gerar_diagrama_e_dax(
     .dax-head {{ display: flex; justify-content: space-between; align-items: center; }}
     button {{ background: #1F3864; color: #FFF; border: none; border-radius: 5px; padding: 5px 10px; cursor: pointer; font-size: 11px; font-weight: 600; }}
     pre {{ background: #F3F2F1; padding: 10px; border-radius: 6px; font-size: 12px; overflow-x: auto; }}
+    .dax-familia {{ font-size: 11px; font-weight: 700; text-transform: uppercase; color: #2E7D7A; }}
+    .dax-card.sugestao {{ border-left: 5px solid #F0B429; }}
+    .nota {{ color: #605E5C; font-size: 12px; }}
+    .barra {{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }}
+    .barra input, .barra select {{ font: inherit; padding: 7px 10px; border: 1px solid #C8C6C4; border-radius: 6px; }}
   </style>
 </head>
 <body>
@@ -168,7 +177,13 @@ def gerar_diagrama_e_dax(
     <div style="font-size:13px;color:#605E5C;">Gerado em {datetime.now().strftime("%d/%m/%Y %H:%M")} · {len(fatos)} FATO(s) · {len(dims)} DIM(s) · {len(rels)} relacionamento(s) · Pasta Parquet: <code>datalake_sql/{html.escape(nome_banco)}/02_gold/modelo/</code></div>
   </header>
   <section>{svg}</section>
-  <section><h2>Medidas DAX Prontas</h2><div class="dax-grid">{dax_html}</div></section>
+  <section><h2>Dicionário DAX completo</h2>
+    <p>{catalogo["oficiais"]} medidas oficiais geradas do modelo publicado. Também em
+    <code>{html.escape(nome_banco)}_dicionario_dax.md</code> e <code>{html.escape(nome_banco)}_medidas.dax</code>, nesta pasta.</p>
+    <div class="barra"><label>Buscar: <input id="dax-busca" type="search" placeholder="ex.: participação, ano anterior"></label>
+    <label>Família: <select id="dax-familia"><option value="">Todas</option>{opcoes_familia}</select></label>
+    <span class="nota" id="dax-contagem"></span></div>
+    <div class="dax-grid">{dax_html}</div></section>
   <script>
     function copiar(i, btn) {{
       navigator.clipboard.writeText(document.getElementById("dax-" + i).textContent).then(() => {{
@@ -176,6 +191,21 @@ def gerar_diagrama_e_dax(
         setTimeout(() => btn.textContent = "📋 Copiar DAX", 1500);
       }});
     }}
+    function filtrarDax() {{
+      const termo = document.getElementById("dax-busca").value.trim().toLowerCase();
+      const familia = document.getElementById("dax-familia").value;
+      let visiveis = 0;
+      document.querySelectorAll(".dax-card").forEach(card => {{
+        const mostra = (!familia || card.dataset.familia === familia) &&
+          (!termo || card.dataset.busca.includes(termo));
+        card.hidden = !mostra;
+        if (mostra) visiveis++;
+      }});
+      document.getElementById("dax-contagem").textContent = visiveis + " medida(s)";
+    }}
+    document.getElementById("dax-busca").addEventListener("input", filtrarDax);
+    document.getElementById("dax-familia").addEventListener("change", filtrarDax);
+    filtrarDax();
   </script>
 </body>
 </html>

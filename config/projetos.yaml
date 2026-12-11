@@ -112,6 +112,9 @@
 #     descritiva: {omitir: [eventos]}  # capítulos da aba Análise Descritiva
 #     decisao: {recomendacao: "...", nao_fazer: ["..."], revisao_dias: 60}
 #                                      # aba Tomada de Decisão (opcional)
+#     metas: {"Total Valor total (Vendas)": 100000}
+#                                      # meta declarada -> medida DAX oficial + atingimento
+#                                      # (sem declarar, o dicionário DAX só sugere)
 # =====================================================================
 
 
