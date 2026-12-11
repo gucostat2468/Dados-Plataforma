@@ -120,7 +120,11 @@ def montar_modelo(contexto):
             situacao, pct = _situacao(sem_par, len(df))
             relacoes.append({"fato": nf, "dim": "dim_calendario", "col_fato": "data", "col_dim": "data",
                              "sem_par": sem_par, "pct": pct, "situacao": situacao})
-    return {"tabelas": tabelas, "relacoes": relacoes}
+    from motor_lake.dicionario_dax import montar_catalogo
+    catalogo = montar_catalogo(contexto.get("nome", ""), projeto, dims, fatos,
+                               calendario if tem_calendario else None,
+                               silver=contexto.get("silver"))
+    return {"tabelas": tabelas, "relacoes": relacoes, "dax": catalogo}
 
 
 def _pasta_modelo(caminho, nome):
@@ -270,6 +274,11 @@ MODELO_HTML = r"""<!doctype html>
   .conceito .passo h2 { font-size: 15px; }
   .mini { width: 100%; max-width: 380px; height: auto; display: block; margin: 4px auto 8px; }
   .mini.larga { max-width: 560px; }
+  .dax-grade { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
+  .dax-card { background: #fff; border: 1px solid var(--borda); border-radius: 10px; padding: 14px 16px; }
+  .dax-card h3 { margin: 0 0 4px; color: var(--navy); font-size: 15px; }
+  .dax-card .familia { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--teal); }
+  .dax-card.sugestao { border-left: 5px solid #F0B429; }
   .rel:hover path.linha { stroke-width: 4.5; }
   .card:focus { outline: none; } .card:focus .corpo { stroke: var(--azul); stroke-width: 2.5; }
   @media print {
@@ -289,6 +298,7 @@ MODELO_HTML = r"""<!doctype html>
 <nav role="tablist">
   <button role="tab" aria-selected="true" data-aba="desenho">Desenho</button>
   <button role="tab" aria-selected="false" data-aba="pbi">Como montar no Power BI</button>
+  <button role="tab" aria-selected="false" data-aba="dax">Dicionário DAX</button>
   <button role="tab" aria-selected="false" data-aba="entenda">Entenda o modelo</button>
 </nav>
 <main>
@@ -318,6 +328,7 @@ MODELO_HTML = r"""<!doctype html>
     </div>
   </section>
   <section class="aba guia" id="pbi"></section>
+  <section class="aba guia" id="dax"></section>
   <section class="aba guia" id="entenda"></section>
 </main>
 <script>
@@ -604,7 +615,7 @@ const passos = [
     <pre>${dax.map(esc).join("\n")}</pre>
     <p class="nota"><b>SUM ou AVERAGE?</b> Some o que faz sentido somar (dinheiro, quantidade). Nota, NPS, tempo e preço usam <b>média</b>: somar 3 notas 5 dá 15, que não é nota de nada.</p>
     <button class="copiar" type="button" data-texto="${esc(dax.join("\n"))}">Copiar todas</button>
-    <p class="nota">As medidas completas deste projeto (com filtros, percentuais e explicação linha a linha) estão no arquivo <b>${esc(D.projeto)}_guia_power_bi.md</b>, na mesma pasta deste desenho.</p>`],
+    <p class="nota">O catálogo completo de medidas deste projeto está na aba <b>Dicionário DAX</b> desta página (busca, filtro por família e copiar com um clique) e nos arquivos <b>${esc(D.projeto)}_dicionario_dax.md</b> e <b>${esc(D.projeto)}_medidas.dax</b>, na mesma pasta deste desenho.</p>`],
   ["Conferir se o modelo está certo", `
     <ol class="cliques"><li>Crie uma página de relatório → visual <span class="botao-pbi">Cartão</span> → arraste a medida <b>Linhas ...</b> de cada fato. Os números têm que ser:</li></ol>
     <table><tr><th>Medida</th><th>Tem que dar</th></tr>${fatos.map(f => `<tr><td>Linhas ${esc(f.nome.replace(/^fato_/, ""))}</td><td><b>${fmt(f.linhas)}</b></td></tr>`).join("")}</table>
@@ -624,6 +635,43 @@ document.addEventListener("click", e => {
   const fim = ok => { b.textContent = ok ? "Copiado ✓" : "Selecione e Ctrl+C"; setTimeout(() => b.textContent = b.dataset.texto.includes("\n") ? "Copiar todas" : "Copiar", 1600); };
   (navigator.clipboard ? navigator.clipboard.writeText(b.dataset.texto) : Promise.reject()).then(() => fim(true), () => fim(false));
 });
+
+// ------------------------------------------------------------------ dicionário DAX
+const catalogoDax = D.dax || {medidas: [], oficiais: 0, sugestoes: 0, contagem_por_familia: {}};
+const familiasDax = [...new Set(catalogoDax.medidas.map(m => m.familia))];
+document.getElementById("dax").innerHTML = `
+  <p class="nota"><b>${catalogoDax.oficiais} medidas oficiais</b> geradas do modelo publicado${catalogoDax.sugestoes ? ` e <b>${catalogoDax.sugestoes} sugestão(ões) a confirmar</b> (marcadas, não usar sem declarar a regra)` : ""}.
+  No Power BI: <span class="botao-pbi">Ferramentas de tabela</span> → <span class="botao-pbi">Nova medida</span> → cole o DAX e ajuste o formato sugerido.</p>
+  <div class="barra">
+    <label for="dax-busca">Buscar:</label>
+    <input id="dax-busca" type="search" placeholder="ex.: participação, ano anterior, turnover" aria-label="Buscar medida DAX">
+    <label for="dax-familia">Família:</label>
+    <select id="dax-familia"><option value="">Todas</option>${familiasDax.map(f => `<option>${esc(f)}</option>`).join("")}</select>
+    <span class="nota" id="dax-contagem" role="status"></span>
+  </div>
+  <div class="dax-grade" id="dax-grade"></div>`;
+function desenharDax() {
+  const termo = document.getElementById("dax-busca").value.trim().toLocaleLowerCase("pt-BR");
+  const familia = document.getElementById("dax-familia").value;
+  const itens = catalogoDax.medidas.filter(m =>
+    (!familia || m.familia === familia) &&
+    (!termo || (m.nome + " " + m.responde + " " + m.dax).toLocaleLowerCase("pt-BR").includes(termo)));
+  document.getElementById("dax-contagem").textContent = `${itens.length} medida(s)`;
+  document.getElementById("dax-grade").innerHTML = itens.map(m => `
+    <article class="dax-card${m.status !== "oficial" ? " sugestao" : ""}">
+      <div class="familia">${esc(m.familia)}${m.status !== "oficial" ? " · ⚠️ sugestão a confirmar" : ""}</div>
+      <h3>${esc(m.nome)}</h3>
+      <p><b>Responde:</b> ${esc(m.responde)}</p>
+      <pre>${esc(m.dax)}</pre>
+      <button class="copiar" type="button" data-texto="${esc(m.dax)}">Copiar DAX</button>
+      <p class="nota"><b>Formato:</b> ${esc(m.formato)} · <b>Depende de:</b> ${esc(m.dependencias)}</p>
+      <p class="nota"><b>Exemplo:</b> ${esc(m.exemplo)}</p>
+      <p class="nota"><b>Cuidado:</b> ${esc(m.armadilha)}</p>
+    </article>`).join("") || `<p class="nota">Nenhuma medida com esse nome. Tente outra palavra.</p>`;
+}
+document.getElementById("dax-busca").addEventListener("input", desenharDax);
+document.getElementById("dax-familia").addEventListener("change", desenharDax);
+desenharDax();
 
 // ------------------------------------------------------------------ entenda o modelo
 const estrelaSvg = (raios, titulo) => {
