@@ -217,6 +217,16 @@ def validar_projetos(projetos) -> list[str]:
             if not zonas.get("medida"):
                 problemas.append(f"{base}.zonas.medida: zonas precisam declarar a medida")
             _checar_faixas(problemas, f"{base}.zonas.faixas", zonas.get("faixas"))
+        privacidade = projeto.get("privacidade") or {}
+        if privacidade:
+            if not isinstance(privacidade, dict):
+                problemas.append(f"{base}.privacidade: precisa ser um mapa")
+            else:
+                if "mascarar_automatico" in privacidade and \
+                        not isinstance(privacidade["mascarar_automatico"], bool):
+                    problemas.append(f"{base}.privacidade.mascarar_automatico: true ou false")
+                if "mascarar" in privacidade and not isinstance(privacidade["mascarar"], list):
+                    problemas.append(f"{base}.privacidade.mascarar: precisa ser lista de colunas")
         eventos = projeto.get("eventos")
         if eventos is not None and not isinstance(eventos, (str, list, dict)):
             problemas.append(f"{base}.eventos: precisa ser caminho, lista ou mapa de herança")

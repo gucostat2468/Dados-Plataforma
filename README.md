@@ -18,6 +18,7 @@ datalake/
 Coloque uma planilha ou arquivo compatível na raiz de `1_bronze/`. Antes da publicação, a descoberta percorre as abas, linhas e colunas. Depois organiza fontes soltas em subpastas candidatas usando o nome do arquivo. Sufixos mensais com ano podem ser agrupados, por exemplo `Vendas_2026_jan` em `vendas_2026`; nomes de ondas como `Nps_Anglo_Onda1` permanecem separados. Cópias idênticas só são removidas quando o SHA-256 confere, e ficam registradas no controle.
 
 ```powershell
+python lake.py validar            # confere os YAMLs de configuração sem rodar
 python lake.py descobrir          # inventário, erros e organização das fontes
 python lake.py rodar todos        # valida e processa os projetos configurados
 python lake.py rodar aurora_crm   # processa um projeto
@@ -39,6 +40,8 @@ python rodar_sql.py --banco treino_erp --tabelas vendas,clientes,produtos
 ```
 
 Cada execucao grava Bronze versionado, Parquet Silver/Gold e entrega dois Excel: um relatorio executivo/analitico e outro de governanca/rastreabilidade, com erros, regras, linhagem, reconciliacao e historico. Estatisticas do primeiro usam uma amostra limitada; reconciliacoes e contagens operacionais usam o conjunto completo. O segundo inclui um JSON para auditoria automatizada. O projeto SQL publicado tambem entra no indice do painel web e recebe um dashboard com seus indicadores Gold. O exemplo de banco de treino e criado por `python criar_banco_treino.py`.
+
+Guia rápido de uso, projeto novo e regra nova: [COMECE_AQUI](docs/COMECE_AQUI.md).
 
 O [padrao de entregas](docs/padrao_entregas.md) e comum a todos os projetos, com dados reais ou ficticios: define as planilhas, o modelo Gold, os Parquets e o desenho/guia interativo de Power BI ou de modelagem relacional.
 
@@ -62,3 +65,7 @@ python -m pytest -q
 ```
 
 Os testes usam dados sintéticos pequenos e pastas temporárias; eles não precisam de banco externo nem de dados reais. Os dados gerados em `datalake/`, `dados/` e `saida/` não são versionados: o Git guarda código, regras, documentação e amostras sintéticas documentadas.
+
+## Dados sintéticos e privacidade
+
+`python gerador_sintetico.py varejo --linhas 1000 --semente 42 --sujeiras` recria dados de treino multi-domínio (varejo, nps, rh, supermercado) sem dado real e de forma reproduzível. O mascaramento de colunas sensíveis (CPF/e-mail/telefone/nome) nas saídas publicadas é opcional por projeto, via bloco `privacidade` no `config/projetos.yaml`; detalhes no [COMECE_AQUI](docs/COMECE_AQUI.md).
