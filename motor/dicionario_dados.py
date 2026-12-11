@@ -29,24 +29,28 @@ DESCRICOES_PADRAO = {
 }
 
 
-def _descrever_coluna(nome_tab: str, tipo_tab: str, col: str, pk_tab: str, fks_tab: dict[str, str]) -> tuple[str, str]:
+def _descrever_coluna(nome_tab: str, tipo_tab: str, col: str, pk_tab: str | list[str], fks_tab: dict[str, str]) -> tuple[str, str]:
     """Retorna (papel, descricao_humana) de uma coluna na camada Gold."""
-    if col == pk_tab:
+    pks = set(pk_tab) if isinstance(pk_tab, (list, tuple, set)) else {pk_tab}
+    if col in pks:
         papel = "PK"
         if col.startswith("sk_"):
             return papel, f"Chave primária substituta (Surrogate Key) da tabela {nome_tab} usada nos relacionamentos do Power BI."
         return papel, f"Chave primária da tabela {nome_tab}."
     if col in fks_tab:
+        if tipo_tab == "TABELA":
+            return "Chave relacionada", f"Relaciona {nome_tab}.{col} com {fks_tab[col]}; confirme a cardinalidade no modelo de consumo."
         return "FK", f"Chave estrangeira ligada à dimensão {fks_tab[col]} (padrão Kimball: -1 representa 'Não informado')."
     if col in DESCRICOES_PADRAO:
-        return "Atributo" if tipo_tab == "DIM" else "Métrica / Atributo", DESCRICOES_PADRAO[col]
+        return "Atributo" if tipo_tab in {"DIM", "TABELA"} else "Métrica / Atributo", DESCRICOES_PADRAO[col]
     if col.startswith("id_"):
         return "Chave Natural", f"Identificador original vindo do sistema de origem ({col})."
     if any(p in col for p in ("valor", "preco", "receita", "custo", "salario", "frete", "mrr", "lucro", "bonus")):
         return "Métrica (R$)", f"Valor monetário padronizado ({col.replace('_', ' ')})."
     if any(p in col for p in ("data", "dt_", "atualizado", "criado")):
         return "Data / Hora", f"Carimbo temporal padronizado ({col.replace('_', ' ')})."
-    return ("Atributo" if tipo_tab == "DIM" else "Métrica / Atributo"), f"Campo analítico '{col.replace('_', ' ')}' da tabela {nome_tab}."
+    papel = "Atributo" if tipo_tab in {"DIM", "TABELA"} else "Métrica / Atributo"
+    return papel, f"Campo de dados '{col.replace('_', ' ')}' da tabela {nome_tab}."
 
 
 def _montar_catalogo_estruturado(
@@ -88,15 +92,21 @@ def _montar_catalogo_estruturado(
             desc_tab = "Dimensão de calendário contínua gerada automaticamente para inteligência de tempo no Power BI (+ linha -1)."
         elif meta["tipo"] == "DIM":
             desc_tab = f"Dimensão descritiva originada de {origem_str} com chave substituta {meta['pk']} e linha -1 ('Não informado')."
-        else:
+        elif meta["tipo"] == "FATO":
             desc_tab = f"Tabela Fato analítica originada de {origem_str} com integridade referencial garantida (0 órfãos)."
+        else:
+            desc_tab = f"Tabela relacional originada de {origem_str}, preservada na Gold sem classificação como fato ou dimensão."
+        desc_tab = meta.get("descricao") or desc_tab
+        regra_neg = meta.get("regra_negocio") or regra_neg
+        if meta.get("grao"):
+            desc_tab = f"{desc_tab} Grao declarado: {meta['grao']}"
 
         tabelas_doc.append({
             "tabela": nome_tab,
             "tipo": meta["tipo"],
             "linhas": int(meta["linhas"]),
             "qtd_colunas": len(meta["colunas"]),
-            "pk": meta["pk"],
+            "pk": ", ".join(map(str, meta["pk"])) if isinstance(meta["pk"], (list, tuple)) else str(meta["pk"]),
             "origem": origem_str,
             "regra_negocio": regra_neg,
             "quarentena": int(res_sil.get("linhas_quarentena", 0)),
@@ -105,8 +115,15 @@ def _montar_catalogo_estruturado(
 
         tipos_orig_tab = mapa_tipos_origem.get(tab_sil, {})
         fks_tab = fks_por_fato.get(nome_tab, {})
+        metadados_col = meta.get("metadados_colunas") or {}
         for col in meta["colunas"]:
             papel, desc_col = _descrever_coluna(nome_tab, meta["tipo"], col, meta["pk"], fks_tab)
+            declarado = metadados_col.get(normalizar_nome(col), {})
+            if declarado:
+                papel = str(declarado.get("uso_analitico", papel)).replace("_", " ").title()
+                desc_col = str(declarado.get("descricao", desc_col))
+                desc_col += (f" Semantica: {declarado.get('semantica')}. "
+                             f"Uso analitico: {declarado.get('uso_analitico')}.")
             tipo_dado = "bigint (SK)" if col.startswith("sk_") else tipos_orig_tab.get(col, "padronizado (SQL)")
             colunas_doc.append({
                 "tabela": nome_tab,
@@ -120,6 +137,7 @@ def _montar_catalogo_estruturado(
 
     return {
         "banco": nome_banco,
+        "modelo_analitico": gold_info.get("modelo_analitico", "estrela"),
         "gerado_em": datetime.now().strftime("%d/%m/%Y %H:%M"),
         "tabelas": tabelas_doc,
         "colunas": colunas_doc,
@@ -132,7 +150,7 @@ def _escrever_markdown(cat: dict, dest: Path) -> Path:
     linhas = [
         f"# Dicionário de Dados — {cat['banco']}",
         "",
-        f"> Gerado automaticamente em **{cat['gerado_em']}** · Camada Gold (Star Schema + Parquet Power BI).",
+        f"> Gerado automaticamente em **{cat['gerado_em']}** · Camada Gold ({cat['modelo_analitico']} + Parquet).",
         "",
         "## 1. Visão Geral das Tabelas",
         "",
@@ -211,9 +229,9 @@ def _escrever_html(cat: dict, dest: Path) -> Path:
     linhas_rel = "".join(
         f"<tr><td><code>{html.escape(r['fato'])}.{html.escape(r['coluna_fato'])}</code></td>"
         f"<td><code>{html.escape(r['dim'])}.{html.escape(r['coluna_dim'])}</code></td>"
-        f"<td>N : 1 (Única)</td><td>✅ {r.get('orfaos', 0)} órfãos</td></tr>"
+        f"<td>Relação declarada</td><td>{r.get('orfaos', 0) or 0} sem correspondência</td></tr>"
         for r in cat["relacionamentos"]
-    ) or "<tr><td colspan='4'>Nenhum relacionamento FK criado.</td></tr>"
+    ) or "<tr><td colspan='4'>Nenhuma relação foi identificada.</td></tr>"
 
     sec_lgpd = ""
     if cat["lgpd"]:
@@ -291,9 +309,9 @@ def _escrever_html(cat: dict, dest: Path) -> Path:
   </section>
 
   <section>
-    <h2>3. Relacionamentos do Star Schema</h2>
+    <h2>3. Relações entre as tabelas Gold</h2>
     <table>
-      <thead><tr><th>Origem (Fato.FK)</th><th>Destino (Dimensão.PK)</th><th>Cardinalidade</th><th>Integridade</th></tr></thead>
+      <thead><tr><th>Tabela e coluna de origem</th><th>Tabela e coluna relacionada</th><th>Tipo</th><th>Sem correspondência</th></tr></thead>
       <tbody>{linhas_rel}</tbody>
     </table>
   </section>
@@ -388,14 +406,14 @@ def _escrever_excel(cat: dict, dest: Path) -> Path | None:
     ws3.hide_gridlines(2)
     ws3.merge_range("A1:D1", f"RELACIONAMENTOS & LGPD — {cat['banco']}", f_tit)
     ws3.set_row(0, 30)
-    for j, h_t in enumerate(["Origem (Fato.FK)", "Destino (Dim.PK)", "Cardinalidade", "Órfãos"]):
+    for j, h_t in enumerate(["Tabela.coluna de origem", "Tabela.coluna relacionada", "Tipo de relação", "Sem correspondência"]):
         ws3.write(3, j, h_t, f_cab)
     for i, r in enumerate(cat["relacionamentos"], start=1):
         ft, fi = (f_txt_z, f_int_z) if i % 2 == 0 else (f_txt, f_int)
         ws3.write_string(3 + i, 0, f"{r['fato']}.{r['coluna_fato']}", ft)
         ws3.write_string(3 + i, 1, f"{r['dim']}.{r['coluna_dim']}", ft)
-        ws3.write_string(3 + i, 2, "N : 1 (Única)", ft)
-        ws3.write_number(3 + i, 3, int(r.get("orfaos", 0)), fi)
+        ws3.write_string(3 + i, 2, "Declarada", ft)
+        ws3.write_number(3 + i, 3, int(r.get("orfaos") or 0), fi)
     for j, w in enumerate([32, 32, 18, 12]):
         ws3.set_column(j, j, w)
     ws3.freeze_panes(4, 0)
@@ -410,6 +428,8 @@ def gerar_dicionario_dados(
     resumos_silver: list[dict],
     gold_info: dict,
     pasta_gold: Path,
+    *,
+    incluir_excel: bool = True,
 ) -> dict[str, Path]:
     """Gera o Dicionário de Dados em 3 formatos amigáveis: HTML pesquisável, Markdown e Excel."""
     pasta_gold = Path(pasta_gold)
@@ -420,7 +440,8 @@ def gerar_dicionario_dados(
         "html": _escrever_html(cat, pasta_gold / "dicionario_dados.html"),
         "md": _escrever_markdown(cat, pasta_gold / "DICIONARIO_DADOS.md"),
     }
-    xlsx_p = _escrever_excel(cat, pasta_gold / "dicionario_dados.xlsx")
-    if xlsx_p:
-        saidas["xlsx"] = xlsx_p
+    if incluir_excel:
+        xlsx_p = _escrever_excel(cat, pasta_gold / "dicionario_dados.xlsx")
+        if xlsx_p:
+            saidas["xlsx"] = xlsx_p
     return saidas

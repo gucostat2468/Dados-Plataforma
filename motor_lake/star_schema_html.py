@@ -132,16 +132,57 @@ def _pasta_modelo(caminho, nome):
 
 
 def escrever_star_schema_html(contexto, caminho):
+    if contexto.get("_modelo_analitico") == "relacional":
+        return escrever_guia_modelagem_relacional(contexto, caminho)
     nome = contexto["nome"]
     dados = montar_modelo(contexto)
     dados.update({
         "projeto": nome,
         "descricao": (contexto["projeto"].get("descricao") or "").strip(),
         "gerado_em": datetime.now().strftime("%d/%m/%Y %H:%M"),
-        "pasta_modelo": str(_pasta_modelo(caminho, nome)),
+        "pasta_modelo": str(contexto.get("_pasta_modelo") or _pasta_modelo(caminho, nome)),
     })
     corpo = json.dumps(dados, ensure_ascii=False).replace("</", "<\\/")
     pagina = MODELO_HTML.replace("__TITULO__", html.escape(f"Star schema — {nome}")).replace("__DADOS__", corpo)
+    Path(caminho).parent.mkdir(parents=True, exist_ok=True)
+    Path(caminho).write_text(pagina, encoding="utf-8")
+    return caminho
+
+
+def escrever_guia_modelagem_relacional(contexto, caminho):
+    """Gera guia navegavel sem representar tabelas transacionais como fatos/dimensoes."""
+    gold = contexto.get("_gold_info") or {}
+    tabelas = gold.get("tabelas") or {}
+    relacoes = gold.get("relacionamentos") or []
+    cards = []
+    for nome, meta in tabelas.items():
+        cols = "".join(
+            f"<li><code>{html.escape(str(c))}</code>{' <b>PK</b>' if c in (meta.get('pk') or []) else ''}</li>"
+            for c in meta.get("colunas", [])
+        )
+        cards.append(
+            f'<article class="card" data-search="{html.escape((nome + " " + " ".join(meta.get("colunas", []))).lower(), quote=True)}">'
+            f'<h2>{html.escape(nome)} <small>{int(meta.get("linhas", 0)):,} linhas</small></h2>'
+            f'<p>Origem: <code>{html.escape(str(meta.get("origem", "")))}</code></p><ul>{cols}</ul></article>'
+        )
+    linhas_rel = "".join(
+        "<tr>" + "".join(f"<td><code>{html.escape(str(v))}</code></td>" for v in (
+            r.get("fato"), r.get("coluna_fato"), r.get("dim"), r.get("coluna_dim"))) + "</tr>"
+        for r in relacoes
+    ) or '<tr><td colspan="4">Nenhuma chave estrangeira entre as tabelas selecionadas foi identificada.</td></tr>'
+    pasta_modelo = html.escape(str(contexto.get("_pasta_modelo") or "02_gold/modelo"))
+    pagina = f'''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Guia de modelagem — {html.escape(contexto['nome'])}</title>
+<style>body{{font:16px system-ui;background:#f3f6fa;color:#182536;margin:0}}header{{background:#193b63;color:white;padding:28px max(5vw,20px)}}main{{max-width:1200px;margin:24px auto;padding:0 20px}}section,.card{{background:white;border:1px solid #d9e2ec;border-radius:12px;padding:20px;margin:16px 0}}.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px}}.card{{margin:0}}h1,h2{{margin-top:0}}small{{float:right;color:#53657a;font-weight:500}}code{{background:#edf2f7;padding:2px 5px;border-radius:4px}}li{{margin:6px 0}}table{{border-collapse:collapse;width:100%}}td,th{{text-align:left;padding:10px;border-bottom:1px solid #e1e7ef}}input{{padding:10px;width:min(100%,420px);border:1px solid #aab8c8;border-radius:8px}}.passos{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}}.passos div{{background:#edf4fb;padding:14px;border-radius:8px}}</style></head>
+<body><header><h1>Guia de modelagem de dados</h1><p>{html.escape(contexto['nome'])} · modelo relacional · tabelas da camada Gold</p></header><main>
+<section><h2>Como interpretar</h2><p>Este projeto mantém as entidades e relações do banco. Critério desta execução: {html.escape(str(gold.get('motivo_modelagem') or 'modelo relacional selecionado na configuração'))} Use este guia para decidir a modelagem necessária para cada análise.</p></section>
+<section><h2>Tabelas Gold</h2><label for="filtro">Filtrar tabela ou coluna:</label><br><input id="filtro" type="search" placeholder="Ex.: pedido, cliente, data"></section>
+<div class="grid">{''.join(cards)}</div>
+<section><h2>Relações encontradas</h2><p>As ligações abaixo vieram das chaves estrangeiras entre as tabelas selecionadas.</p><table><thead><tr><th>Tabela de origem</th><th>Coluna</th><th>Tabela relacionada</th><th>Chave</th></tr></thead><tbody>{linhas_rel}</tbody></table></section>
+<section><h2>Como levar os dados ao Power BI</h2><p><b>Local dos Parquets publicados:</b> <code id="caminho-modelo">{pasta_modelo}</code> <button id="copiar-caminho" type="button">Copiar caminho</button></p><ol><li>No Power BI Desktop, escolha <b>Obter dados</b> e conecte ao PostgreSQL analítico para selecionar as tabelas do schema Gold; se usar Parquet, importe os arquivos da pasta correspondente a cada tabela acima.</li><li>Carregue as tabelas necessárias para responder às perguntas do relatório. Não precisa carregar tabelas que não serão usadas.</li><li>Na <b>Exibição de modelo</b>, revise as chaves e crie as relações indicadas nesta página. Confirme se a chave do lado relacionado é única antes de escolher cardinalidade 1 para muitos; não force essa cardinalidade se os dados não confirmarem.</li><li>Use a direção de filtro mais simples que atenda às análises. Relações muitos para muitos e filtros bidirecionais precisam de regra explícita para evitar totais ambíguos.</li><li>Crie medidas para os indicadores, confira totais com a planilha executiva e publique o modelo depois das validações.</li></ol></section>
+<section><h2>Quando criar uma camada dimensional</h2><p>Para relatórios recorrentes com eventos mensuráveis (vendas, pedidos, atendimentos) e atributos de contexto estáveis (produto, cliente, calendário), modele fatos e dimensões explicitamente e documente o grão. Para exploração operacional ou entidades com relações específicas, mantenha o modelo relacional. A decisão depende das perguntas e das regras de negócio; este guia não transforma tabelas em fatos ou dimensões por nome.</p></section>
+<section><h2>Origem e rastreabilidade</h2><p>As tabelas foram derivadas da Silver analítica. A conexão de origem continua somente leitura. Consulte a planilha de governança desta execução para regras, validações e reconciliação.</p></section>
+</main><script>const q=document.querySelector('#filtro');q.addEventListener('input',()=>{{const termo=q.value.toLocaleLowerCase('pt-BR');document.querySelectorAll('.card').forEach(c=>c.hidden=!c.dataset.search.includes(termo));}});document.querySelector('#copiar-caminho').addEventListener('click',async()=>{{const b=document.querySelector('#copiar-caminho');try{{await navigator.clipboard.writeText(document.querySelector('#caminho-modelo').textContent);b.textContent='Copiado';}}catch{{b.textContent='Selecione e copie o caminho';}}}});</script></body></html>'''
     Path(caminho).parent.mkdir(parents=True, exist_ok=True)
     Path(caminho).write_text(pagina, encoding="utf-8")
     return caminho

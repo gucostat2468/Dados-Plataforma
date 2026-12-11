@@ -1,31 +1,14 @@
 """
-RELATÓRIO COMPLETO: 3_gold/<projeto>/<projeto>_relatorio_completo.xlsx
+RELATÓRIO COMPLETO: narrativa executiva sobre desempenho, descobertas e decisões de negócio.
 
-Um Excel só, para ler a análise inteira em ordem, como um relatório de consultoria:
-
-    1. Capa              o essencial em 30 segundos + índice clicável
-    2. Qualidade         o estado de cada coluna (preenchida? teve valor inválido? foi padronizada?)
-    3. Descritiva        média, mediana, quartis, assimetria; categorias e o valor mais frequente
-    4. Anomalias         o que foi separado na quarentena, por motivo, com exemplo e O QUE FAZER
-    5. Correlações       quais números andam juntos (matriz colorida + os 10 pares mais fortes)
-    6. Distribuições     o formato de cada número (histogramas)
-    7. Star Schema       o modelo: dimensões, fatos, grão e ligações
-    8. Negócio           os indicadores e os relatórios do projeto + Curva ABC
-    9. Insights          as descobertas em frases, em três caixas (qualidade, negócio, modelo)
-   10. Limpeza           antes e depois: o que estava errado e o que foi feito
-   11. Glossário         os termos técnicos em português e inglês
-
-Decisões (diferentes de um relatório "bonito, mas morto"):
-  * números ficam como NÚMERO (com formato R$ / % / 1.234), não como texto: dá para somar,
-    filtrar e ordenar no Excel;
-  * gráficos nativos do Excel (nada de imagem colada): clicáveis e sem biblioteca extra;
-  * LGPD: colunas pessoais (nome, e-mail, CPF, telefone) não aparecem com valores, nem como
-    exemplo da quarentena;
-  * tudo sai das MESMAS contas da esteira: os números batem com o painel e com o Power BI.
+Qualidade, erros, linhagem e modelo analítico são entregáveis separados. Este caderno
+reúne apenas os resultados de negócio, com indicadores, tendências, segmentos, insights
+e inteligência preditiva quando houver alvo declarado e evidência suficiente.
 """
 
 import math
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -43,8 +26,8 @@ VERDE, AMBAR, VERMELHO = "#70AD47", "#FFC000", "#C00000"
 VERDE_CLARO, AZUL_DIM, LILAS, AMARELO_CLARO = "#E2EFDA", "#DDEBF7", "#F0E6FF", "#FFF4E5"
 TEXTO_SUAVE = "#605E5C"
 
-ABAS = ["1. Capa", "2. Qualidade", "3. Descritiva", "4. Anomalias", "5. Correlações", "6. Distribuições",
-        "7. Star Schema", "8. Negócio", "9. Insights", "10. Limpeza", "11. Glossário"]
+ABAS = ["1. Visão Executiva", "2. Indicadores", "3. Tendências", "4. Segmentos",
+        "5. Insights e Oportunidades", "6. Inteligência Preditiva"]
 O_QUE_TEM = {
     "2. Qualidade": "o estado de cada coluna: preenchida, inválida, padronizada",
     "3. Descritiva": "média, mediana e a faixa do valor típico de cada número, com a leitura pronta",
@@ -52,13 +35,14 @@ O_QUE_TEM = {
     "5. Correlações": "quais números andam juntos",
     "6. Distribuições": "o formato de cada número (histogramas)",
     "7. Star Schema": "o modelo para o Power BI: dimensões, fatos, ligações + link para o desenho interativo",
+    "7. Modelagem": "tabelas, chaves e guia para escolher e montar a modelagem deste projeto",
     "8. Negócio": "os indicadores e relatórios do projeto + Curva ABC",
     "9. Insights": "as descobertas em frases",
     "10. Limpeza": "antes e depois de cada correção",
     "11. Glossário": "os termos técnicos explicados",
     "12. ML explicativo": "dá para prever o alvo com o que temos? o veredito, o que mais pesa e como melhorar",
 }
-ABA_ML = "12. ML explicativo"
+ABA_ML = "6. Inteligência Preditiva"
 TIPOS_PESSOAIS = {"email", "telefone", "cpf"}
 PALAVRAS_PESSOAIS = {"nome", "email", "e_mail", "cpf", "telefone", "celular", "endereco", "rg", "whatsapp"}
 PALAVRAS_MOEDA = {"valor", "preco", "receita", "faturamento", "custo", "salario", "frete", "desconto",
@@ -68,7 +52,7 @@ MAX_LINHAS_BLOCO = 15      # aba Negócio: cada relatório mostra no máximo 15 
 
 GLOSSARIO = [
     ("Bronze / Silver / Gold", "Bronze / Prata / Ouro", "⚙️ Dados", "As três camadas: o que chegou (intocado), o limpo e o pronto para análise.", "1. Capa"),
-    ("Quarantine", "Quarentena", "⚙️ Dados", "Linhas com problema separadas COM o motivo; não entram nos números, mas não somem.", "4. Anomalias"),
+    ("Review queue", "Separadas para revisão", "⚙️ Dados", "Linhas com problema preservadas com o motivo; ficam fora dos cálculos até a correção.", "4. Anomalias"),
     ("Deduplication", "Deduplicação", "⚙️ Dados", "Tirar linhas repetidas (mesma chave). Fica a cópia válida e mais completa.", "10. Limpeza"),
     ("Mapping (de-para)", "De-para", "⚙️ Dados", "Tabela que traduz grafias diferentes para uma só ('sp ', 'São Paulo' → 'SP').", "10. Limpeza"),
     ("Data quality", "Qualidade de dados", "⚙️ Dados", "O quanto os dados estão completos, corretos e padronizados.", "2. Qualidade"),
@@ -110,8 +94,13 @@ GLOSSARIO = [
 
 # ------------------------------------------------------------------ utilidades
 
-def _pessoal(nome, tipo=None):
-    return tipo in TIPOS_PESSOAIS or bool(set(str(nome).split("_")) & PALAVRAS_PESSOAIS)
+def _pessoal(nome, tipo=None, classificacao=None):
+    classe = str(classificacao or "").upper()
+    return (
+        tipo in TIPOS_PESSOAIS
+        or classe in {"CONFIDENCIAL", "DADO_PESSOAL", "DADO_SENSIVEL"}
+        or bool(set(str(nome).split("_")) & PALAVRAS_PESSOAIS)
+    )
 
 
 def _num(v):
@@ -126,7 +115,13 @@ class Livro:
     """Os formatos do relatório (o 'padrão visual') num lugar só."""
 
     def __init__(self, caminho):
-        self.wb = xlsxwriter.Workbook(str(caminho), {"nan_inf_to_errors": True})
+        self.wb = xlsxwriter.Workbook(str(caminho), {
+            "nan_inf_to_errors": True,
+            "strings_to_formulas": False,
+            "strings_to_urls": False,
+        })
+        self.wb.set_properties({"title": "Relatório de negócio", "author": "Plataforma de Dados",
+                                "subject": "Desempenho, descobertas e inteligência de negócio"})
         f = self.wb.add_format
         self.titulo = f({"bold": True, "font_size": 16, "font_color": BRANCO, "bg_color": NAVY,
                          "valign": "vcenter", "indent": 1})
@@ -140,6 +135,7 @@ class Livro:
         self.nota = f({"italic": True, "font_color": TEXTO_SUAVE, "font_size": 10, "text_wrap": True})
         self.negrito = f({"bold": True, "font_color": NAVY})
         self._cache = {}
+        self._charts_negocio = 0
 
     def fmt(self, tipo="texto", zebra=False, **extra):
         chave = (tipo, zebra, tuple(sorted(extra.items())))
@@ -160,9 +156,15 @@ class Livro:
     def aba(self, nome, titulo, contexto, colunas=8, larguras=None):
         ws = self.wb.add_worksheet(nome)
         ws.hide_gridlines(2)
+        ws.set_zoom(90)
+        ws.set_tab_color(AZUL_MED if nome.startswith(("1.", "2.", "3.", "4.", "5.")) else
+                         ("#0F766E" if nome.startswith(("6.", "8.")) else NAVY))
         ws.set_landscape()
         ws.set_paper(9)
         ws.fit_to_pages(1, 0)
+        ws.set_margins(0.3, 0.3, 0.55, 0.45)
+        ws.repeat_rows(0, 1)
+        ws.set_footer("&LPlataforma de Dados&CRelatório analítico&R Página &P de &N")
         for i, w in enumerate(larguras or [24] + [14] * (colunas - 1)):
             ws.set_column(i, i, w)
         ws.merge_range(0, 0, 0, colunas - 1, titulo, self.titulo)
@@ -184,13 +186,17 @@ class Livro:
     def tabela(self, ws, linha, df, tipos=None, notas=None, coluna=0, destaques=None):
         """Cabeçalho navy + linhas em zebra. tipos: {coluna: 'moeda'|'percentual'|...}. Devolve a próxima linha livre."""
         tipos, notas, destaques = tipos or {}, notas or {}, destaques or {}
-        ws.set_row(linha, 32)
+        ws.set_row(linha, 54)
         for j, nome in enumerate(df.columns):
             ws.write(linha, coluna + j, nome, self.cab)
             if nome in notas:
                 ws.write_comment(linha, coluna + j, notas[nome], {"author": "Plataforma de Dados", "x_scale": 2.2, "y_scale": 1.4})
         for i, registro in enumerate(df.itertuples(index=False), start=1):
             zebra = i % 2 == 0
+            # Altura mínima para que cabeçalhos e descrições com quebra de linha
+            # permaneçam legíveis no Excel, inclusive em colunas estreitas.
+            maior_texto = max((len(str(v)) for v in registro if v is not None), default=0)
+            ws.set_row(linha + i, min(72, max(30, 16 * ((maior_texto + 41) // 42) + 8)))
             for j, (nome, valor) in enumerate(zip(df.columns, registro)):
                 tipo = tipos.get(nome, "texto" if isinstance(valor, str) or valor is None else "decimal")
                 extra = destaques.get((i - 1, nome)) or {}
@@ -201,6 +207,18 @@ class Livro:
                     ws.write_blank(linha + i, coluna + j, None, fmt)
                 else:
                     ws.write(linha + i, coluna + j, str(valor), fmt)
+        # Larguras coerentes com os rótulos e valores evitam colunas cortadas sem
+        # deixar que descrições/categorias excepcionalmente longas dominem a folha.
+        for j, nome in enumerate(df.columns):
+            valores = df[nome].dropna().astype(str).head(2_000)
+            maior = max([len(str(nome)), *(len(v) for v in valores)], default=len(str(nome)))
+            largura = min(36, max(12, maior + 2))
+            if tipos.get(nome) in {"moeda", "percentual", "inteiro", "decimal", "decimal2"}:
+                largura = min(20, max(largura, 14))
+            ws.set_column(coluna + j, coluna + j, largura)
+        if len(df):
+            ws.freeze_panes(linha + 1, coluna)
+            ws.autofilter(linha, coluna, linha + len(df), coluna + len(df.columns) - 1)
         return linha + len(df) + 2
 
     def salvar(self):
@@ -237,8 +255,10 @@ def _colunas_numericas(nt, df, projeto):
     saida = []
     for nome, c in (t.get("colunas") or {}).items():
         c = c or {}
+        if nome.casefold() in {"latitude", "longitude", "lat", "lon", "lng"}:
+            continue
         if c.get("tipo") in ("numero", "inteiro") and nome in df and nome not in chaves \
-                and not _pessoal(nome, c.get("tipo")) and not set(nome.split("_")) & {"id", "codigo", "cod"}:
+                and not _pessoal(nome, c.get("tipo"), c.get("classificacao")) and not set(nome.split("_")) & {"id", "codigo", "cod"}:
             s = pd.to_numeric(df[nome], errors="coerce").dropna()
             if len(s) >= 3 and s.nunique() > 1:
                 saida.append(nome)
@@ -300,14 +320,15 @@ def _capa(lv, c):
     agora = datetime.now().strftime("%d/%m/%Y %H:%M")
     ws = lv.aba("1. Capa", f"RELATÓRIO COMPLETO — {c['nome']}",
                 f"{projeto.get('descricao') or c['nome']} · Executado em {agora} · "
-                f"{sum(len(r.get('arquivos', [])) for r in tab.values())} arquivo(s) lido(s)", 10, [16] * 10)
+        f"{sum(len(r.get('arquivos', [])) for r in tab.values())} arquivo(s) lido(s)", 10,
+        [22, 14, 20, 14, 20, 20, 18, 16, 12, 12])
     lv.faixa(ws, 3, "MÉTRICAS PRINCIPAIS", 10)
     cor_desc = VERDE if pct < 0.10 else (AMBAR if pct < 0.20 else VERMELHO)
     kpis = [
         ("Linhas que chegaram", chegaram, "inteiro", NAVY, "Tudo o que veio nas planilhas e sistemas (bronze)."),
         ("Linhas na análise", na_analise, "inteiro", NAVY, "O que sobrou depois da limpeza (silver): é a base dos números."),
-        ("Descartadas", pct, "percentual", cor_desc,
-         "Duplicadas + quarentena, sobre o que chegou. Até 10% é normal; acima de 20%, revise a fonte."),
+        ("Fora da análise", pct, "percentual", cor_desc,
+         "Percentual de linhas repetidas removidas e linhas com problemas separadas para revisão."),
         ("Tabelas do modelo", n_modelo, "inteiro", NAVY, "Fatos + dimensões (+ calendário) prontos para o Power BI."),
         ("Validações", f"{aprovadas} de {len(validacoes)}", "texto", VERDE if aprovadas == len(validacoes) else VERMELHO,
          "Conferências automáticas antes de publicar (grão, ligações, somas). Todas precisam passar."),
@@ -326,22 +347,29 @@ def _capa(lv, c):
         else:
             ws.write_number(5, col, float(valor), fmt)
 
-    lv.faixa(ws, 7, "O QUE ACONTECEU COM CADA TABELA", 10)
+    lv.faixa(ws, 7, "RESUMO DO PROCESSAMENTO DOS DADOS", 10)
+    ws.merge_range(8, 0, 8, 9,
+                   "Fluxo: arquivos lidos → linhas repetidas removidas → registros com problema separados para revisão → dados válidos usados nas análises.",
+                   lv.nota)
+    ws.set_row(8, 32)
     linhas = pd.DataFrame([{
-        "Tabela": nt, "Arquivos": len(r.get("arquivos", [])), "Cópias ignoradas": len(r.get("copias", [])),
-        "Chegaram": r["linhas_bronze"], "Duplicadas": r["duplicadas"], "Quarentena": r["quarentena"],
-        "Na análise": r["linhas_silver"],
-        "Aproveitado": r["linhas_silver"] / r["linhas_bronze"] if r["linhas_bronze"] else 0.0,
+        "Conjunto de dados": nt, "Arquivos lidos": len(r.get("arquivos", [])),
+        "Arquivos repetidos ignorados": len(r.get("copias", [])),
+        "Linhas recebidas": r["linhas_bronze"], "Linhas repetidas removidas": r["duplicadas"],
+        "Separadas para revisão": r["quarentena"], "Usadas na análise": r["linhas_silver"],
+        "Aproveitamento": r["linhas_silver"] / r["linhas_bronze"] if r["linhas_bronze"] else 0.0,
     } for nt, r in tab.items()])
-    tipos = {k: "inteiro" for k in linhas.columns if k not in ("Tabela", "Aproveitado")} | {"Aproveitado": "percentual"}
-    proxima = lv.tabela(ws, 8, linhas, tipos, {
-        "Cópias ignoradas": "Arquivo com conteúdo idêntico a outro (ex.: baixado duas vezes): ignorado pelo hash.",
-        "Duplicadas": "Linhas repetidas (mesma chave): fica a cópia válida e mais completa.",
-        "Quarentena": "Linhas com problema, separadas com o motivo (aba 4).",
-        "Aproveitado": "Na análise ÷ chegaram."})
+    tipos = {k: "inteiro" for k in linhas.columns if k not in ("Conjunto de dados", "Aproveitamento")} | {"Aproveitamento": "percentual"}
+    proxima = lv.tabela(ws, 9, linhas, tipos, {
+        "Arquivos repetidos ignorados": "Arquivos com conteúdo idêntico a outro foram ignorados para evitar reprocessamento.",
+        "Linhas repetidas removidas": "Registros repetidos pela mesma chave; uma cópia válida foi mantida.",
+        "Separadas para revisão": "Registros com algum problema, guardados com o motivo na aba 4. Não foram apagados.",
+        "Aproveitamento": "Linhas usadas na análise ÷ linhas recebidas."})
+    ws.set_row(9, 62)
 
     lv.faixa(ws, proxima, "ÍNDICE", 10)
-    abas = ABAS[1:] + ([ABA_ML] if c.get("_ml") else [])
+    aba_modelagem = "7. Modelagem" if c.get("_modelo_analitico") == "relacional" else "7. Star Schema"
+    abas = [aba_modelagem if a == "7. Star Schema" else a for a in ABAS[1:]] + ([ABA_ML] if c.get("_ml") else [])
     for i, aba in enumerate(abas, start=1):
         ws.write_url(proxima + i, 0, f"internal:'{aba}'!A1", lv.link, f"→ {aba}")
         ws.merge_range(proxima + i, 2, proxima + i, 9, O_QUE_TEM[aba], lv.nota)
@@ -352,8 +380,11 @@ def _capa(lv, c):
 
 def _qualidade(lv, c):
     projeto = c["projeto"]
+    sql_amostral = bool(c.get("_sql_governanca"))
     ws = lv.aba("2. Qualidade", "QUALIDADE DOS DADOS (DATA QUALITY)",
-                "Uma linha por coluna lida das planilhas. Ordenado das colunas com mais problema para as com menos.",
+                ("Perfil da amostra por coluna. Regras de validação não executadas nesta aba; consulte Anomalias e Governança."
+                 if sql_amostral else
+                 "Uma linha por coluna lida das planilhas. Ordenado das colunas com mais problema para as com menos."),
                 12, [16, 22, 10, 26, 12, 11, 11, 11, 12, 11, 11, 22])
     linhas = []
     for q in c["qualidade"]:
@@ -371,12 +402,17 @@ def _qualidade(lv, c):
         if col_cfg.get("mapa"):
             regra.append("de-para")
         total = c["resultado"]["tabelas"][nt]["linhas_bronze"] or 1
-        problemas = q.get("invalidos", 0) + q.get("fora_da_faixa", 0) + q.get("fora_da_lista", 0)
-        preenchido = q.get("preenchido_%", 0) / 100
+        problemas = (q.get("invalidos") or 0) + (q.get("fora_da_faixa") or 0) + (q.get("fora_da_lista") or 0)
+        preenchido_pct = q.get("preenchido_%")
+        preenchido = float(preenchido_pct) / 100 if preenchido_pct is not None and pd.notna(preenchido_pct) else None
         s = c["silver"][nt][nome] if nome in c["silver"][nt] else pd.Series(dtype=object)
-        if problemas / total >= 0.05:
+        if sql_amostral and not len(s):
+            status = "Sem linhas na amostra"
+        elif sql_amostral:
+            status = "Perfil da amostra"
+        elif problemas / total >= 0.05:
             status = "❌ Muitos inválidos"
-        elif preenchido < 0.5:
+        elif preenchido is not None and preenchido < 0.5:
             status = "⚠️ Mais da metade vazia"
         elif problemas:
             status = "⚠️ Teve correção"
@@ -384,19 +420,21 @@ def _qualidade(lv, c):
             status = "✅ OK"
         linhas.append({
             "Tabela": nt, "Coluna": nome, "Tipo": q.get("tipo"), "Regra": ", ".join(regra) or "–",
-            "Preenchido": preenchido, "Ilegíveis": q.get("invalidos", 0),
-            "Fora da faixa": q.get("fora_da_faixa", 0), "Fora da lista": q.get("fora_da_lista", 0),
-            "Grafias unificadas": q.get("variacoes_unificadas", 0),
-            "Únicos": int(s.nunique()) if len(s) else 0,
+            "Preenchido": preenchido if preenchido is not None else "n/d", "Ilegíveis": "n/d" if sql_amostral else q.get("invalidos", 0),
+            "Fora da faixa": "n/d" if sql_amostral else q.get("fora_da_faixa", 0),
+            "Fora da lista": "n/d" if sql_amostral else q.get("fora_da_lista", 0),
+            "Grafias unificadas": "n/d" if sql_amostral else q.get("variacoes_unificadas", 0),
+            "Únicos": int(s.nunique()) if len(s) else ("n/d" if sql_amostral else 0),
             "Atípicos": _atipicos(s) if q.get("tipo") in ("numero", "inteiro") else 0,
-            "Status": status, "_ok": status.startswith("✅"), "_problemas": problemas / total, "_vazio": 1 - preenchido,
+            "Status": status, "_ok": status.startswith("✅"), "_problemas": problemas / total, "_vazio": 1 - preenchido if preenchido is not None else 0,
         })
     df = (pd.DataFrame(linhas).sort_values(["_ok", "_problemas", "_vazio"], ascending=[True, False, False])
           .drop(columns=["_ok", "_problemas", "_vazio"]).reset_index(drop=True))
     cores = {"✅": VERDE, "⚠": "#B8860B", "❌": VERMELHO}
     destaques = {(i, "Status"): {"bold": True, "font_color": cores.get(st[0], NAVY)} for i, st in enumerate(df["Status"])}
     inicio_tabela = 3
-    vazias = df.assign(Vazio=1 - df["Preenchido"]).sort_values("Vazio", ascending=False).head(12)
+    preenchidos_num = pd.to_numeric(df["Preenchido"], errors="coerce")
+    vazias = df.assign(Vazio=1 - preenchidos_num).sort_values("Vazio", ascending=False).head(12)
     vazias = vazias[vazias["Vazio"] > 0]
     if len(vazias):
         for i, r in enumerate(vazias.itertuples(), start=3):          # dados do gráfico (colunas escondidas)
@@ -432,7 +470,7 @@ def _qualidade(lv, c):
         "Regra": "O que o projetos.yaml exige desta coluna.",
         "Preenchido": "% das linhas com valor. Coluna muito vazia serve pouco para análise.",
         "Ilegíveis": "Valores que não deu para ler no tipo certo (ex.: 'abc' num campo de número).",
-        "Fora da faixa": "Números abaixo do mínimo ou acima do máximo das regras: foram para a quarentena.",
+        "Fora da faixa": "Números abaixo do mínimo ou acima do máximo definido: ficam separados para revisão.",
         "Grafias unificadas": "Quantas grafias diferentes viraram uma só ('sp ', 'SP', 'São Paulo' → 'SP').",
         "Atípicos": "Valores muito fora do comum (bem além da metade do meio). Podem ser erro OU um evento real raro: "
                     "eles NÃO são removidos, só apontados.",
@@ -533,7 +571,7 @@ def _descritiva(lv, c):
             continue
         for nome, col in (projeto["tabelas"][nt].get("colunas") or {}).items():
             col = col or {}
-            if col.get("tipo", "texto") not in ("texto", "booleano") or nome not in df or _pessoal(nome, col.get("tipo")):
+            if col.get("tipo", "texto") not in ("texto", "booleano") or nome not in df or _pessoal(nome, col.get("tipo"), col.get("classificacao")):
                 continue
             s = df[nome].dropna().astype(str)
             if s.empty or s.nunique() > 1000:
@@ -568,7 +606,7 @@ def _anomalias(lv, c, capa):
             coluna = motivo.split(":")[0].strip() if ":" in motivo else "*"
             exemplo = "–"
             if coluna in cols_cfg and f"original_{coluna}" in q:
-                if _pessoal(coluna, (cols_cfg[coluna] or {}).get("tipo")):
+                if _pessoal(coluna, (cols_cfg[coluna] or {}).get("tipo"), (cols_cfg[coluna] or {}).get("classificacao")):
                     exemplo = "(dado pessoal, oculto)"
                 else:
                     valores = q.iloc[idx][f"original_{coluna}"].dropna()
@@ -618,7 +656,7 @@ def _anomalias(lv, c, capa):
             "% do que chegou": "Linhas com este motivo ÷ tudo o que chegou. Acima de 10% = alerta.",
             "Acumulado": "Leitura de Pareto: os primeiros motivos costumam explicar quase tudo. Corrija esses primeiro.",
             "Exemplo": "Um valor real que veio na planilha. Dado pessoal fica oculto (LGPD).",
-            "O que fazer": "A ação sugerida. Quarentena não é lixo: corrigida a fonte, a linha volta na próxima esteira."})
+            "O que fazer": "A ação sugerida. Essas linhas são preservadas; após corrigir a fonte, podem voltar na próxima execução."})
         return df
     ws.write(5, 0, "Nenhuma linha foi descartada: tudo o que chegou entrou na análise.", lv.nota)
     return pd.DataFrame()
@@ -748,7 +786,7 @@ def _faixas(s, moeda):
         p95 = float(resto.quantile(0.95))
         if teto > 1.5 * p95 > 0:
             teto, cauda = p95, int((resto > p95).sum())
-    valores, bordas = np.histogram(resto[resto <= teto], bins=10, range=(float(resto.min()), teto))
+    valores, bordas = np.histogram(resto[resto <= teto], bins=6, range=(float(resto.min()), teto))
     rotulos += [f"{curto(bordas[i])} a {curto(bordas[i + 1])}" for i in range(len(valores))]
     contagens += [int(v) for v in valores]
     limites += [(float(bordas[i]), float(bordas[i + 1])) for i in range(len(valores))]
@@ -760,32 +798,29 @@ def _faixas(s, moeda):
 
 
 def _regua_guia(lv, ws, linha, coluna, largura):
-    """
-    A 'régua' que explica Q1 e Q3 sem a sigla: 25% menores | METADE DO MEIO | 25% maiores.
-    Feita com células coloridas (não é imagem): imprime e copia junto com a planilha.
-    """
+    """Explica a faixa central sem exigir vocabulário estatístico."""
     cinza = lv.fmt("texto", bg_color="#E7EAEE", font_color=CINZA_TEXTO, align="center", border=0, font_size=9)
     azul = lv.fmt("texto", bg_color=AZUL_DESTAQUE, font_color=BRANCO, align="center", bold=True, border=0, font_size=9)
     um = max(largura // 4, 1)
     meio = largura - 2 * um
-    ws.merge_range(linha, coluna, linha, coluna + um - 1, "25% menores", cinza)
+    ws.merge_range(linha, coluna, linha, coluna + um - 1, "25% dos menores valores", cinza)
     ws.merge_range(linha, coluna + um, linha, coluna + um + meio - 1,
-                   "METADE DO MEIO: onde está o valor comum (a mediana fica aqui dentro)", azul)
-    ws.merge_range(linha, coluna + um + meio, linha, coluna + largura - 1, "25% maiores", cinza)
+                   "50% centrais: faixa dos valores mais comuns", azul)
+    ws.merge_range(linha, coluna + um + meio, linha, coluna + largura - 1, "25% dos maiores valores", cinza)
     ws.set_row(linha, 20)
 
 
 def _frase_distribuicao(s, moeda, rotulo):
-    """O título-conclusão do cartão: o valor comum, em uma frase."""
-    q1, mediana, q3 = s.quantile(0.25), s.median(), s.quantile(0.75)
+    """Resumo em linguagem direta sobre onde os valores costumam ficar."""
+    q1, valor_tipico, q3 = s.quantile(0.25), s.median(), s.quantile(0.75)
     inteiros = not moeda and bool((s % 1 == 0).all())
     casas = 0 if inteiros else 2
     if q1 == q3:
-        texto = f"A maioria das linhas tem {rotulo} = {_br(mediana, moeda, casas)}"
+        texto = f"Pelo menos metade dos registros tem {rotulo} igual a {_br(valor_tipico, moeda, casas)}"
         acima = (s > q3).mean()
-        return texto + (f"; só {acima:.0%} passam disso." if acima else ".")
-    return (f"Metade das linhas tem {rotulo} entre {_br(q1, moeda, casas)} e {_br(q3, moeda, casas)}; "
-            f"o valor típico é {_br(mediana, moeda, casas)}.")
+        return texto + (f". {acima:.0%} ficam acima desse valor." if acima else ".")
+    return (f"Metade dos registros fica entre {_br(q1, moeda, casas)} e {_br(q3, moeda, casas)}; "
+            f"o valor típico é {_br(valor_tipico, moeda, casas)}.")
 
 
 def _distribuicoes(lv, c):
@@ -797,8 +832,8 @@ def _distribuicoes(lv, c):
     LARG_CARTAO, ESPACO = 7, 1                      # colunas por cartão e o corredor entre eles
     total_cols = 2 * LARG_CARTAO + ESPACO + 1       # +1: a margem da esquerda
     ws = lv.aba("6. Distribuições", "DISTRIBUIÇÕES (DISTRIBUTIONS)",
-                "Como cada número se espalha. Em cada gráfico, a barra mostra QUANTAS LINHAS caem naquela faixa de valor; "
-                "as barras AZUIS são a metade do meio (onde está o valor comum); as CINZAS, os 25% menores e os 25% maiores.",
+                "Veja quantos registros caem em cada faixa. Azul destaca a faixa central; cinza mostra as pontas. "
+                "Os indicadores acima resumem o valor t\u00edpico, a faixa central e a m\u00e9dia.",
                 total_cols, [2] + [12.5] * LARG_CARTAO + [3] + [12.5] * LARG_CARTAO)
     ws.set_row(1, 34)
     _regua_guia(lv, ws, 3, 1, 2 * LARG_CARTAO + ESPACO)
@@ -806,7 +841,7 @@ def _distribuicoes(lv, c):
     for nt, df in c["silver"].items():
         for nome in _colunas_numericas(nt, df, projeto):
             graficos.append((nt, nome, pd.to_numeric(df[nome], errors="coerce").dropna()))
-    graficos = [g for g in graficos if len(g[2])][:10]
+    graficos = [g for g in graficos if len(g[2])]
     if not graficos:
         ws.write(5, 1, "Nenhuma coluna numérica para mostrar.", lv.nota)
         return
@@ -824,8 +859,10 @@ def _distribuicoes(lv, c):
         col = 1 + (k % 2) * (LARG_CARTAO + ESPACO)
         rotulo = _legivel(nome).lower()
         # 1) título e frase-conclusão
-        ws.merge_range(topo, col, topo, col + LARG_CARTAO - 1, f"{_legivel(nome)}  ·  {nt}", f_tit)
-        ws.merge_range(topo + 1, col, topo + 1, col + LARG_CARTAO - 1, _frase_distribuicao(s, moeda, rotulo), f_frase)
+        ws.merge_range(topo, col, topo, col + LARG_CARTAO - 1, f"Distribui\u00e7\u00e3o de {_legivel(nome)}", f_tit)
+        resumo = _frase_distribuicao(s, moeda, rotulo)
+        ws.merge_range(topo + 1, col, topo + 1, col + LARG_CARTAO - 1,
+                       f"{nt} \u00b7 {len(s):,} registros v\u00e1lidos. {resumo}".replace(",", "."), f_frase)
         ws.set_row(topo, 22)
         ws.set_row(topo + 1, 30)
         # 2) três indicadores
@@ -839,7 +876,7 @@ def _distribuicoes(lv, c):
         f_kpi_media = lv.fmt("texto", bold=True, font_size=15, font_color="#B7791F" if abs(assim) > 1 else NAVY,
                              border=0, bg_color="#F3F5F8", align="center",
                              num_format=FORMATO_EXCEL["moeda"] if moeda else "#,##0.00")   # média 1,25 não vira "1"
-        blocos = [(0, 2, "VALOR TÍPICO (mediana)"), (2, 5, "METADE DO MEIO (de → até)"), (5, 7, "MÉDIA")]
+        blocos = [(0, 2, "VALOR T\u00cdPICO"), (2, 5, "FAIXA DOS 50% CENTRAIS"), (5, 7, "M\u00c9DIA GERAL")]
         for a, b, texto in blocos:
             ws.merge_range(topo + 2, col + a, topo + 2, col + b - 1, texto, f_kpi_rot)
         ws.merge_range(topo + 3, col, topo + 3, col + 1, "", f_kpi)
@@ -874,8 +911,10 @@ def _distribuicoes(lv, c):
         g.set_size({"width": 7 * 92, "height": 290})
         ws.insert_chart(topo + 5, col, g, {"x_offset": 0, "y_offset": 4, "object_position": 1})
         ws.merge_range(topo + 20, col, topo + 20, col + LARG_CARTAO - 1,
-                       f"Cada barra = nº de linhas com {rotulo} na faixa escrita embaixo. "
-                       f"Média ≠ mediana? Poucos valores extremos puxam a média.", f_leg)
+                       "Cada barra mostra registros na faixa abaixo. A m\u00e9dia pode ser puxada por valores extremos.", f_leg)
+    ws.merge_range(4, 1, 4, total_cols - 2,
+                   f"{len(graficos)} distribui\u00e7\u00f5es num\u00e9ricas \u00b7 cada cart\u00e3o informa a base usada",
+                   lv.fmt("texto", font_size=9, bold=True, font_color=NAVY, bg_color="#EAF0F6", border=0))
     ws.set_column(dados_col, dados_col + 3 * len(graficos), None, None, {"hidden": True})   # dados dos gráficos
     # impressão: uma fileira de cartões por página (nenhum cartão cortado ao meio)
     ws.set_h_pagebreaks([5 + i * ALTURA for i in range(1, (len(graficos) + 1) // 2)])
@@ -886,6 +925,39 @@ def _star_schema(lv, c):
     projeto = c["projeto"]
     modelo = projeto.get("modelo") or {}
     dims_cfg, fatos_cfg = modelo.get("dimensoes") or {}, modelo.get("fatos") or {}
+    if c.get("_modelo_analitico") == "relacional":
+        ws = lv.aba("7. Modelagem", "GUIA DE MODELAGEM RELACIONAL",
+                    "Gold preservada em tabelas relacionais; consulte o guia HTML interativo para revisar entidades e relações.",
+                    7, [32, 16, 24, 36, 22, 22, 22])
+        lv.faixa(ws, 3, "A — MODELO PUBLICADO", 7)
+        if c.get("_star_html"):
+            ws.merge_range(4, 0, 4, 6, "", lv.link)
+            ws.write_url(4, 0, f"external:{c['_star_html']}", lv.link,
+                         f"Abrir guia de modelagem e relações ({c['_star_html']}, na mesma pasta)")
+        gold = c.get("_gold_info") or {}
+        motivo = gold.get("motivo_modelagem") or "A configuração selecionou o modelo relacional."
+        ws.merge_range(5, 0, 6, 6,
+                       f"Critério desta execução: {motivo} O HTML lista tabelas, chaves e os passos para decidir a modelagem adequada às perguntas do projeto.",
+                       lv.nota)
+        dados = [{"Tabela Gold": n, "Linhas": meta.get("linhas", 0), "Colunas": len(meta.get("colunas") or []),
+                  "Chave primária": ", ".join(meta.get("pk") or []), "Origem Silver": meta.get("origem", "")}
+                 for n, meta in (gold.get("tabelas") or {}).items()]
+        lv.faixa(ws, 8, "B — TABELAS E CHAVES", 7)
+        if dados:
+            lv.tabela(ws, 9, pd.DataFrame(dados), {"Linhas": "inteiro", "Colunas": "inteiro"})
+        else:
+            ws.merge_range(9, 0, 9, 6, "Nenhuma tabela foi incluída na Gold.", lv.nota)
+        rels = [{"Origem": r.get("fato"), "Coluna": r.get("coluna_fato"),
+                 "Relacionada": r.get("dim"), "Chave": r.get("coluna_dim")}
+                for r in gold.get("relacionamentos", [])]
+        inicio = 12 + len(dados)
+        lv.faixa(ws, inicio, "C — RELAÇÕES IDENTIFICADAS", 7)
+        if rels:
+            lv.tabela(ws, inicio + 1, pd.DataFrame(rels))
+        else:
+            ws.merge_range(inicio + 1, 0, inicio + 1, 6,
+                           "Nenhuma relação foi encontrada entre as tabelas selecionadas.", lv.nota)
+        return []
     ws = lv.aba("7. Star Schema", "STAR SCHEMA (ESQUEMA ESTRELA)",
                 f"{len(c['fatos'])} fato(s) e {len(c['dims'])} dimensão(ões){' + calendário' if len(c['calendario']) else ''}: "
                 "o que o Power BI lê (pasta 3_gold/<projeto>/modelo, arquivos .parquet).", 7, [30, 14, 34, 14, 30, 22, 22])
@@ -975,17 +1047,155 @@ def _star_schema(lv, c):
     return ligacoes
 
 
-def _negocio(lv, c):
+def _tipo_analise_negocio(nome, regra):
+    """Classifica um relatorio pela pergunta respondida; deixa a escolha explicita no contrato quando houver."""
+    declarado = str(regra.get("tipo_analise", "")).strip().lower()
+    aliases = {
+        "indicadores": "indicadores", "kpi": "indicadores", "resumo": "indicadores",
+        "tendencia": "tendencias", "tendencias": "tendencias", "temporal": "tendencias",
+        "segmento": "segmentos", "segmentos": "segmentos", "ranking": "segmentos", "composicao": "segmentos",
+    }
+    if declarado in aliases:
+        return aliases[declarado]
+    grupos = [str(x).rsplit(".", 1)[-1].lower() for x in cfg._lista(regra.get("agrupar_por"))]
+    if not grupos:
+        return "indicadores"
+    marcadores_tempo = ("data", "date", "dia", "mes", "mês", "month", "ano", "year", "trimestre", "periodo", "período")
+    if any(any(marcador in grupo for marcador in marcadores_tempo) for grupo in grupos):
+        return "tendencias"
+    if any(token in f"{nome} {regra.get('titulo', '')}".lower() for token in ("mensal", "diario", "diário", "temporal", "evolucao", "evolução")):
+        return "tendencias"
+    return "segmentos"
+
+
+def _coluna_ano(nome):
+    """Reconhece campos de ano explícitos para evitar apresentá-los como decimais."""
+    partes = str(nome).lower().replace("-", "_").split("_")
+    return "ano" in partes or "year" in partes
+
+
+def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise):
+    medida = _medida_principal(regra, df)
+    grupos = [str(x).rsplit(".", 1)[-1] for x in cfg._lista(regra.get("agrupar_por"))]
+    if not medida or medida not in df or not grupos:
+        return linha
+    grupos = [col for col in grupos if col in df]
+    categoria = grupos[0] if grupos else None
+    if categoria is None:
+        return linha
+    valores = pd.to_numeric(df[medida], errors="coerce")
+    validos = df.loc[valores.notna()].copy()
+    if validos.empty:
+        return linha
+    limite_grafico = 24 if tipo_analise == "tendencias" else 20
+    cores = [AZUL_MED, "#0F766E", "#E07B39", "#7C5CBF", "#4B7BEC", "#2E8B57"]
+    series = []
+    if tipo_analise == "tendencias" and len(grupos) > 1:
+        dimensao_serie = grupos[1]
+        dados = validos.pivot_table(index=categoria, columns=dimensao_serie, values=medida,
+                                    aggfunc="sum", observed=False)
+        ordem_data = pd.to_datetime(dados.index, errors="coerce")
+        if ordem_data.notna().all():
+            dados = dados.iloc[ordem_data.argsort()]
+        else:
+            ordem_num = pd.to_numeric(pd.Index(dados.index), errors="coerce")
+            if ordem_num.notna().all():
+                dados = dados.iloc[ordem_num.argsort()]
+            else:
+                dados = dados.sort_index()
+        series_populares = dados.sum().sort_values(ascending=False).head(6).index
+        dados = dados.loc[:, series_populares].tail(limite_grafico)
+        series = [(str(nome), dados[nome].fillna(0).astype(float)) for nome in dados.columns]
+        categorias = [str(x) for x in dados.index]
+    elif len(grupos) > 1:
+        usados = [col for col in grupos[:2] if col not in {"latitude", "longitude", "codigo_ibge"}]
+        if not usados:
+            usados = [categoria]
+        dados = validos[usados + [medida]].head(limite_grafico).copy()
+        categorias = [" · ".join(str(row[col]) for col in usados) for _, row in dados.iterrows()]
+        series = [(_legivel(medida), pd.to_numeric(dados[medida], errors="coerce").astype(float))]
+    else:
+        dados = validos[[categoria, medida]].head(limite_grafico).copy()
+        categorias = dados[categoria].astype(str).tolist()
+        series = [(_legivel(medida), pd.to_numeric(dados[medida], errors="coerce").astype(float))]
+    if not series or not categorias:
+        return linha
+    # Usa colunas auxiliares ocultas, mantendo o gráfico nativo editável no Excel.
+    col_cat = 20 + 8 * lv._charts_negocio
+    col_fim = col_cat + len(series)
+    lv._charts_negocio += 1
+    ws.set_column(col_cat, col_fim, None, None, {"hidden": True})
+    ws.write(linha, col_cat, "Categoria")
+    for j, (nome_serie, _) in enumerate(series, start=1):
+        ws.write(linha, col_cat + j, nome_serie)
+    for idx, categoria_texto in enumerate(categorias, start=1):
+        ws.write(linha + idx, col_cat, categoria_texto)
+        for j, (_, valores_serie) in enumerate(series, start=1):
+            valor = valores_serie.iloc[idx - 1]
+            ws.write_number(linha + idx, col_cat + j, float(valor))
+    tipo_grafico = "line" if tipo_analise == "tendencias" else "bar"
+    grafico = lv.wb.add_chart({"type": tipo_grafico})
+    grafico.show_hidden_data()
+    for j, (nome_serie, _) in enumerate(series, start=1):
+        opcoes = {
+            "name": nome_serie,
+            "categories": [ws.get_name(), linha + 1, col_cat, linha + len(categorias), col_cat],
+            "values": [ws.get_name(), linha + 1, col_cat + j, linha + len(categorias), col_cat + j],
+            "fill": {"color": cores[(j - 1) % len(cores)]},
+            "line": {"color": cores[(j - 1) % len(cores)], "width": 2.25},
+        }
+        if len(series) == 1 and len(categorias) <= 12:
+            opcoes["data_labels"] = {
+                "value": True, "num_format": FORMATO_EXCEL.get(formatos.get(medida), "#,##0.##"),
+                "position": "above" if tipo_grafico == "line" else "outside_end",
+            }
+        grafico.add_series(opcoes)
+    titulo = regra.get("titulo") or _legivel(medida)
+    grafico.set_title({"name": titulo})
+    grafico.set_legend({"none": len(series) == 1, "position": "bottom"})
+    grafico.set_size({"width": 760, "height": 320})
+    grafico.set_chartarea({"border": {"none": True}, "fill": {"color": BRANCO}})
+    grafico.set_plotarea({"border": {"none": True}, "fill": {"color": BRANCO}})
+    grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
+                        "num_format": FORMATO_EXCEL.get(formatos.get(medida), "#,##0.##")})
+    if tipo_grafico == "bar":
+        grafico.set_y_axis({"reverse": True, "major_tick_mark": "none"})
+    ws.insert_chart(linha, 0, grafico, {"x_offset": 4, "y_offset": 5})
+    return linha + 18
+
+
+def _negocio(lv, c, tipo_analise=None, nome_aba="8. Negócio", titulo_aba="ANÁLISE DE NEGÓCIO"):
     projeto = c["projeto"]
     relatorios = c["relatorios"]
-    ws = lv.aba("8. Negócio", f"ANÁLISE DE NEGÓCIO — {c['nome']}",
-                f"Os relatórios do projeto, na ordem de leitura (até {MAX_LINHAS_BLOCO} linhas cada; o completo está em "
-                f"{c['nome']}_relatorios.xlsx).", 9, [26] + [15] * 8)
+    relatorios = {nr: val for nr, val in relatorios.items()
+                  if tipo_analise is None or _tipo_analise_negocio(nr, projeto["relatorios"].get(nr, {})) == tipo_analise}
+    ws = lv.aba(nome_aba, f"{titulo_aba} — {c['nome']}",
+                "Resultados do negócio calculados pelas regras analíticas declaradas para este projeto.", 9, [26] + [15] * 8)
     linha, achados = 3, {}
+    if not relatorios:
+        mensagem = {
+            "indicadores": "Ainda não há indicadores de negócio configurados. Declare as métricas e sua interpretação no projeto.",
+            "tendencias": "Ainda não há dados temporais configurados para comparar períodos.",
+            "segmentos": "Ainda não há análises por produto, canal, região ou outro segmento configuradas.",
+        }.get(tipo_analise, "Não há análises de negócio configuradas para este projeto.")
+        ws.merge_range(3, 0, 5, 8, mensagem, lv.fmt("texto", bg_color=AZUL_CLARO, font_size=12, font_color=NAVY,
+                                                      valign="vcenter", indent=1))
+        return achados
     nomes = ordem_de_leitura(projeto, list(relatorios))
     for nr in nomes:
         df, formatos = relatorios[nr]
         r = projeto["relatorios"][nr]
+        texto_contexto = " ".join(
+            texto.strip() for texto in (r.get("descricao"), r.get("interpretacao")) if texto and texto.strip()
+        )
+        grupos_relatorio = [str(x).rsplit(".", 1)[-1] for x in cfg._lista(r.get("agrupar_por"))]
+        if tipo_analise == "tendencias" and grupos_relatorio and grupos_relatorio[0] in df and len(df):
+            periodos = df[grupos_relatorio[0]].dropna().tolist()
+            periodo_final = max(periodos, key=lambda x: str(x)) if periodos else None
+            incompleto = _periodo_incompleto(c, r, grupos_relatorio[0], periodo_final) if periodo_final is not None else None
+            if incompleto:
+                aviso_periodo = f"O período {incompleto} está incompleto na origem; evite compará-lo diretamente com períodos completos."
+                texto_contexto = f"{texto_contexto} {aviso_periodo}".strip()
         if not cfg._lista(r.get("agrupar_por")) and len(df) == 1:          # o resumo vira cartões de KPI
             lv.faixa(ws, linha, (r.get("titulo") or _legivel(nr)).upper(), 9)
             cols = [col for col in df.columns if col in formatos][:8]
@@ -1001,11 +1211,14 @@ def _negocio(lv, c):
                 ws.write_number(lin + 1, cj, v, fmt) if v is not None else ws.write_blank(lin + 1, cj, None, fmt)
             achados["resumo"] = (df, formatos)
             linha += 2 + 2 * ((len(cols) + 3) // 4) + 1
+            if texto_contexto:
+                ws.merge_range(linha, 0, linha, 8, texto_contexto, lv.nota)
+                linha += 2
             continue
         titulo = r.get("titulo") or _legivel(nr)
         lv.faixa(ws, linha, titulo.upper(), 9)
-        if r.get("descricao"):
-            ws.merge_range(linha + 1, 0, linha + 1, 8, r["descricao"], lv.nota)
+        if texto_contexto:
+            ws.merge_range(linha + 1, 0, linha + 1, 8, texto_contexto, lv.nota)
             linha += 1
         # coordenadas e códigos servem ao mapa e ao Power BI; para leitura, são ruído
         mostrar = df.drop(columns=[x for x in ("latitude", "longitude", "codigo_ibge") if x in df]).head(MAX_LINHAS_BLOCO).copy()
@@ -1016,13 +1229,30 @@ def _negocio(lv, c):
         for col in mostrar.columns:
             if col in formatos:
                 tipos[_legivel(col)] = formatos[col]
+            elif _coluna_ano(col):
+                # Anos são categorias inteiras. Groupby frequentemente os promove
+                # para float quando há nulos, o que aparecia no Excel como 2.019,0.
+                valores_ano = pd.to_numeric(mostrar[col], errors="coerce")
+                validos_ano = valores_ano.dropna()
+                if validos_ano.eq(validos_ano.round()).all():
+                    mostrar[col] = valores_ano.astype("Int64")
+                    tipos[_legivel(col)] = "inteiro"
+                else:
+                    # Não mascarar ano fracionário inesperado por arredondamento.
+                    tipos[_legivel(col)] = "decimal"
+            elif pd.api.types.is_integer_dtype(mostrar[col]):
+                tipos[_legivel(col)] = "inteiro"
         mostrar.columns = [_legivel(col) for col in mostrar.columns]
         linha = lv.tabela(ws, linha + 1, mostrar, tipos)
         if len(df) > MAX_LINHAS_BLOCO:
-            ws.write(linha - 1, 0, f"(mostrando {MAX_LINHAS_BLOCO} de {len(df)} linhas)", lv.nota)
+            ws.write(linha - 1, 0,
+                     f"Prévia de {MAX_LINHAS_BLOCO} de {len(df)} grupos; consulte as abas de detalhamento ao final.",
+                     lv.nota)
             linha += 1
+        if tipo_analise:
+            linha = _adicionar_grafico_negocio(lv, ws, linha, df, formatos, r, tipo_analise)
         achados[nr] = (df, formatos)
-    abc = _curva_abc(c)
+    abc = _curva_abc(c) if tipo_analise in (None, "segmentos") else None
     if abc is not None:
         df_abc, dimensao, medida = abc
         lv.faixa(ws, linha, f"CURVA ABC — {_legivel(dimensao).upper()} POR {_legivel(medida).upper()}", 9)
@@ -1091,6 +1321,287 @@ def _curva_abc(c):
     return pd.DataFrame(linhas), dimensao, medida
 
 
+def _visao_executiva(lv, c):
+    projeto = c["projeto"]
+    objetivo = (projeto.get("objetivo_analise") or projeto.get("descricao") or
+                "Resultados calculados a partir das perguntas e métricas de negócio configuradas.")
+    contexto = "Métricas e descobertas do negócio · " + str(objetivo)
+    ws = lv.aba(ABAS[0], f"VISÃO EXECUTIVA — {c['nome']}", contexto, 10,
+                [23, 15, 23, 15, 23, 15, 23, 15, 20, 20])
+    ws.freeze_panes(3, 0)
+    lv.faixa(ws, 3, "O QUE ESTE PROJETO RESPONDE", 10)
+    perguntas = projeto.get("perguntas_negocio") or []
+    if perguntas:
+        for i, pergunta in enumerate(perguntas[:5], start=4):
+            ws.merge_range(i, 0, i, 9, f"• {pergunta}", lv.fmt("texto", bg_color=AZUL_CLARO, font_size=11, indent=1))
+            ws.set_row(i, 28)
+        linha = 5 + min(len(perguntas), 5)
+    else:
+        ws.merge_range(4, 0, 4, 9, "As perguntas de negócio ainda não foram descritas no contrato do projeto.", lv.nota)
+        linha = 6
+
+    resumos = []
+    for nome, (df, formatos) in c["relatorios"].items():
+        regra = projeto.get("relatorios", {}).get(nome, {})
+        if _tipo_analise_negocio(nome, regra) != "indicadores" or df.empty:
+            continue
+        for coluna in df.columns:
+            valor = _num(df.iloc[0][coluna])
+            if valor is not None and (coluna in formatos or pd.api.types.is_numeric_dtype(df[coluna])):
+                resumos.append((str(regra.get("titulo") or _legivel(nome)), _legivel(coluna), valor,
+                                formatos.get(coluna, "decimal"), bool(regra.get("principal") == coluna)))
+    lv.faixa(ws, linha, "RESULTADOS PRINCIPAIS", 10)
+    if resumos:
+        principais = [x for x in resumos if x[4]]
+        principais.extend(x for x in resumos if x not in principais)
+        principais = principais[:4]
+        for i, (relatorio, nome, valor, formato, _) in enumerate(principais):
+            col = i * 2
+            ws.merge_range(linha + 1, col, linha + 1, col + 1, nome,
+                           lv.fmt("texto", bold=True, bg_color=AZUL_CLARO, font_color=NAVY, align="center"))
+            fmt = lv.fmt(formato, bold=True, font_size=19, font_color=NAVY, align="center")
+            ws.merge_range(linha + 2, col, linha + 2, col + 1, "", fmt)
+            ws.write_number(linha + 2, col, valor, fmt)
+            ws.merge_range(linha + 3, col, linha + 3, col + 1, relatorio,
+                           lv.fmt("texto", font_size=8, font_color=TEXTO_SUAVE, align="center"))
+        linha += 5
+    else:
+        ws.merge_range(linha + 1, 0, linha + 1, 9,
+                       "Não há indicadores executivos configurados. Inclua um relatório sem agrupamento, com as medidas de negócio declaradas.",
+                       lv.fmt("texto", bg_color=AMARELO_CLARO, font_color=NAVY, indent=1))
+        linha += 3
+
+    lv.faixa(ws, linha, "LEITURA EXECUTIVA", 10)
+    achados = _gerar_insights_negocio(c)
+    if achados:
+        for i, insight in enumerate(achados[:4], start=linha + 1):
+            ws.merge_range(i, 0, i, 9, insight,
+                           lv.fmt("texto", bg_color=VERDE_CLARO if i == linha + 1 else "#F3F5F8",
+                                  font_size=11, indent=1, valign="vcenter"))
+            ws.set_row(i, 38)
+        linha += min(len(achados), 4) + 2
+    else:
+        ws.merge_range(linha + 1, 0, linha + 1, 9,
+                       "Ainda não há resultados suficientes para formar uma narrativa automática. Consulte as perguntas de negócio e configure análises agrupadas.",
+                       lv.nota)
+        linha += 3
+    ws.merge_range(linha, 0, linha, 9,
+                   "As diferenças observadas descrevem os dados analisados. Elas não provam causa nem substituem validação com a área de negócio.",
+                   lv.nota)
+
+
+def _gerar_insights_negocio(c):
+    """Gera evidencias por metrica e dimensao, sem inferir causalidade."""
+    saida = []
+    projeto = c["projeto"]
+    for nome, (df, formatos) in c["relatorios"].items():
+        if df.empty:
+            continue
+        regra = projeto.get("relatorios", {}).get(nome, {})
+        tipo = _tipo_analise_negocio(nome, regra)
+        titulo = regra.get("titulo") or _legivel(nome)
+        grupos = [str(x).rsplit(".", 1)[-1] for x in cfg._lista(regra.get("agrupar_por"))]
+        medidas = [medida for medida in formatos if medida in df]
+        if not medidas:
+            principal = _medida_principal(regra, df)
+            medidas = [principal] if principal in df else []
+        for medida in medidas:
+            valores = pd.to_numeric(df[medida], errors="coerce")
+            validos = valores.dropna()
+            if not len(validos):
+                continue
+            formato = formatos.get(medida, "decimal")
+            if tipo == "indicadores" and len(df) == 1:
+                saida.append(f"{titulo} - {_legivel(medida)}: {_valor(validos.iloc[0], formato)}.")
+            elif tipo == "tendencias" and grupos and grupos[0] in df:
+                # Nao agregamos medias de subgrupos sem denominadores para pondera-las.
+                if len(grupos) > 1 and not _soma(regra, medida):
+                    continue
+                serie = df.groupby(grupos[0], dropna=False)[medida].sum(min_count=1).dropna()
+                if len(serie) >= 2:
+                    ordem = pd.to_datetime(serie.index, errors="coerce")
+                    if ordem.notna().all():
+                        serie = serie.iloc[ordem.argsort()]
+                    else:
+                        numericos = pd.to_numeric(pd.Index(serie.index), errors="coerce")
+                        serie = serie.iloc[numericos.argsort()] if numericos.notna().all() else serie.sort_index()
+                    incompleto = _periodo_incompleto(c, regra, grupos[0], serie.index[-1])
+                    if incompleto is not None and str(serie.index[-1]) == incompleto:
+                        serie = serie.iloc[:-1]
+                    serie.index = serie.index.map(str)
+                if len(serie) >= 2:
+                    anterior, atual = float(serie.iloc[-2]), float(serie.iloc[-1])
+                    variacao = (atual - anterior) / abs(anterior) if anterior else None
+                    leitura = f"{variacao:+.1%}".replace(".", ",") if variacao is not None else "sem base anterior diferente de zero"
+                    saida.append(f"{titulo} - {_legivel(medida)}: {grupos[0]} mais recente ({serie.index[-1]}) "
+                                 f"registrou {_valor(atual, formato)}; varia\u00e7\u00e3o sobre {serie.index[-2]}: {leitura}.")
+                elif len(serie) == 1:
+                    saida.append(f"{titulo} - {_legivel(medida)}: h\u00e1 resultado para {grupos[0]} {serie.index[0]} "
+                                 f"({_valor(serie.iloc[0], formato)}), mas falta outro per\u00edodo para avaliar tend\u00eancia.")
+            elif grupos:
+                pos_max, pos_min = validos.idxmax(), validos.idxmin()
+                maior, menor = df.loc[pos_max], df.loc[pos_min]
+                rotulo_maior = " | ".join(f"{col} {_legivel(str(maior[col]))}" for col in grupos if col in df)
+                saida.append(f"{titulo} - {_legivel(medida)}: maior valor em {rotulo_maior}, "
+                             f"{_valor(maior[medida], formato)}.")
+                if len(validos) > 1 and pos_max != pos_min:
+                    rotulo_menor = " | ".join(f"{col} {_legivel(str(menor[col]))}" for col in grupos if col in df)
+                    diferenca = float(maior[medida]) - float(menor[medida])
+                    saida.append(f"{titulo} - {_legivel(medida)}: menor valor em {rotulo_menor}, "
+                                 f"{_valor(menor[medida], formato)}; diferenca entre extremos: {_valor(diferenca, formato)}.")
+                total = float(validos.sum())
+                if _soma(regra, medida) and total > 0 and float(maior[medida]) >= 0:
+                    share = float(maior[medida]) / total
+                    saida.append(f"{titulo} - {_legivel(medida)}: o maior grupo representa {share:.1%} "
+                                 "do total dos grupos exibidos.".replace(".", ","))
+    return saida
+
+def _periodo_incompleto(c, regra, coluna_periodo, periodo_final):
+    """Identifica mês/ano parcial usando a data máxima da base completa, não uma amostra SQL."""
+    nome_fato = regra.get("fato")
+    data_fim = (c.get("_periodos_fim") or {}).get(nome_fato)
+    if data_fim is None:
+        fato = (c.get("fatos") or {}).get(nome_fato)
+        cfg_fato = c.get("projeto", {}).get("modelo", {}).get("fatos", {}).get(nome_fato, {}) or {}
+        coluna_data = regra.get("coluna_data") or cfg_fato.get("data")
+        if fato is not None and coluna_data in fato:
+            datas = pd.to_datetime(fato[coluna_data], errors="coerce").dropna()
+            data_fim = datas.max() if len(datas) else None
+    if data_fim is None or pd.isna(data_fim):
+        return None
+    data_fim = pd.Timestamp(data_fim)
+    periodo_txt = str(periodo_final)
+    nome_coluna = str(coluna_periodo).lower()
+    if "ano_mes" in nome_coluna or "ano-mes" in nome_coluna or "ano mes" in nome_coluna:
+        incompleto = data_fim.day < data_fim.days_in_month
+        return data_fim.strftime("%Y-%m") if incompleto and periodo_txt == data_fim.strftime("%Y-%m") else None
+    if nome_coluna == "ano" or nome_coluna.startswith("ano_") or nome_coluna in {"year", "calendar_year"}:
+        ano = str(data_fim.year)
+        return ano if periodo_txt == ano and (data_fim.month < 12 or data_fim.day < 31) else None
+    return None
+
+
+def _insights_negocio(lv, c):
+    ws = lv.aba(ABAS[4], "DESCOBERTAS E OPORTUNIDADES",
+                "Evidências observadas, limites de interpretação e perguntas para orientar decisões.", 10,
+                [26, 15, 24, 15, 24, 15, 24, 15, 20, 20])
+    ws.freeze_panes(3, 0)
+    linha = 3
+    lv.faixa(ws, linha, "O QUE OS RESULTADOS MOSTRAM", 10)
+    achados = _gerar_insights_negocio(c)
+    if achados:
+        for i, texto in enumerate(achados, start=linha + 1):
+            ws.merge_range(i, 0, i, 9, f"• {texto}", lv.fmt("texto", bg_color=VERDE_CLARO if i % 2 else "#F3F5F8",
+                                                               font_size=11, indent=1, valign="vcenter"))
+            ws.set_row(i, 40)
+        linha += len(achados) + 2
+    else:
+        ws.merge_range(linha + 1, 0, linha + 1, 9,
+                       "Não há relatórios de negócio configurados. Declare indicadores e análises por período ou segmento para identificar descobertas.",
+                       lv.nota)
+        linha += 3
+    lv.faixa(ws, linha, "PERGUNTAS PARA A TOMADA DE DECISÃO", 10)
+    perguntas = c["projeto"].get("perguntas_negocio") or []
+    if perguntas:
+        for i, pergunta in enumerate(perguntas[:8], start=linha + 1):
+            ws.merge_range(i, 0, i, 9, f"?  {pergunta}", lv.fmt("texto", bg_color=AZUL_CLARO, font_size=11, indent=1))
+            ws.set_row(i, 32)
+    else:
+        ws.merge_range(linha + 1, 0, linha + 1, 9,
+                       "Declare perguntas de negócio junto ao contrato do projeto para direcionar próximas análises.", lv.nota)
+    linha += len(perguntas[:8]) + 2
+    lv.faixa(ws, linha, "COMO INTERPRETAR", 10)
+    limites = [
+        "Os resultados dependem da cobertura do período e das regras declaradas para cada métrica.",
+        "Diferença entre grupos ou variáveis indica associação; não prova que uma característica causou o resultado.",
+        "Não há recomendação automática de ação sem contexto operacional, metas, custos e validação da área responsável.",
+    ]
+    for i, texto in enumerate(limites, start=linha + 1):
+        ws.merge_range(i, 0, i, 9, f"• {texto}", lv.nota)
+        ws.set_row(i, 28)
+
+
+def _sem_previsao_declarada(lv, c):
+    ws = lv.aba(ABA_ML, "INTELIGÊNCIA PREDITIVA",
+                "Previsões aparecem somente quando existe um resultado futuro definido, dados históricos adequados e validação fora da amostra.",
+                10, [24] + [14] * 9)
+    lv.banner(ws, 3, "PREVISÃO NÃO AVALIADA", AZUL_CLARO, 10)
+    ws.merge_range(5, 0, 5, 9,
+                   "Este projeto não declarou um resultado de negócio específico para prever. Nenhuma previsão foi inventada.",
+                   lv.fmt("texto", bold=True, font_size=12, font_color=NAVY, bg_color="#F3F5F8", indent=1, valign="vcenter"))
+    ws.set_row(5, 44)
+    lv.faixa(ws, 7, "O QUE É NECESSÁRIO PARA UMA ANÁLISE PREDITIVA", 10)
+    requisitos = [
+        "Definir com a área de negócio o resultado que se quer antecipar e quando ele precisa ser conhecido.",
+        "Confirmar que há histórico suficiente, datas confiáveis e exemplos representativos desse resultado.",
+        "Declarar o alvo no contrato do projeto; separar treino e teste no tempo quando o objetivo for prever períodos futuros.",
+        "Comparar o modelo com uma referência simples e mostrar erro, limites e variáveis associadas, sem tratar associação como causa.",
+    ]
+    for i, texto in enumerate(requisitos, start=8):
+        ws.merge_range(i, 0, i, 9, f"{i - 7}. {texto}", lv.fmt("texto", bg_color=AZUL_CLARO if i % 2 == 0 else "#F3F5F8", indent=1))
+        ws.set_row(i, 34)
+
+
+def _predicao_negocio(lv, c):
+    if not c.get("_ml"):
+        return _sem_previsao_declarada(lv, c)
+    resultado = c["_ml"]
+    ws = lv.aba(ABA_ML, "INTELIGÊNCIA PREDITIVA",
+                "O que os dados históricos permitem antecipar e com que margem de erro.", 10,
+                [23, 15, 23, 15, 23, 15, 23, 15, 20, 20])
+    ws.freeze_panes(3, 0)
+    if resultado.get("erro"):
+        lv.banner(ws, 3, "NÃO FOI POSSÍVEL VALIDAR UMA PREVISÃO", AMARELO_CLARO, 10)
+        ws.merge_range(5, 0, 5, 9,
+                       f"O resultado sobre {resultado.get('alvo') or 'o alvo definido'} não foi calculado: {resultado['erro']}",
+                       lv.fmt("texto", bg_color="#F3F5F8", font_size=11, indent=1, valign="vcenter"))
+        ws.set_row(5, 48)
+        return
+    situacao = resultado.get("situacao", "aviso")
+    cor = VERDE if situacao == "ok" else AMBAR
+    lv.banner(ws, 3, resultado.get("titulo", "Resultado da avaliação preditiva"), cor, 10)
+    ws.merge_range(4, 0, 4, 9, resultado.get("frase", "A avaliação não gerou uma conclusão resumida."),
+                   lv.fmt("texto", bold=True, font_size=12, font_color=NAVY, indent=1, valign="vcenter"))
+    ws.set_row(4, 42)
+    ws.merge_range(5, 0, 5, 9,
+                   f"Resultado analisado: {resultado.get('alvo', 'não informado')} · "
+                   f"{br_int(resultado.get('linhas', 0))} registros usados na avaliação.", lv.nota)
+    indicadores = resultado.get("indicadores") or []
+    linha = 7
+    lv.faixa(ws, linha, "COMO LER O DESEMPENHO", 10)
+    linha += 1
+    for i, (nome, valor, tipo) in enumerate(indicadores[:4]):
+        col = (i % 4) * 2
+        linha_cartao = linha + (i // 4) * 2
+        ws.merge_range(linha_cartao, col, linha_cartao, col + 1, nome,
+                       lv.fmt("texto", bold=True, bg_color=AZUL_CLARO, font_color=NAVY, align="center"))
+        fmt = lv.fmt("moeda" if tipo == "moeda" else ("percentual" if tipo == "percentual" else "decimal2"),
+                     bold=True, font_size=16, font_color=NAVY, align="center")
+        ws.merge_range(linha_cartao + 1, col, linha_cartao + 1, col + 1, "", fmt)
+        ws.write_number(linha_cartao + 1, col, float(valor), fmt)
+    linha += 4
+    lv.faixa(ws, linha, "FATORES ASSOCIADOS AO RESULTADO", 10)
+    fatores = pd.DataFrame(resultado.get("importancia") or [])
+    if len(fatores):
+        fatores = fatores.head(5).rename(columns={"Coluna": "Fator", "Peso": "Participação na explicação"})
+        linha = lv.tabela(ws, linha + 1, fatores,
+                          {"Participação na explicação": "percentual"},
+                          {"Como pesa": "Associação observada no teste. Não demonstra causa nem efeito de uma ação."})
+    else:
+        ws.merge_range(linha + 1, 0, linha + 1, 9,
+                       "O modelo não identificou fatores consistentes para explicar o resultado.", lv.nota)
+        linha += 3
+    lv.faixa(ws, linha, "LIMITES E PRÓXIMOS PASSOS", 10)
+    notas = [
+        "A avaliação compara previsões com resultados que não foram usados para ajustar o modelo; o desempenho pode mudar em novos períodos.",
+        "Os fatores mostram associação, não provam que uma mudança operacional causará a variação prevista.",
+        *[str(x) for x in (resultado.get("melhorar") or [])[:4]],
+    ]
+    for i, nota in enumerate(notas, start=linha + 1):
+        ws.merge_range(i, 0, i, 9, f"• {nota}", lv.nota)
+        ws.set_row(i, 32)
+
+
 def _insights(lv, c, capa, qualidade, anomalias, pares, ligacoes, negocio):
     ws = lv.aba("9. Insights", "INSIGHTS AUTOMÁTICOS", "As descobertas em frases, geradas pelas contas das outras abas. "
                 "Os críticos primeiro.", 8, [110] + [10] * 7)
@@ -1107,7 +1618,7 @@ def _insights(lv, c, capa, qualidade, anomalias, pares, ligacoes, negocio):
     vazias = qualidade[qualidade["Preenchido"] < 0.5]
     for _, r in vazias.head(2).iterrows():
         qual.append(f"⚠️ A coluna {r['Coluna']} ({r['Tabela']}) está {pct(1 - r['Preenchido'])} vazia: serve pouco para análise.")
-    unificadas = int(qualidade["Grafias unificadas"].sum())
+    unificadas = int(pd.to_numeric(qualidade["Grafias unificadas"], errors="coerce").fillna(0).sum())
     if unificadas:
         qual.append(f"💡 {br(unificadas)} grafias diferentes foram unificadas (ex.: 'sp ', 'SP', 'São Paulo' → uma só).")
     neg = []
@@ -1169,15 +1680,20 @@ def _insights(lv, c, capa, qualidade, anomalias, pares, ligacoes, negocio):
         if abs(v) > 0.9:
             neg.append(f"⚠️ {_legivel(a)} e {_legivel(b)} ({nt}) andam quase iguais (correlação {f'{v:.2f}'.replace('.', ',')}): "
                        "uma provavelmente é conta da outra.")
-    mod = [f"✅ Star schema com {len(c['fatos'])} fato(s) e {len(c['dims'])} dimensão(ões), pronto para o Power BI."]
-    ruins = [x for x in ligacoes if x[COL_NAO_INFORMADO]]
-    if ruins:
-        pior = max(ruins, key=lambda l: l["%"])
-        sem_par = pior[COL_NAO_INFORMADO]
-        mod.append(f"⚠️ {br(sem_par)} linhas de {pior['Fato']} sem par em {pior['Dimensão']} ({pct(pior['%'])}): "
-                   "ficam como 'Não informado'.")
+    if c.get("_modelo_analitico") == "relacional":
+        gold = c.get("_gold_info") or {}
+        texto_modelagem = f"Gold relacional com {len(gold.get('tabelas') or {})} tabelas e {len(gold.get('relacionamentos') or [])} relacoes identificadas. O guia de modelagem esta na aba 7."
+        mod = [texto_modelagem]
     else:
-        mod.append("✅ Todas as linhas dos fatos acharam as suas dimensões.")
+        mod = [f"✅ Star schema com {len(c['fatos'])} fato(s) e {len(c['dims'])} dimensão(ões), pronto para o Power BI."]
+        ruins = [x for x in (ligacoes or []) if x[COL_NAO_INFORMADO]]
+        if ruins:
+            pior = max(ruins, key=lambda l: l["%"])
+            sem_par = pior[COL_NAO_INFORMADO]
+            mod.append(f"⚠️ {br(sem_par)} linhas de {pior['Fato']} sem par em {pior['Dimensão']} ({pct(pior['%'])}): "
+                       "ficam como 'Não informado'.")
+        else:
+            mod.append("✅ Todas as linhas dos fatos acharam as suas dimensões.")
     validacoes = c["resultado"]["validacoes"]
     mod.append(f"✅ {sum(1 for _, _, ok in validacoes if ok)} de {len(validacoes)} validações aprovadas antes de publicar.")
     ml = c.get("_ml")
@@ -1186,8 +1702,9 @@ def _insights(lv, c, capa, qualidade, anomalias, pares, ligacoes, negocio):
     elif ml:
         mod.append(f"🤖 O ML não rodou: {ml['erro']}.")
     linha = 3
+    titulo_modelo = "MODELO RELACIONAL" if c.get("_modelo_analitico") == "relacional" else "MODELO (STAR SCHEMA)"
     for titulo, cor, frases in (("QUALIDADE DOS DADOS", "#E7F3FF", qual), ("NEGÓCIO", VERDE_CLARO, neg or
-                                ["💡 Os relatórios do projeto estão na aba 8."]), ("MODELO (STAR SCHEMA)", LILAS, mod)):
+                                ["💡 Os relatórios do projeto estão na aba 8."]), (titulo_modelo, LILAS, mod)):
         lv.faixa(ws, linha, titulo, 8)
         linha += 1
         for f in frases:
@@ -1238,9 +1755,9 @@ def _limpeza(lv, c, capa):
                            "Quanto": "1 arquivo"})
         if r["quarentena"]:
             linhas.append({"Tabela": nt, "Coluna": "várias", "O que estava errado": "Linhas com valor inválido",
-                           "O que foi feito": "Separadas na quarentena, com o motivo (aba 4)", "Antes (exemplo)": "ver aba 4",
+                           "O que foi feito": "Separadas para revisão, com o motivo (aba 4)", "Antes (exemplo)": "ver aba 4",
                            "Depois": "fora dos números", "Quanto": f"{br_int(r['quarentena'])} linha(s)"})
-        pessoais = [col for col, cc2 in (t.get("colunas") or {}).items() if _pessoal(col, (cc2 or {}).get("tipo"))]
+        pessoais = [col for col, cc2 in (t.get("colunas") or {}).items() if _pessoal(col, (cc2 or {}).get("tipo"), (cc2 or {}).get("classificacao"))]
         if pessoais:
             linhas.append({"Tabela": nt, "Coluna": ", ".join(pessoais), "O que estava errado": "Dado pessoal (LGPD)",
                            "O que foi feito": "Usado só para deduplicar no silver; não vai para o gold nem para este relatório",
@@ -1259,7 +1776,7 @@ def _limpeza(lv, c, capa):
     lv.faixa(ws, fim, "RESUMO DA LIMPEZA", 8)
     tab = res["tabelas"].values()
     resumo = [("Linhas que chegaram", capa["chegaram"]), ("Duplicadas removidas", sum(r["duplicadas"] for r in tab)),
-              ("Na quarentena", sum(r["quarentena"] for r in tab)), ("Linhas na análise", capa["na_analise"]),
+              ("Separadas para revisão", sum(r["quarentena"] for r in tab)), ("Linhas na análise", capa["na_analise"]),
               ("Grafias unificadas", len(dp)), ("Arquivos repetidos ignorados", sum(len(r.get("copias", [])) for r in tab))]
     for i, (k, v) in enumerate(resumo, start=1):
         ws.merge_range(fim + i, 0, fim + i, 2, k, lv.fmt("texto", bold=True, zebra=i % 2 == 0))
@@ -1281,7 +1798,7 @@ def br_int(v):
     return f"{int(v):,}".replace(",", ".")
 
 
-def _glossario(lv, com_ml=False):
+def _glossario(lv, com_ml=False, aba_modelagem="7. Star Schema"):
     ws = lv.aba("11. Glossário", "GLOSSÁRIO (INGLÊS ↔ PORTUGUÊS)", "Os termos técnicos do relatório, explicados. "
                 "Clique em 'Onde aparece' para ir à aba.", 6, [5, 26, 28, 16, 70, 18])
     # termo de ML só entra se a aba 12 existe (senão o link "Onde aparece" levaria a uma aba que não há)
@@ -1290,6 +1807,8 @@ def _glossario(lv, com_ml=False):
     for j, nome in enumerate(["#", "Inglês", "Português", "Categoria", "O que é", "Onde aparece"]):
         ws.write(3, j, nome, lv.cab)
     for i, (en, pt, cat, defi, aba) in enumerate(linhas, start=1):
+        if aba == "7. Star Schema":
+            aba = aba_modelagem
         z = i % 2 == 0
         ws.write_number(3 + i, 0, i, lv.fmt("inteiro", z))
         ws.write(3 + i, 1, en, lv.fmt("texto", z, font_name="Courier New", bg_color=CINZA))
@@ -1459,11 +1978,11 @@ def _ml(lv, c):
 
 def escrever_relatorio_completo(contexto, caminho):
     """
-    contexto: nome, projeto, resultado, silver, quarentenas, qualidade, de_paras, dims, fatos,
-              calendario, relatorios  (tudo o que a esteira já calculou)
+    contexto: projeto e resultados analíticos de negócio; erros e governança são relatórios independentes.
     """
     # o desenho interativo do star schema (HTML) vai junto, na mesma pasta; se falhar, o Excel sai assim mesmo
-    nome_html = f"{contexto['nome']}_star_schema.html"
+    sufixo_html = "guia_modelagem" if contexto.get("_modelo_analitico") == "relacional" else "star_schema"
+    nome_html = f"{contexto['nome']}_{sufixo_html}.html"
     try:
         escrever_star_schema_html(contexto, Path(caminho).parent / nome_html)
         contexto = {**contexto, "_star_html": nome_html}
@@ -1493,19 +2012,219 @@ def escrever_relatorio_completo(contexto, caminho):
         contexto = {**contexto, "_ml": resultado_ml}
         contexto["resultado"]["ml"] = {k: resultado_ml.get(k) for k in ("alvo", "titulo", "frase", "erro")}
     lv = Livro(caminho)
-    capa = _capa(lv, contexto)
-    qualidade = _qualidade(lv, contexto)
-    _descritiva(lv, contexto)
-    anomalias = _anomalias(lv, contexto, capa)
-    pares = _correlacoes(lv, contexto)
-    _distribuicoes(lv, contexto)
-    ligacoes = _star_schema(lv, contexto)
-    negocio = _negocio(lv, contexto)
-    _insights(lv, contexto, capa, qualidade, anomalias, pares, ligacoes, negocio)
-    _limpeza(lv, contexto, capa)
-    _glossario(lv, com_ml=bool(contexto.get("_ml")))
-    if contexto.get("_ml"):
-        _ml(lv, contexto)
+    _visao_executiva(lv, contexto)
+    _negocio(lv, contexto, "indicadores", ABAS[1], "INDICADORES DO NEGÓCIO")
+    _negocio(lv, contexto, "tendencias", ABAS[2], "TENDÊNCIAS E EVOLUÇÃO")
+    _negocio(lv, contexto, "segmentos", ABAS[3], "PRODUTOS E SEGMENTOS")
+    _insights_negocio(lv, contexto)
+    _predicao_negocio(lv, contexto)
+    _abas_detalhamento_negocio(lv, contexto)
+    lv.wb.worksheets()[0].activate()
+    lv.salvar()
+    return caminho
+
+
+def _abas_detalhamento_negocio(lv, contexto):
+    """Inclui resultados agregados completos em abas consultáveis, sem limitar à prévia executiva."""
+    projeto = contexto["projeto"]
+    usados = {aba.get_name().casefold() for aba in lv.wb.worksheets()}
+    limite_excel = 1_048_570  # reserva título, contexto e cabeçalho
+    for nome, (df, formatos) in contexto.get("relatorios", {}).items():
+        if len(df) <= MAX_LINHAS_BLOCO:
+            continue
+        regra = (projeto.get("relatorios") or {}).get(nome, {})
+        titulo = regra.get("titulo") or _legivel(nome)
+        dados = df.drop(columns=[c for c in ("latitude", "longitude", "codigo_ibge") if c in df]).copy()
+        base = re.sub(r"[\[\]:*?/\\]", " ", f"Dados - {titulo}").strip() or "Dados detalhados"
+        partes = [dados.iloc[inicio:inicio + limite_excel]
+                  for inicio in range(0, len(dados), limite_excel)] or [dados]
+        for indice, parte in enumerate(partes, start=1):
+            sufixo = f" ({indice})" if len(partes) > 1 else ""
+            nome_aba = (base[:31 - len(sufixo)].rstrip() + sufixo)[:31]
+            contador = 2
+            while nome_aba.casefold() in usados:
+                sufixo = f" ({contador})"
+                nome_aba = (base[:31 - len(sufixo)].rstrip() + sufixo)[:31]
+                contador += 1
+            usados.add(nome_aba.casefold())
+            contexto_aba = (f"Dados agregados do agrupamento configurado: {titulo}. "
+                            f"{len(df):,} grupos retornados; parte {indice} de {len(partes)}.")
+            if regra.get("resultado_truncado"):
+                contexto_aba += (f" ATENCAO: o limite da consulta foi atingido; estes sao os primeiros "
+                                 f"{len(df):,} grupos e ha mais grupos na Gold. "
+                                 f"{regra.get('descricao', '')}")
+            ws = lv.aba(nome_aba, titulo, contexto_aba, max(1, len(parte.columns)),
+                        [18] * max(1, len(parte.columns)))
+            tipos = {_legivel(col): formatos[col] for col in parte.columns if col in formatos}
+            for col in parte.columns:
+                if _coluna_ano(col):
+                    valores = pd.to_numeric(parte[col], errors="coerce")
+                    if valores.dropna().eq(valores.dropna().round()).all():
+                        parte[col] = valores.astype("Int64")
+                        tipos[_legivel(col)] = "inteiro"
+                elif pd.api.types.is_integer_dtype(parte[col]):
+                    tipos[_legivel(col)] = "inteiro"
+            parte.columns = [_legivel(col) for col in parte.columns]
+            lv.tabela(ws, 3, parte, tipos)
+
+
+def escrever_relatorio_erros(contexto, caminho):
+    """Gera no Gold um registro audit\u00e1vel de valida\u00e7\u00f5es, duplicidades e grafias corrigidas."""
+    nome = contexto["nome"]
+    projeto = contexto["projeto"]
+    tabela_cfg = projeto.get("tabelas") or {}
+    erros = pd.DataFrame(contexto.get("erros_detalhados") or [])
+    duplicadas = contexto.get("duplicadas") or {}
+    de_paras = pd.DataFrame(contexto.get("de_paras") or [])
+
+    detalhes = []
+    if not erros.empty:
+        for item in erros.to_dict("records"):
+            tabela, campo = item.get("tabela", ""), item.get("campo", "")
+            cfg_col = (tabela_cfg.get(tabela, {}).get("colunas", {}).get(campo) or {})
+            valor = item.get("valor_recebido")
+            valor_texto = "(oculto por privacidade)" if _pessoal(campo, cfg_col.get("tipo"), cfg_col.get("classificacao")) else str(valor)[:250]
+            if valor is None or pd.isna(valor):
+                valor_texto = "(vazio)"
+            faixa = []
+            if cfg_col.get("minimo") is not None or cfg_col.get("maximo") is not None:
+                faixa.append("faixa " + str(cfg_col.get("minimo", "sem m\u00ednimo")) + " a " + str(cfg_col.get("maximo", "sem m\u00e1ximo")))
+            if cfg_col.get("valores"):
+                faixa.append("valores aceitos: " + ", ".join(map(str, cfg_col["valores"])))
+            if cfg_col.get("obrigatoria") or campo in cfg._lista(tabela_cfg.get(tabela, {}).get("chave")):
+                faixa.append("preenchimento obrigat\u00f3rio")
+            if cfg_col.get("tipo"):
+                faixa.append("formato esperado: " + str(cfg_col["tipo"]))
+            detalhes.append({
+                "Tabela": tabela, "Arquivo": item.get("arquivo"), "Linha na origem": item.get("linha"),
+                "Campo": campo or "Arquivo", "Valor recebido": valor_texto,
+                "Problema encontrado": item.get("problema"),
+                "Regra esperada": "; ".join(faixa) or "verificar regra de qualidade",
+                "A\u00e7\u00e3o recomendada": _acao(str(item.get("problema", ""))),
+            })
+    df_erros = pd.DataFrame(detalhes, columns=[
+        "Tabela", "Arquivo", "Linha na origem", "Campo", "Valor recebido",
+        "Problema encontrado", "Regra esperada", "A\u00e7\u00e3o recomendada",
+    ])
+
+    duplicadas_linhas = []
+    for tabela, df in duplicadas.items():
+        chaves = cfg._lista(tabela_cfg.get(tabela, {}).get("chave"))
+        for item in df.to_dict("records"):
+            chave = " | ".join(str(item.get(k, "")) for k in chaves)
+            registro = {"Tabela": tabela, "Arquivo": item.get("arquivo"),
+                        "Linha na origem": item.get("linha"), "Chave repetida": chave,
+                        "Motivo": "Outra linha com a mesma chave foi mantida na Silver."}
+            for coluna in tabela_cfg.get(tabela, {}).get("colunas", {}):
+                if _pessoal(
+                    coluna,
+                    (tabela_cfg[tabela]["colunas"].get(coluna) or {}).get("tipo"),
+                    (tabela_cfg[tabela]["colunas"].get(coluna) or {}).get("classificacao"),
+                ):
+                    registro[f"Original \u00b7 {coluna}"] = "(oculto por privacidade)"
+                else:
+                    registro[f"Original \u00b7 {coluna}"] = item.get(f"original_{coluna}")
+            duplicadas_linhas.append(registro)
+    df_duplicadas = pd.DataFrame(duplicadas_linhas)
+
+    alertas_atipicos = []
+    for tabela, dados in contexto.get("silver", {}).items():
+        for campo in _colunas_numericas(tabela, dados, projeto):
+            serie = pd.to_numeric(dados[campo], errors="coerce")
+            validos = serie.dropna()
+            if len(validos) < 4:
+                continue
+            q1, q3 = validos.quantile(0.25), validos.quantile(0.75)
+            intervalo = q3 - q1
+            if intervalo <= 0:
+                continue
+            mascara = (serie < q1 - 1.5 * intervalo) | (serie > q3 + 1.5 * intervalo)
+            for indice, valor in serie[mascara].items():
+                linha = dados.loc[indice]
+                alertas_atipicos.append({
+                    "Tabela": tabela, "Arquivo": linha.get("_arquivo"),
+                    "Linha na origem": linha.get("_linha"), "Campo": campo,
+                    "Valor observado": valor,
+                    "Faixa usual nesta base": f"{_br(q1 - 1.5 * intervalo)} a {_br(q3 + 1.5 * intervalo)}",
+                    "Leitura": "Valor distante do padr\u00e3o da coluna. Confirmar na fonte; pode ser um caso real.",
+                })
+    df_atipicos = pd.DataFrame(alertas_atipicos)
+
+    if not de_paras.empty:
+        de_paras = de_paras.rename(columns={"tabela": "Tabela", "coluna": "Campo",
+                                             "como_chegou": "Grafia recebida", "padronizado": "Grafia adotada"})
+    col_depara = ["Tabela", "Campo", "Grafia recebida", "Grafia adotada"]
+    df_deparas = de_paras.reindex(columns=col_depara)
+
+    contagens = []
+    if not df_erros.empty:
+        contagens = (df_erros.groupby(["Tabela", "Campo", "Problema encontrado"], dropna=False)
+                     .size().reset_index(name="Ocorr\u00eancias")
+                     .sort_values("Ocorr\u00eancias", ascending=False).to_dict("records"))
+    for tabela, df in duplicadas.items():
+        if len(df):
+            contagens.append({"Tabela": tabela, "Campo": "chave", "Problema encontrado": "registro duplicado",
+                              "Ocorr\u00eancias": len(df)})
+    for tabela, grupo in df_atipicos.groupby("Tabela") if len(df_atipicos) else []:
+        contagens.append({"Tabela": tabela, "Campo": "colunas num\u00e9ricas",
+                          "Problema encontrado": "poss\u00edvel valor at\u00edpico (revisar)",
+                          "Ocorr\u00eancias": len(grupo)})
+    df_resumo = pd.DataFrame(contagens, columns=["Tabela", "Campo", "Problema encontrado", "Ocorr\u00eancias"])
+
+    lv = Livro(caminho)
+    ws = lv.aba("1. Resumo", f"REGISTRO DE ERROS \u2014 {nome}",
+                (f"Amostra de ate {contexto.get('_limite_amostra', 5000):,} linhas por tabela. Totais completos ficam no relatorio de governanca; valores pessoais sao ocultados."
+                 if contexto.get("_sql_governanca") else
+                 "Auditoria da qualidade na origem. Cada ocorrencia mantem arquivo, linha, campo e orientacao de correcao."),
+                10, [20] * 10)
+    total_dup = sum(len(df) for df in duplicadas.values())
+    total_erros = len(df_erros)
+    total_quarentena = sum(len(df) for df in contexto.get("quarentenas", {}).values())
+    total_grafias = len(df_deparas)
+    total_atipicos = len(df_atipicos)
+    metricas = [(("Erros observados na amostra" if contexto.get("_sql_governanca") else "Erros de campo"), total_erros),
+        (("Duplicadas na amostra" if contexto.get("_sql_governanca") else "Linhas duplicadas"), total_dup),
+        (("Para revisão na amostra" if contexto.get("_sql_governanca") else "Separadas para revisão"), total_quarentena), ("Grafias padronizadas", total_grafias),
+                ("Possíveis valores atípicos", total_atipicos)]
+    for i, (rotulo, valor) in enumerate(metricas):
+        col = i * 2
+        ws.merge_range(3, col, 3, col + 1, rotulo,
+                       lv.fmt("texto", bold=True, bg_color=AZUL_CLARO, font_color=NAVY, align="center"))
+        ws.merge_range(4, col, 4, col + 1, "", lv.fmt("inteiro", bold=True, font_size=20,
+                       font_color=VERMELHO if valor else VERDE, align="center", border=0, bg_color="#F7F9FC"))
+        ws.write_number(4, col, valor, lv.fmt("inteiro", bold=True, font_size=20,
+                       font_color=VERMELHO if valor else VERDE, align="center", border=0, bg_color="#F7F9FC"))
+    lv.faixa(ws, 6, "OCORRÊNCIAS E ALERTAS POR TIPO", 10)
+    if len(df_resumo):
+        linha = lv.tabela(ws, 7, df_resumo, {"Ocorr\u00eancias": "inteiro"}, coluna=0)
+        ws.write(linha, 0, "Os detalhes por linha est\u00e3o nas abas seguintes. Grafias padronizadas aparecem separadas porque foram corrigidas automaticamente.", lv.nota)
+    else:
+        ws.write(7, 0, "Nenhum erro, duplicidade ou grafia corrigida foi encontrado nesta execu\u00e7\u00e3o.", lv.nota)
+
+    for nome_aba, titulo, dados, observacao in [
+        ("2. Erros por linha", "ERROS POR LINHA E CAMPO", df_erros,
+         "Falhas de convers\u00e3o, datas inv\u00e1lidas, campos obrigat\u00f3rios vazios, valores fora de faixa ou da lista permitida."),
+        ("3. Duplicadas", "LINHAS DUPLICADAS", df_duplicadas,
+         "Linhas repetidas pela mesma chave. A outra c\u00f3pia foi mantida na Silver; valores pessoais ficam ocultos."),
+        ("4. Grafias", "GRAFIAS PADRONIZADAS", df_deparas,
+         "Varia\u00e7\u00f5es de escrita unificadas automaticamente para facilitar agrupamentos e relat\u00f3rios."),
+        ("5. Alertas", "POSS\u00cdVEIS VALORES AT\u00cdPICOS", df_atipicos,
+         "Sinaliza\u00e7\u00e3o estat\u00edstica para revis\u00e3o. Um valor distante do padr\u00e3o pode ser leg\u00edtimo e permanece na an\u00e1lise."),
+    ]:
+        colunas = max(len(dados.columns), 4)
+        larguras = {
+            "2. Erros por linha": [18, 34, 13, 22, 30, 42, 38, 48],
+            "3. Duplicadas": [18, 34, 13, 22, 46] + [18] * max(len(dados.columns) - 5, 0),
+            "4. Grafias": [20, 24, 38, 38],
+            "5. Alertas": [20, 34, 13, 24, 20, 28, 62],
+        }.get(nome_aba, [22] * colunas)
+        aba = lv.aba(nome_aba, titulo, observacao, colunas, larguras)
+        if len(dados):
+            lv.tabela(aba, 3, dados, {"Linha na origem": "inteiro", "Ocorr\u00eancias": "inteiro"})
+            if nome_aba == "3. Duplicadas":
+                aba.freeze_panes(4, 5)
+        else:
+            aba.write(3, 0, "Nenhum registro nesta categoria nesta execu\u00e7\u00e3o.", lv.nota)
     lv.wb.worksheets()[0].activate()
     lv.salvar()
     return caminho

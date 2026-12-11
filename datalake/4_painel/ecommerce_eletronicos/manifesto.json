@@ -2,7 +2,7 @@
   "projeto": "ecommerce_eletronicos",
   "titulo": "Ecommerce eletronicos",
   "descricao": "Base sintetica de pedidos de um e-commerce ficticio de eletronicos",
-  "gerado_em": "10/12/2026 17:06",
+  "gerado_em": "11/12/2026 17:17",
   "zonas": null,
   "kpis": [
     {
@@ -541,5 +541,8 @@
     ]
   },
   "fluxo": "dados/_fluxo.json",
-  "star_schema": "ecommerce_eletronicos_star_schema.html"
+  "star_schema": "ecommerce_eletronicos_star_schema.html",
+  "tipo_modelagem": "estrela",
+  "titulo_modelagem": null,
+  "descricao_modelagem": null
 }

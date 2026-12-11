@@ -137,7 +137,7 @@ def gerar_diagrama_e_dax(
 
     selo_cls = "selo-ok" if reconciliacao["aprovado"] else "selo-err"
     selo_txt = (
-        f"✅ 100% Reconciliado (Silver = Gold = Parquet) · Divergência R$ {reconciliacao['divergencia_max']:.2f} · {reconciliacao['total_orfaos']} órfãos"
+        f"✅ Reconciliacao aprovada por chave, atributos e Parquet (Silver = Gold = Parquet) · Divergência R$ {reconciliacao['divergencia_max']:.2f} · {reconciliacao['total_orfaos']} órfãos"
         if reconciliacao["aprovado"]
         else f"❌ Divergência detectada ({reconciliacao['divergencia_max']})"
     )

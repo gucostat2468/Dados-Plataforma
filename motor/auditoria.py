@@ -1,103 +1,11 @@
+from decimal import Decimal
 from pathlib import Path
 
-import pandas as pd
+import pyarrow.dataset as ds
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from motor.conexao import quote_ident
-
-
-def auditar_sql_silver_vs_gold(
-    engine: Engine,
-    schema_silver: str,
-    schema_gold_stg: str,
-    gold_info: dict,
-) -> dict:
-    """Trava Contábil SQL: confere matematicamente antes da publicação se:
-    1) COUNT(silver) == COUNT(fato_gold)
-    2) SUM(métricas numéricas silver) == SUM(fato_gold) com tolerância <= 0,01
-    3) 0 órfãos em todas as chaves estrangeiras (FKs reais já garantem, mas auditamos explicitamente)
-    """
-    checagens: list[dict] = []
-    divergencia_max = 0.0
-    total_orfaos = 0
-
-    with engine.connect() as conn:
-        for nome_tab, meta in gold_info["tabelas"].items():
-            if meta["tipo"] != "FATO":
-                continue
-            origem_tab = meta["origem"].split(".", 1)[-1]
-            sil_fqn = f"{quote_ident(schema_silver)}.{quote_ident(origem_tab)}"
-            gol_fqn = f"{quote_ident(schema_gold_stg)}.{quote_ident(nome_tab)}"
-
-            c_sil = int(conn.execute(text(f"SELECT COUNT(*) FROM {sil_fqn}")).scalar() or 0)
-            c_gol = int(conn.execute(text(f"SELECT COUNT(*) FROM {gol_fqn}")).scalar() or 0)
-            checagens.append({
-                "regra": f"Linhas: {schema_silver}.{origem_tab} == {nome_tab}",
-                "esperado": c_sil,
-                "encontrado": c_gol,
-                "diferenca": abs(c_sil - c_gol),
-                "ok": c_sil == c_gol,
-            })
-
-            # Colunas numéricas comuns (exceto chaves)
-            cols_num = conn.execute(
-                text("""
-                    SELECT c1.column_name
-                    FROM information_schema.columns c1
-                    JOIN information_schema.columns c2
-                      ON c1.column_name = c2.column_name
-                    WHERE c1.table_schema = :s1 AND c1.table_name = :t1
-                      AND c2.table_schema = :s2 AND c2.table_name = :t2
-                      AND c1.data_type IN ('numeric', 'double precision', 'real', 'integer', 'bigint', 'smallint', 'money')
-                      AND c1.column_name NOT LIKE 'id_%'
-                      AND c1.column_name NOT LIKE 'sk_%'
-                      AND c1.column_name NOT LIKE 'cod_%'
-                """),
-                {"s1": schema_silver, "t1": origem_tab, "s2": schema_gold_stg, "t2": nome_tab},
-            ).scalars().all()
-
-            for col in cols_num:
-                s_sil = float(conn.execute(text(f"SELECT COALESCE(SUM({quote_ident(col)}::numeric), 0) FROM {sil_fqn}")).scalar() or 0.0)
-                s_gol = float(conn.execute(text(f"SELECT COALESCE(SUM({quote_ident(col)}::numeric), 0) FROM {gol_fqn}")).scalar() or 0.0)
-                diff = round(abs(s_sil - s_gol), 2)
-                divergencia_max = max(divergencia_max, diff)
-                checagens.append({
-                    "regra": f"Soma({col}): Silver == {nome_tab}",
-                    "esperado": round(s_sil, 2),
-                    "encontrado": round(s_gol, 2),
-                    "diferenca": diff,
-                    "ok": diff <= 0.01,
-                })
-
-        # Conferir órfãos em todos os relacionamentos
-        for rel in gold_info["relacionamentos"]:
-            f_fqn = f"{quote_ident(schema_gold_stg)}.{quote_ident(rel['fato'])}"
-            d_fqn = f"{quote_ident(schema_gold_stg)}.{quote_ident(rel['dim'])}"
-            orf = int(conn.execute(text(f"""
-                SELECT COUNT(*)
-                FROM {f_fqn} f
-                LEFT JOIN {d_fqn} d ON f.{quote_ident(rel['coluna_fato'])} = d.{quote_ident(rel['coluna_dim'])}
-                WHERE d.{quote_ident(rel['coluna_dim'])} IS NULL
-            """)).scalar() or 0)
-            rel["orfaos"] = orf
-            total_orfaos += orf
-            checagens.append({
-                "regra": f"Integridade {rel['fato']}.{rel['coluna_fato']} -> {rel['dim']}",
-                "esperado": 0,
-                "encontrado": orf,
-                "diferenca": orf,
-                "ok": orf == 0,
-            })
-
-    aprovado = all(c["ok"] for c in checagens)
-    return {
-        "status": "OK" if aprovado else "DIVERGENCIA",
-        "aprovado": aprovado,
-        "divergencia_max": round(divergencia_max, 2),
-        "total_orfaos": total_orfaos,
-        "checagens": checagens,
-    }
 
 
 def auditar_parquet_vs_gold(
@@ -109,8 +17,19 @@ def auditar_parquet_vs_gold(
     checagens = list(reconciliacao["checagens"])
     for nome_tab, meta in gold_info["tabelas"].items():
         pasta_tab = pasta_modelo_tmp / nome_tab
-        df_pq = pd.read_parquet(pasta_tab)
-        n_pq = len(df_pq)
+        if pasta_tab.is_dir():  # Compatibilidade com publicacoes antigas em uma pasta por tabela.
+            conjunto = ds.dataset(pasta_tab, format="parquet")
+        else:
+            arquivos = list(pasta_modelo_tmp.glob(f"{nome_tab}__*.parquet"))
+            unico = pasta_modelo_tmp / f"{nome_tab}.parquet"
+            if unico.is_file():
+                arquivos.append(unico)
+            if not arquivos:
+                raise FileNotFoundError(
+                    f"Nenhum Parquet Gold encontrado para {nome_tab!r} em {pasta_modelo_tmp}."
+                )
+            conjunto = ds.dataset(arquivos, format="parquet")
+        n_pq = conjunto.count_rows()
         n_gold = int(meta["linhas"])
         checagens.append({
             "regra": f"Parquet == Postgres Gold ({nome_tab})",
@@ -123,7 +42,167 @@ def auditar_parquet_vs_gold(
     aprovado = all(c["ok"] for c in checagens)
     return {
         **reconciliacao,
-        "status": "OK" if aprovado else "DIVERGENCIA",
+        "status": ("OK_COM_ALERTAS" if reconciliacao.get("avisos") else "OK") if aprovado else "DIVERGENCIA",
         "aprovado": aprovado,
         "checagens": checagens,
     }
+
+
+def auditar_sql_silver_vs_gold(
+    engine: Engine,
+    schema_silver: str,
+    schema_gold_stg: str,
+    gold_info: dict,
+) -> dict:
+    """Compara cada linha por chave declarada e seus atributos comuns antes da publicação."""
+    checagens: list[dict] = []
+    avisos: list[dict] = []
+    divergencia_max = Decimal(0)
+    total_orfaos = 0
+
+    with engine.connect() as conn:
+        for nome_tab, meta in gold_info["tabelas"].items():
+            if meta.get("tipo") not in {"FATO", "DIM", "TABELA"} or not meta.get("origem"):
+                continue
+            origem_tab = meta["origem"].split(".", 1)[-1]
+            sil_fqn = f"{quote_ident(schema_silver)}.{quote_ident(origem_tab)}"
+            gol_fqn = f"{quote_ident(schema_gold_stg)}.{quote_ident(nome_tab)}"
+            c_sil = int(conn.execute(text(f"SELECT COUNT(*) FROM {sil_fqn}")).scalar() or 0)
+            c_gol = int(conn.execute(text(f"SELECT COUNT(*) FROM {gol_fqn}")).scalar() or 0)
+            esperado_linhas = c_sil + (1 if meta.get("tipo") == "DIM" else 0)
+            checagens.append({"regra": f"Contagem Silver/Gold: {origem_tab} == {nome_tab}",
+                              "esperado": esperado_linhas, "encontrado": c_gol,
+                              "diferenca": abs(esperado_linhas - c_gol), "ok": esperado_linhas == c_gol})
+
+            def colunas(schema: str, tabela: str) -> set[str]:
+                return set(conn.execute(text("""
+                    SELECT column_name FROM information_schema.columns
+                    WHERE table_schema=:schema AND table_name=:tabela
+                """), {"schema": schema, "tabela": tabela}).scalars().all())
+
+            sil_cols = colunas(schema_silver, origem_tab)
+            gold_cols = colunas(schema_gold_stg, nome_tab)
+            chaves = [str(k) for k in (meta.get("chave_negocio") or [])]
+            if meta.get("tipo") == "FATO":
+                chaves_origem = [str(k) for k in (meta.get("chave_negocio") or [])]
+                chaves_gold = [f"negocio_{k}" if f"negocio_{k}" in gold_cols else k for k in chaves_origem]
+                chaves = chaves_gold
+                chave_silver = chaves_origem
+                chave_gold = chaves_gold
+            else:
+                chaves = [str(k) for k in (meta.get("chave_negocio") or [])]
+                chave_silver = [k for k in chaves if k in sil_cols and k in gold_cols]
+                chave_gold = chave_silver
+            if not chaves or len(chave_silver) != len(chaves) or len(chave_gold) != len(chaves):
+                checagens.append({"regra": f"Reconciliação exata por chave: {origem_tab} == {nome_tab}",
+                                  "esperado": "chave de negócio presente nos dois lados",
+                                  "encontrado": ", ".join(chaves) or "chave não declarada",
+                                  "diferenca": "n/a", "ok": False})
+            else:
+                predicado = " AND ".join(
+                    f"s.{quote_ident(k_sil)} IS NOT DISTINCT FROM g.{quote_ident(k_gold)}"
+                    for k_sil, k_gold in zip(chave_silver, chave_gold)
+                )
+                lado_chaves = [("Silver", sil_fqn, chave_silver), ("Gold", gol_fqn, chave_gold)]
+                for lado, fqn, keys_lado in lado_chaves:
+                    if not keys_lado:
+                        continue
+                    cols_key = ", ".join(quote_ident(k) for k in keys_lado)
+                    nulos = int(conn.execute(text(
+                        f"SELECT COUNT(*) FROM {fqn} WHERE " + " OR ".join(f"{quote_ident(k)} IS NULL" for k in keys_lado)
+                    )).scalar() or 0)
+                    duplicados = int(conn.execute(text(f"""
+                        SELECT COUNT(*) FROM (SELECT 1 FROM {fqn} GROUP BY {cols_key} HAVING COUNT(*) > 1) d
+                    """)).scalar() or 0)
+                    checagens.append({"regra": f"Unicidade de chave {lado}: {nome_tab}",
+                                      "esperado": 0, "encontrado": nulos + duplicados,
+                                      "diferenca": nulos + duplicados, "ok": nulos == 0 and duplicados == 0})
+
+                if meta.get("tipo") == "DIM":
+                    faltantes_gold = int(conn.execute(text(f"""
+                        SELECT COUNT(*) FROM {sil_fqn} s LEFT JOIN {gol_fqn} g ON {predicado}
+                        WHERE g.{quote_ident(chave_gold[0])} IS NULL
+                    """)).scalar() or 0)
+                else:
+                    faltantes_gold = int(conn.execute(text(f"""
+                        SELECT COUNT(*) FROM {sil_fqn} s WHERE NOT EXISTS (
+                            SELECT 1 FROM {gol_fqn} g WHERE {predicado}
+                        )
+                    """)).scalar() or 0)
+                exclusao_membro = (
+                    f" AND g.{quote_ident(meta['pk'])} <> -1"
+                    if meta.get("tipo") == "DIM" and isinstance(meta.get("pk"), str) else ""
+                )
+                if meta.get("tipo") == "DIM":
+                    faltantes_silver = int(conn.execute(text(f"""
+                        SELECT COUNT(*) FROM {gol_fqn} g LEFT JOIN {sil_fqn} s ON {predicado}
+                        WHERE s.{quote_ident(chave_silver[0])} IS NULL{exclusao_membro}
+                    """)).scalar() or 0)
+                else:
+                    faltantes_silver = int(conn.execute(text(f"""
+                        SELECT COUNT(*) FROM {gol_fqn} g WHERE NOT EXISTS (
+                            SELECT 1 FROM {sil_fqn} s WHERE {predicado}
+                        )
+                    """)).scalar() or 0)
+                atributos = sorted((sil_cols & gold_cols) - set(chave_silver) - set(chave_gold)
+                                   - {c for c in gold_cols if c.startswith("sk_")})
+                diferencas = 0
+                if atributos:
+                    desigualdade = " OR ".join(
+                        f"s.{quote_ident(c)} IS DISTINCT FROM g.{quote_ident(c)}" for c in atributos
+                    )
+                    diferencas = int(conn.execute(text(f"""
+                        SELECT COUNT(*) FROM {sil_fqn} s JOIN {gol_fqn} g ON {predicado}
+                        WHERE {desigualdade}
+                    """)).scalar() or 0)
+                for regra, quantidade in (("Chaves ausentes no Gold", faltantes_gold),
+                                           ("Chaves extras no Gold", faltantes_silver),
+                                           ("Linhas com atributos divergentes", diferencas)):
+                    checagens.append({"regra": f"{regra}: {origem_tab} == {nome_tab}",
+                                      "esperado": 0, "encontrado": quantidade,
+                                      "diferenca": quantidade, "ok": quantidade == 0})
+
+            # Totais são controles complementares; Decimal evita perda antes da tolerância.
+            cols_num = conn.execute(text("""
+                SELECT c1.column_name FROM information_schema.columns c1
+                JOIN information_schema.columns c2 ON c1.column_name=c2.column_name
+                WHERE c1.table_schema=:s1 AND c1.table_name=:t1
+                  AND c2.table_schema=:s2 AND c2.table_name=:t2
+                  AND c1.data_type IN ('numeric','double precision','real','integer','bigint','smallint','money')
+                  AND c1.column_name NOT LIKE 'sk_%'
+            """), {"s1": schema_silver, "t1": origem_tab,
+                  "s2": schema_gold_stg, "t2": nome_tab}).scalars().all()
+            for col in ([] if meta.get("tipo") == "DIM" else cols_num):
+                valor_s = conn.execute(text(f"SELECT COALESCE(SUM({quote_ident(col)}::numeric),0) FROM {sil_fqn}")).scalar() or 0
+                valor_g = conn.execute(text(f"SELECT COALESCE(SUM({quote_ident(col)}::numeric),0) FROM {gol_fqn}")).scalar() or 0
+                delta = abs(Decimal(str(valor_s)) - Decimal(str(valor_g)))
+                divergencia_max = max(divergencia_max, delta)
+                checagens.append({"regra": f"Soma complementar({col}): Silver == {nome_tab}",
+                                  "esperado": float(valor_s), "encontrado": float(valor_g),
+                                  "diferenca": float(delta), "ok": delta <= Decimal("0.01")})
+
+        for rel in gold_info["relacionamentos"]:
+            f_fqn = f"{quote_ident(schema_gold_stg)}.{quote_ident(rel['fato'])}"
+            d_fqn = f"{quote_ident(schema_gold_stg)}.{quote_ident(rel['dim'])}"
+            orfaos = int(conn.execute(text(f"""
+                SELECT COUNT(*) FROM {f_fqn} f LEFT JOIN {d_fqn} d
+                  ON f.{quote_ident(rel['coluna_fato'])}=d.{quote_ident(rel['coluna_dim'])}
+                WHERE f.{quote_ident(rel['coluna_fato'])} IS NOT NULL
+                  AND d.{quote_ident(rel['coluna_dim'])} IS NULL
+            """)).scalar() or 0)
+            total_orfaos += orfaos
+            checagens.append({"regra": f"Integridade {rel['fato']}.{rel['coluna_fato']} -> {rel['dim']}",
+                              "esperado": 0, "encontrado": orfaos,
+                              "diferenca": orfaos, "ok": orfaos == 0})
+            if rel.get("chaves_sem_correspondencia"):
+                avisos.append({"tipo": "CHAVE_SEM_DIMENSAO", "relacionamento": rel.get("coluna_origem"),
+                               "quantidade": int(rel["chaves_sem_correspondencia"]),
+                               "tratamento": "Mapeada para membro desconhecido por configuração explícita"})
+            if rel.get("chaves_nulas"):
+                avisos.append({"tipo": "CHAVE_NULA", "relacionamento": rel.get("coluna_origem"),
+                               "quantidade": int(rel["chaves_nulas"]), "tratamento": "Mapeada para membro desconhecido"})
+
+    aprovado = all(item["ok"] for item in checagens)
+    return {"status": ("OK_COM_ALERTAS" if avisos else "OK") if aprovado else "DIVERGENCIA",
+            "aprovado": aprovado, "divergencia_max": float(divergencia_max),
+            "total_orfaos": total_orfaos, "checagens": checagens, "avisos": avisos}

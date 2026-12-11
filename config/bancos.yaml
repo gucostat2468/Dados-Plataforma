@@ -1,39 +1,219 @@
 # Configuração das fontes PostgreSQL.
-# As senhas ficam protegidas no arquivo .env (referenciadas por conexao_env).
+# A origem e somente leitura; o destino analitico precisa ser outro banco PostgreSQL.
+# Configure os dois URLs no .env. Nunca reutilize a URL de producao como destino.
 
 bancos:
   treino_erp:
     descricao: "Banco de treino local (criado com python criar_banco_treino.py)"
-    conexao_env: PG_TREINO_URL
+    conexao_origem_env: PG_TREINO_URL
+    conexao_destino_env: PG_ANALYTICS_URL
     schema_origem: public
     schema_silver: dw_silver
     schema_gold: dw_gold
-    # Escolha "*" para o banco inteiro OU liste exatamente as tabelas desejadas:
-    # tabelas: [vendas, clientes, produtos]
-    tabelas: "*"
+    # auto usa estrela quando fatos/dimensoes e FKs ou relacionamentos declarados estao configurados.
+    # Pode ser sobrescrito por "estrela" ou "relacional" em cada projeto.
+    modelo_analitico: auto
+    tratamento_chaves_sem_correspondencia: bloquear
+    exigir_metadados_semanticos: true
+    objetivo_analise: "Analisar receita, itens e pedidos por mês, produto e cliente; preservar reconciliação com a origem."
+    perguntas_negocio:
+      - "Como a receita e a quantidade de itens variam por mês?"
+      - "Quais produtos e clientes contribuem para os pedidos?"
+      - "Quantos registros foram recebidos, tratados, separados e publicados?"
+    responsavel: "Equipe de Dados"
+    # Escopo explícito: tabelas novas não entram silenciosamente na análise.
+    tabelas: [vendas, clientes, produtos]
     ignorar:
       - "log_*"
       - "tmp_*"
       - "alembic_version"
       - "spatial_ref_sys"
     particionar_fato_acima_de: 100000   # particiona por ano=AAAA no Parquet se o FATO passar desse volume
+    tamanho_lote_extracao: 10000         # limita memoria durante extracao e transferencia
+    limite_amostra_relatorio: 20000      # amostra reproduzivel para estatisticas de alto custo
+    limite_detalhes_governanca: 5000    # limite global de exemplos de linhas separadas para revisao
+    quarentena_max_linhas_iqr: 200000    # IQR ordena valores; acima disso usa alertas amostrais no relatorio
+    max_colunas_iqr_por_tabela: 8        # controles de custo para bases largas
+    pasta_datalake: datalake_sql         # pode apontar para disco com espaco e ACLs adequadas
     quarentena_fator_iqr: 10.0          # isola erros grosseiros (ex: R$ 300M numa base de R$ 500)
     regras_tabelas:
       vendas:
+        papel: FATO
+        descricao: "Itens registrados em pedidos de venda, com valores, quantidades e situação."
+        regra_negocio: "Uma linha representa um item vendido; valor_bruto é o valor do item antes de descontos."
+        grao: "Uma linha por item vendido; id_venda identifica unicamente cada item."
         chave: id_venda
         coluna_data: data_venda
         coluna_incremental: atualizado_em
         obrigatorias: [id_venda, valor_bruto]
         positivas: [valor_bruto, quantidade]
+        colunas:
+          id_venda: {descricao: "Identificador do registro do item vendido.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          id_cliente: {descricao: "Identificador do cliente associado ao item.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          id_produto: {descricao: "Identificador do produto associado ao item.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          data_venda: {descricao: "Data em que o item foi vendido.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          valor_bruto: {descricao: "Valor monetário do item antes da aplicação de descontos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          desconto: {descricao: "Valor monetário de desconto registrado para o item.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          quantidade: {descricao: "Quantidade de unidades do produto no item vendido.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          status: {descricao: "Situação operacional do registro de venda.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+          atualizado_em: {descricao: "Instante da última atualização do registro na origem.", semantica: data_hora, uso_analitico: auditoria, classificacao: INTERNO}
       clientes:
+        papel: DIM
+        descricao: "Cadastro de clientes associado aos registros de venda."
+        regra_negocio: "Serve como contexto de cliente; atributos pessoais não são publicados na Gold."
         chave: id_cliente
+        colunas:
+          id_cliente: {descricao: "Identificador interno do cliente.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          nome_cliente: {descricao: "Nome informado no cadastro do cliente.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          email: {descricao: "Endereço eletrônico informado no cadastro do cliente.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          cidade: {descricao: "Cidade informada no cadastro do cliente.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO}
+          estado: {descricao: "Unidade federativa informada no cadastro do cliente.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO, normalizacao: maiusculas}
       produtos:
+        papel: DIM
+        descricao: "Cadastro de produtos disponíveis para venda."
+        regra_negocio: "Atributos descritivos usados para agrupar os itens vendidos."
         chave: id_produto
+        colunas:
+          id_produto: {descricao: "Identificador interno do produto.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          nome_produto: {descricao: "Nome comercial informado para o produto.", semantica: texto, uso_analitico: dimensao, classificacao: INTERNO}
+          categoria: {descricao: "Categoria comercial usada para agrupar produtos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          marca: {descricao: "Marca comercial associada ao produto.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+    # Permite declarar ligações analíticas quando a origem não possui constraints FK.
+    relacionamentos:
+      - tabela_origem: vendas
+        coluna_origem: id_cliente
+        tabela_destino: clientes
+        coluna_destino: id_cliente
+      - tabela_origem: vendas
+        coluna_origem: id_produto
+        tabela_destino: produtos
+        coluna_destino: id_produto
+    relatorios:
+      resumo_geral:
+        tipo_analise: indicadores
+        titulo: Resumo geral das vendas
+        descricao: "Visao executiva de todos os itens Gold incluidos, calculada sobre a base completa."
+        interpretacao: "Valor bruto corresponde ao valor dos itens antes de descontos; nao representa receita liquida, margem ou lucro. Quantidade soma unidades e linhas conta itens registrados."
+        fato: fato_vendas
+        principal: valor_bruto
+        medidas:
+          valor_bruto: {soma: valor_bruto, formato: moeda}
+          descontos_registrados: {soma: desconto, formato: moeda}
+          unidades_vendidas: {soma: quantidade, formato: inteiro}
+          itens_registrados: {contagem: "*", formato: inteiro}
+      produtos_mais_vendidos:
+        tipo_analise: segmentos
+        titulo: Produtos mais vendidos
+        descricao: "Ranking por unidades registradas, com valor bruto e quantidade de itens."
+        interpretacao: "A ordenacao usa unidades, nao faturamento. O valor bruto nao desconta devolucoes ou cancelamentos sem regra declarada."
+        fato: fato_vendas
+        agrupar_por: [dim_produtos.nome_produto, dim_produtos.categoria]
+        principal: unidades_vendidas
+        ordenar_por: "unidades_vendidas DESC"
+        limite_resultados: 20
+        medidas:
+          unidades_vendidas: {soma: quantidade, formato: inteiro}
+          valor_bruto: {soma: valor_bruto, formato: moeda}
+          itens_registrados: {contagem: "*", formato: inteiro}
+      vendas_por_categoria:
+        tipo_analise: segmentos
+        titulo: Vendas por categoria
+        descricao: "Contribuicao por categoria de produto, ordenada por valor bruto registrado."
+        interpretacao: "Compara valor bruto e unidades registradas; nao permite concluir margem ou lucro sem dados de custo."
+        fato: fato_vendas
+        agrupar_por: [dim_produtos.categoria]
+        principal: valor_bruto
+        ordenar_por: "valor_bruto DESC"
+        medidas:
+          valor_bruto: {soma: valor_bruto, formato: moeda}
+          unidades_vendidas: {soma: quantidade, formato: inteiro}
+          itens_registrados: {contagem: "*", formato: inteiro}
+      vendas_por_mes:
+        tipo_analise: tendencias
+        titulo: Vendas por mes
+        descricao: Indicadores agregados na Gold completa por mes; o relatorio aplica o limite de linhas configurado.
+        interpretacao: "Compara receita bruta e unidades registradas por mês. Não representa receita líquida nem margem."
+        fato: fato_vendas
+        agrupar_por: [dim_calendario.ano_mes]
+        principal: receita
+        ordenar_por: "ano_mes ASC"
+        medidas:
+          receita: {soma: valor_bruto, formato: moeda}
+          itens: {soma: quantidade, formato: inteiro}
+          linhas: {contagem: "*", formato: inteiro}
+
+      vendas_por_marca:
+        tipo_analise: segmentos
+        titulo: Valor e unidades por marca
+        descricao: "Compara o valor bruto registrado e as unidades dos itens por marca."
+        interpretacao: "O valor bruto nao desconta devolucoes, cancelamentos ou custos sem regra de negocio declarada."
+        fato: fato_vendas
+        agrupar_por: [dim_produtos.marca]
+        principal: valor_bruto
+        ordenar_por: "valor_bruto DESC"
+        medidas:
+          valor_bruto: {soma: valor_bruto, formato: moeda}
+          unidades_vendidas: {soma: quantidade, formato: inteiro}
+          itens_registrados: {contagem: "*", formato: inteiro}
+      vendas_por_estado:
+        tipo_analise: segmentos
+        titulo: Valor e unidades por estado do cliente
+        descricao: "Compara os itens registrados por unidade federativa do cadastro do cliente."
+        interpretacao: "O estado do cadastro nao comprova o destino da entrega; registros sem estado precisam ser lidos em separado."
+        fato: fato_vendas
+        agrupar_por: [dim_clientes.estado]
+        principal: valor_bruto
+        ordenar_por: "valor_bruto DESC"
+        medidas:
+          valor_bruto: {soma: valor_bruto, formato: moeda}
+          unidades_vendidas: {soma: quantidade, formato: inteiro}
+          itens_registrados: {contagem: "*", formato: inteiro}
+      vendas_mes_categoria:
+        tipo_analise: tendencias
+        titulo: Valor bruto mensal por categoria
+        descricao: "Mostra a evolucao mensal das categorias de produto com dados agregados na Gold."
+        interpretacao: "Compare meses completos. O ultimo mes pode estar parcial; valor bruto nao representa lucro."
+        fato: fato_vendas
+        agrupar_por: [dim_calendario.ano_mes, dim_produtos.categoria]
+        principal: valor_bruto
+        ordenar_por: "ano_mes ASC"
+        limite_resultados: 10000
+        medidas:
+          valor_bruto: {soma: valor_bruto, formato: moeda}
+          unidades_vendidas: {soma: quantidade, formato: inteiro}
+      vendas_por_status:
+        tipo_analise: segmentos
+        titulo: Itens e valor por status registrado
+        descricao: "Compara a quantidade de itens e o valor bruto conforme o status recebido."
+        interpretacao: "Status e valor sao apresentados como registrados; sem regra declarada, nao se excluem linhas nem se reclassifica receita."
+        fato: fato_vendas
+        agrupar_por: [status]
+        principal: itens_registrados
+        ordenar_por: "itens_registrados DESC"
+        medidas:
+          itens_registrados: {contagem: "*", formato: inteiro}
+          valor_bruto: {soma: valor_bruto, formato: moeda}
+          unidades_vendidas: {soma: quantidade, formato: inteiro}
+      categoria_por_marca:
+        tipo_analise: segmentos
+        titulo: Categorias e marcas
+        descricao: "Compara unidades e valor bruto em cada combinacao de categoria e marca."
+        interpretacao: "A tabela detalhada preserva cada combinacao observada; valores refletem registros da Gold, nao margem."
+        fato: fato_vendas
+        agrupar_por: [dim_produtos.categoria, dim_produtos.marca]
+        principal: valor_bruto
+        ordenar_por: "valor_bruto DESC"
+        limite_resultados: 10000
+        medidas:
+          valor_bruto: {soma: valor_bruto, formato: moeda}
+          unidades_vendidas: {soma: quantidade, formato: inteiro}
+          itens_registrados: {contagem: "*", formato: inteiro}
 
   # Exemplo de segundo banco selecionando apenas 3 tabelas específicas:
   # meu_erp:
   #   descricao: "ERP Produção (somente leitura na origem)"
-  #   conexao_env: PG_ERP_URL
+  #   conexao_origem_env: SQL_PRODUCAO_URL
+  #   conexao_destino_env: PG_ANALYTICS_URL
   #   schema_origem: public
   #   schema_silver: dw_silver
   #   schema_gold: dw_gold

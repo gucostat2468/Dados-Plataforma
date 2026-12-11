@@ -5,14 +5,8 @@ from pathlib import Path
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from motor.catalogo import InfoTabela, eh_coluna_lgpd
+from motor.catalogo import InfoTabela
 from motor.conexao import quote_ident
-
-PALAVRAS_MOEDA = (
-    "valor", "preco", "preço", "total", "receita", "custo", "salario", "salário",
-    "faturamento", "desconto", "lucro", "frete", "ticket", "pago", "montante", "mrr", "bonus",
-)
-PALAVRAS_DATA = ("data", "dt_", "_dt", "date", "emissao", "competencia", "vencimento")
 
 
 def normalizar_nome(col: str) -> str:
@@ -22,7 +16,7 @@ def normalizar_nome(col: str) -> str:
 
 
 def _sql_limpar_moeda(col_q: str) -> str:
-    """Converte texto monetário BR ('R$ 1.234,56') ou US ('1,234.56') para NUMERIC(18,2) com segurança no Postgres."""
+    """Converte texto monetÃ¡rio BR ('R$ 1.234,56') ou US ('1,234.56') para NUMERIC(18,2) com seguranÃ§a no Postgres."""
     return rf"""
     CASE
         WHEN {col_q} IS NULL OR BTRIM({col_q}::text) = '' THEN NULL
@@ -58,28 +52,56 @@ def _buscar_sql_custom(pasta_sql: Path, subpasta: str, banco: str, tabela: str) 
     return None
 
 
-def construir_select_silver(info: InfoTabela, schema_origem: str) -> list[str]:
-    """Gera a lista de expressões SELECT de limpeza/padronização para cada coluna da tabela."""
+def construir_select_silver(info: InfoTabela, schema_origem: str, regra_tabela: dict | None = None) -> list[str]:
+    """Gera a lista de expressÃµes SELECT de limpeza/padronizaÃ§Ã£o para cada coluna da tabela."""
     expressoes: list[str] = []
+    metadados_colunas = {
+        normalizar_nome(nome): meta or {}
+        for nome, meta in ((regra_tabela or {}).get("colunas") or {}).items()
+    }
     for c in info.colunas:
-        cq = quote_ident(c.nome)
+        # Colunas da origem podem conter espaÃ§os/acentos; os nomes vÃªm do catÃ¡logo,
+        # enquanto aliases Gold sÃ£o normalizados e validados.
+        cq = '"' + c.nome.replace('"', '""') + '"'
         alias = quote_ident(normalizar_nome(c.nome))
-        low = c.nome.lower()
+        meta_coluna = metadados_colunas.get(normalizar_nome(c.nome), {})
+        semantica = str(meta_coluna.get("semantica", "")).strip().lower()
+        normalizacao = str(meta_coluna.get("normalizacao", "")).strip().lower()
         tipo = c.tipo_sql.lower()
 
-        if tipo in ("character varying", "text", "character"):
-            if any(p in low for p in PALAVRAS_MOEDA) and "pct" not in low:
+        if any(tipo.startswith(prefixo) for prefixo in (
+            "character varying", "varchar", "nvarchar", "nchar", "character", "char", "text", "string"
+        )):
+            if semantica == "valor_monetario":
                 expressoes.append(f"{_sql_limpar_moeda(cq)} AS {alias}")
-            elif any(p in low for p in PALAVRAS_DATA):
+            elif semantica == "data_hora":
                 expressoes.append(f"{_sql_limpar_data(cq)} AS {alias}")
-            elif low in ("uf", "estado"):
+            elif semantica in {"valor_numerico", "quantidade", "percentual"}:
+                expressoes.append(f"NULLIF(BTRIM({cq}::text), '')::numeric AS {alias}")
+            elif normalizacao == "maiusculas":
                 expressoes.append(f"UPPER(NULLIF(BTRIM({cq}::text), '')) AS {alias}")
-            elif eh_coluna_lgpd(low):
-                expressoes.append(f"NULLIF(BTRIM({cq}::text), '') AS {alias}")
+            elif normalizacao == "minusculas":
+                expressoes.append(f"LOWER(NULLIF(BTRIM({cq}::text), '')) AS {alias}")
             else:
                 expressoes.append(rf"NULLIF(REGEXP_REPLACE(BTRIM({cq}::text), '\s+', ' ', 'g'), '') AS {alias}")
-        elif tipo in ("numeric", "double precision", "real", "money"):
-            expressoes.append(f"ROUND({cq}::numeric, 4) AS {alias}")
+        elif any(tipo.startswith(prefixo) for prefixo in ("numeric", "decimal", "double", "real", "money", "float")):
+            valor_num = _sql_limpar_moeda(cq) if tipo.startswith("money") else f"NULLIF(BTRIM({cq}::text), '')::numeric"
+            expressoes.append(f"ROUND(({valor_num})::numeric, 4) AS {alias}")
+        elif tipo.startswith(("smallint", "integer", "bigint", "int", "serial", "tinyint")):
+            expressoes.append(f"NULLIF(BTRIM({cq}::text), '')::bigint AS {alias}")
+        elif tipo.startswith("date"):
+            expressoes.append(f"NULLIF(BTRIM({cq}::text), '')::date AS {alias}")
+        elif "timestamp" in tipo or tipo.startswith(("datetime", "smalldatetime")):
+            tipo_alvo = "timestamptz" if "with time zone" in tipo or "timezone" in tipo else "timestamp"
+            expressoes.append(f"NULLIF(BTRIM({cq}::text), '')::{tipo_alvo} AS {alias}")
+        elif tipo.startswith(("boolean", "bool", "bit")):
+            # SQL Server BIT e alguns drivers retornam 0/1; PostgreSQL aceita true/false,
+            # mas não a representação numérica em todos os contextos.
+            expressoes.append(
+                f"CASE WHEN LOWER(BTRIM({cq}::text)) IN ('1', 'true', 't', 'yes', 'y') THEN TRUE "
+                f"WHEN LOWER(BTRIM({cq}::text)) IN ('0', 'false', 'f', 'no', 'n') THEN FALSE "
+                f"ELSE NULL END AS {alias}"
+            )
         else:
             expressoes.append(f"{cq} AS {alias}")
     return expressoes
@@ -93,20 +115,28 @@ def executar_silver_tabela(
     pasta_sql: Path,
     incremental: bool = False,
 ) -> dict:
-    """Executa a camada Silver inteiramente dentro do PostgreSQL (limpeza, deduplicação, quarentena e regras de negócio)."""
+    """Executa a camada Silver inteiramente dentro do PostgreSQL (limpeza, deduplicaÃ§Ã£o, quarentena e regras de negÃ³cio)."""
     schema_orig = cfg_banco.get("schema_origem", "public")
     schema_sil = cfg_banco.get("schema_silver", "dw_silver")
     regra_tab = (cfg_banco.get("regras_tabelas") or {}).get(info.nome, {})
     fator_iqr = float(cfg_banco.get("quarentena_fator_iqr", 10.0))
 
     t_norm = normalizar_nome(info.nome)
-    orig_fqn = f"{quote_ident(schema_orig)}.{quote_ident(info.nome)}"
+    orig_fqn = f"{quote_ident(schema_orig)}.{quote_ident(t_norm)}"
     sil_fqn = f"{quote_ident(schema_sil)}.{quote_ident(t_norm)}"
     quar_fqn = f"{quote_ident(schema_sil)}.{quote_ident(f'quarentena_{t_norm}')}"
     raw_tmp_fqn = f"{quote_ident(schema_sil)}.{quote_ident(f'_tmp_base_{t_norm}')}"
 
     cols_map = {normalizar_nome(c.nome): c for c in info.colunas}
-    chave = regra_tab.get("chave") or (normalizar_nome(info.pks[0]) if info.pks else None)
+    chave_cfg = regra_tab.get("chave") or info.pks
+    chaves_cfg = [chave_cfg] if isinstance(chave_cfg, str) else list(chave_cfg or [])
+    chaves = [normalizar_nome(valor) for valor in chaves_cfg]
+    chaves_ausentes = [valor for valor in chaves if valor not in cols_map]
+    if chaves_ausentes:
+        raise ValueError(f"Chave(s) nao encontrada(s) em {info.nome}: {chaves_ausentes}")
+    if incremental and len(chaves) > 1:
+        raise ValueError("Carga incremental com chave composta nao e suportada.")
+    chave = chaves[0] if len(chaves) == 1 else None
     obrigatorias = [normalizar_nome(x) for x in (regra_tab.get("obrigatorias") or []) if normalizar_nome(x) in cols_map]
     positivas = [normalizar_nome(x) for x in (regra_tab.get("positivas") or []) if normalizar_nome(x) in cols_map]
     col_inc = normalizar_nome(regra_tab["coluna_incremental"]) if regra_tab.get("coluna_incremental") else None
@@ -114,8 +144,8 @@ def executar_silver_tabela(
     with engine.begin() as conn:
         conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {quote_ident(schema_sil)}"))
 
-        # Contagem na origem
-        linhas_origem = int(conn.execute(text(f"SELECT COUNT(*) FROM {orig_fqn}")).scalar() or 0)
+        # O extrator conta as linhas durante o streaming; evitar outra leitura integral.
+        linhas_origem = int((cfg_banco.get("_linhas_snapshot") or {}).get(info.nome, 0))
 
         # Se houver SQL customizado na pasta sql/01_silver/, usa ele diretamente
         sql_custom_sil = _buscar_sql_custom(pasta_sql, "01_silver", nome_banco, info.nome)
@@ -123,12 +153,12 @@ def executar_silver_tabela(
             query_base = sql_custom_sil.read_text(encoding="utf-8").format(
                 schema_origem=quote_ident(schema_orig),
                 schema_silver=quote_ident(schema_sil),
-                tabela=quote_ident(info.nome),
+                tabela=quote_ident(t_norm),
             ).rstrip().rstrip(";")
             conn.execute(text(f"DROP TABLE IF EXISTS {raw_tmp_fqn}"))
             conn.execute(text(f"CREATE TABLE {raw_tmp_fqn} AS {query_base}"))
         else:
-            expressoes = construir_select_silver(info, schema_orig)
+            expressoes = construir_select_silver(info, schema_orig, regra_tab)
             where_inc = ""
             if incremental and col_inc and col_inc in cols_map:
                 existe_sil = conn.execute(
@@ -145,19 +175,39 @@ def executar_silver_tabela(
                 text(f"CREATE TABLE {raw_tmp_fqn} AS SELECT {', '.join(expressoes)} FROM {orig_fqn}{where_inc}")
             )
 
-        # Construir condições de Quarentena (nulos obrigatórios, negativos, anomalias extremas IQR)
+        # Construir condiÃ§Ãµes de Quarentena (nulos obrigatÃ³rios, negativos, anomalias extremas IQR)
         motivos_sql: list[str] = []
+        if chaves:
+            condicao_chave_nula = " OR ".join(f"{quote_ident(col)} IS NULL" for col in chaves)
+            rotulo_chave = ", ".join(chaves)
+            motivos_sql.append(
+                f"CASE WHEN {condicao_chave_nula} THEN 'Chave nula em {rotulo_chave}' END"
+            )
         for col_ob in obrigatorias:
-            motivos_sql.append(f"CASE WHEN {quote_ident(col_ob)} IS NULL THEN 'Nulo obrigatório em {col_ob}' END")
+            motivos_sql.append(f"CASE WHEN {quote_ident(col_ob)} IS NULL THEN 'Nulo obrigatÃ³rio em {col_ob}' END")
         for col_pos in positivas:
             motivos_sql.append(f"CASE WHEN {quote_ident(col_pos)} < 0 THEN 'Valor negativo em {col_pos}' END")
 
-        # Detecção de anomalia extrema (ex: > Q3 + 10*IQR) via PERCENTILE_CONT nativo do PostgreSQL
+        # IQR exige ordenacao por coluna. Limites evitam N varreduras completas em fatos grandes.
+        limite_iqr_linhas = int(cfg_banco.get("quarentena_max_linhas_iqr", 200_000))
+        max_colunas_iqr = int(cfg_banco.get("max_colunas_iqr_por_tabela", 8))
+        candidatos_iqr = []
         for col_n, cinfo in cols_map.items():
-            if cinfo.tipo_sql.lower() in ("numeric", "double precision", "real", "money") or (
-                any(p in col_n for p in PALAVRAS_MOEDA) and "pct" not in col_n
+            tipo_c = cinfo.tipo_sql.lower()
+            semantica = str(
+                next((meta.get("semantica", "") for nome, meta in (regra_tab.get("colunas") or {}).items()
+                      if normalizar_nome(nome) == col_n), "")
+            ).lower()
+            if tipo_c.startswith(("numeric", "decimal", "double", "real", "money", "float")) or (
+                semantica in {"valor_monetario", "valor_numerico", "quantidade", "percentual"}
             ):
-                stats = conn.execute(
+                candidatos_iqr.append(col_n)
+        prioridade_iqr = [normalizar_nome(x) for x in (cfg_banco.get("colunas_atipicos") or [])]
+        prioridade_ordem = {nome: idx for idx, nome in enumerate(prioridade_iqr)}
+        candidatos_iqr.sort(key=lambda nome: (prioridade_ordem.get(nome, len(prioridade_iqr)), nome))
+        executa_iqr = linhas_origem <= limite_iqr_linhas
+        for col_n in candidatos_iqr[:max_colunas_iqr] if executa_iqr else []:
+            stats = conn.execute(
                     text(f"""
                         SELECT
                             COUNT({quote_ident(col_n)}) AS n,
@@ -167,7 +217,7 @@ def executar_silver_tabela(
                         WHERE {quote_ident(col_n)} IS NOT NULL
                     """)
                 ).mappings().first()
-                if stats and stats["n"] and stats["n"] >= 20 and stats["q1"] is not None and stats["q3"] is not None:
+            if stats and stats["n"] and stats["n"] >= 20 and stats["q1"] is not None and stats["q3"] is not None:
                     iqr = float(stats["q3"]) - float(stats["q1"])
                     if iqr > 0:
                         lim_sup = float(stats["q3"]) + fator_iqr * iqr
@@ -183,11 +233,20 @@ def executar_silver_tabela(
                             )
 
         expr_motivo = f"NULLIF(CONCAT_WS('; ', {', '.join(motivos_sql)}), '')" if motivos_sql else "NULL::text"
+        rotulo_duplicata = f"Duplicata na chave {', '.join(chaves)}".replace("'", "''")
 
-        # Deduplicação via ROW_NUMBER() OVER (PARTITION BY chave)
-        if chave and chave in cols_map:
-            order_col = f"{quote_ident(col_inc)} DESC NULLS LAST" if (col_inc and col_inc in cols_map) else "ctid DESC"
-            dedup_expr = f"ROW_NUMBER() OVER (PARTITION BY {quote_ident(chave)} ORDER BY {order_col})"
+        # DeduplicaÃ§Ã£o via ROW_NUMBER() OVER (PARTITION BY chave)
+        if chaves:
+            coluna_desempate_cfg = regra_tab.get("coluna_desempate") or regra_tab.get("coluna_incremental")
+            coluna_desempate = normalizar_nome(coluna_desempate_cfg) if coluna_desempate_cfg else None
+            ordem = []
+            if coluna_desempate and coluna_desempate in cols_map:
+                ordem.append(f"{quote_ident(coluna_desempate)} DESC NULLS LAST")
+            # O serializador da linha desempata empates sem depender do ctid,
+            # cuja ordem pode mudar entre snapshots e reorganizacoes fisicas.
+            ordem.append("to_jsonb(t)::text ASC")
+            particao_chave = ", ".join(quote_ident(col) for col in chaves)
+            dedup_expr = f"ROW_NUMBER() OVER (PARTITION BY {particao_chave} ORDER BY {', '.join(ordem)})"
         else:
             dedup_expr = "1"
 
@@ -203,14 +262,14 @@ def executar_silver_tabela(
             )
             SELECT
                 *,
-                CONCAT_WS('; ', _motivo_regra, CASE WHEN _rn > 1 THEN 'Duplicata na chave {chave}' END) AS _motivo_quarentena
+                CONCAT_WS('; ', _motivo_regra, CASE WHEN _rn > 1 THEN '{rotulo_duplicata}' END) AS _motivo_quarentena
             FROM avaliada
             WHERE _motivo_regra IS NOT NULL OR _rn > 1
         """))
 
-        # Tabela Silver limpa (apenas registros válidos e sem duplicatas)
+        # Tabela Silver limpa (apenas registros vÃ¡lidos e sem duplicatas)
         if incremental and col_inc and conn.execute(text("SELECT to_regclass(:fqn)"), {"fqn": f"{schema_sil}.{t_norm}"}).scalar() and chave:
-            # Merge incremental seguro: remove chaves que chegaram atualizadas e insere a versão nova
+            # Merge incremental seguro: remove chaves que chegaram atualizadas e insere a versÃ£o nova
             conn.execute(text(f"""
                 WITH validos AS (
                     SELECT t.*, {expr_motivo} AS _motivo_regra, {dedup_expr} AS _rn
@@ -244,7 +303,7 @@ def executar_silver_tabela(
 
         conn.execute(text(f"DROP TABLE IF EXISTS {raw_tmp_fqn}"))
 
-        # Aplicar regra de negócio customizada (sql/02_regras_negocio/<tabela>.sql), se existir
+        # Aplicar regra de negÃ³cio customizada (sql/02_regras_negocio/<tabela>.sql), se existir
         regra_neg_aplicada = None
         sql_regra = _buscar_sql_custom(pasta_sql, "02_regras_negocio", nome_banco, info.nome)
         if sql_regra:
@@ -260,12 +319,19 @@ def executar_silver_tabela(
             conn.execute(text(f"ALTER TABLE {regra_tmp} RENAME TO {quote_ident(t_norm)}"))
 
         linhas_silver = int(conn.execute(text(f"SELECT COUNT(*) FROM {sil_fqn}")).scalar() or 0)
-        linhas_quar = int(conn.execute(text(f"SELECT COUNT(*) FROM {quar_fqn}")).scalar() or 0)
+        stats_quar = conn.execute(text(f"""
+            SELECT COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE _motivo_quarentena ILIKE '%Duplicata na chave%') AS duplicadas
+            FROM {quar_fqn}
+        """)).mappings().one()
+        linhas_quar_total = int(stats_quar["total"] or 0)
+        linhas_duplicadas = int(stats_quar["duplicadas"] or 0)
+        linhas_quar = linhas_quar_total - linhas_duplicadas
 
-        # Documentação viva no PostgreSQL
+        # DocumentaÃ§Ã£o viva no PostgreSQL
         regra_lbl = regra_neg_aplicada or "padrao_automatico"
         conn.execute(text(
-            f"COMMENT ON TABLE {sil_fqn} IS 'Camada Silver limpa a partir de {schema_orig}.{info.nome}. Regra de negócio: {regra_lbl}.'"
+            f"COMMENT ON TABLE {sil_fqn} IS 'Camada Silver limpa a partir de {schema_orig}.{info.nome}. Regra de negÃ³cio: {regra_lbl}.'"
         ))
 
     return {
@@ -274,5 +340,8 @@ def executar_silver_tabela(
         "linhas_origem": linhas_origem,
         "linhas_silver": linhas_silver,
         "linhas_quarentena": linhas_quar,
+        "linhas_quarentena_total": linhas_quar_total,
+        "linhas_duplicadas": linhas_duplicadas,
+        "iqr_pulado_por_volume": bool(linhas_origem > limite_iqr_linhas),
         "regra_negocio": regra_neg_aplicada,
     }

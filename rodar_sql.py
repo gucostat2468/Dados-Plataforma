@@ -1,6 +1,13 @@
 import argparse
+import json
+import os
+import shutil
 import time
+from datetime import UTC, datetime
 from pathlib import Path
+
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from motor.auditoria import auditar_parquet_vs_gold, auditar_sql_silver_vs_gold
 from motor.catalogo import (
@@ -9,17 +16,29 @@ from motor.catalogo import (
     inspecionar_tabelas,
     listar_tabelas_schema,
 )
-from motor.conexao import carregar_config_bancos, criar_engine_banco
-from motor.diagrama_powerbi import gerar_diagrama_e_dax
+from motor.conexao import (
+    carregar_config_bancos,
+    criar_engine_destino,
+    criar_engine_origem,
+    validar_origem_destino_separados,
+)
+from motor.contrato_semantico_sql import validar_contrato_semantico
 from motor.dicionario_dados import gerar_dicionario_dados
 from motor.exportador_parquet import (
     exportar_gold_parquet_staging,
     exportar_silver_parquet,
-    publicar_parquet_atomico,
+    publicar_parquets_atomico,
     salvar_controle_e_manifesto,
 )
-from motor.gold_sql import construir_gold_staging, publicar_gold_atomico
+from motor.gold_sql import construir_gold_staging, publicar_silver_gold_atomico
+from motor.governanca_sql import gerar_relatorio_governanca
+from motor.painel_sql import publicar_painel_sql
+from motor.relatorio_analitico_sql import (
+    construir_relatorios_negocio,
+    gerar_relatorios_analiticos_sql,
+)
 from motor.silver_sql import executar_silver_tabela
+from motor.snapshot_sql import capturar_snapshot_bronze, excluir_schema_snapshot
 
 
 def imprimir_lista_tabelas(nome_banco: str, schema: str, tabelas: list[dict]) -> None:
@@ -27,7 +46,9 @@ def imprimir_lista_tabelas(nome_banco: str, schema: str, tabelas: list[dict]) ->
     print(f"  {'TABELA':32s} | {'LINHAS (est.)':>14s} | {'TAMANHO':>10s}")
     print("  " + "-" * 64)
     for t in tabelas:
-        print(f"  {t['nome']:32s} | {int(t['linhas_estimadas']):>14,} | {float(t['tamanho_mb']):>7.2f} MB".replace(",", "."))
+        linhas = f"{int(t['linhas_estimadas']):,}".replace(",", ".") if t.get("linhas_estimadas") is not None else "n/d"
+        tamanho = f"{float(t['tamanho_mb']):.2f} MB" if t.get("tamanho_mb") is not None else "n/d"
+        print(f"  {t['nome']:32s} | {linhas:>14s} | {tamanho:>10s}")
 
 
 def imprimir_plano(nome_banco: str, infos: list, drift: list[dict]) -> None:
@@ -49,6 +70,17 @@ def imprimir_plano(nome_banco: str, infos: list, drift: list[dict]) -> None:
         print("\n  ✅ Sem alterações inesperadas de schema (Schema Drift = 0).")
 
 
+def _gravar_status_snapshot(pasta: Path, run_id: str, estado: str, erro: Exception | None = None) -> None:
+    pasta.mkdir(parents=True, exist_ok=True)
+    conteudo = {"run_id": run_id, "estado": estado,
+                "atualizado_em_utc": datetime.now(UTC).isoformat(timespec="seconds")}
+    if erro is not None:
+        conteudo["tipo_erro"] = type(erro).__name__
+    temporario = pasta / "_status.tmp"
+    temporario.write_text(json.dumps(conteudo, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporario.replace(pasta / "_status.json")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Esteira ELT PostgreSQL -> Star Schema -> Parquet (Power BI)")
     parser.add_argument("--banco", required=True, help="Nome do banco configurado em config/bancos.yaml")
@@ -58,7 +90,7 @@ def main() -> None:
     parser.add_argument("--incremental", action="store_true", help="Ativa carga incremental por watermark nas tabelas configuradas")
     args = parser.parse_args()
 
-    t0 = time.time()
+    t0 = time.perf_counter()
     bancos = carregar_config_bancos()
     if args.banco not in bancos:
         raise SystemExit(f"❌ Banco '{args.banco}' não encontrado em config/bancos.yaml. Disponíveis: {list(bancos.keys())}")
@@ -68,11 +100,12 @@ def main() -> None:
     schema_sil = cfg_banco.get("schema_silver", "dw_silver")
     schema_gold = cfg_banco.get("schema_gold", "dw_gold")
 
-    engine = criar_engine_banco(cfg_banco)
-    todas = listar_tabelas_schema(engine, schema_orig)
+    origem = criar_engine_origem(cfg_banco)
+    todas = listar_tabelas_schema(origem, schema_orig)
 
     if args.listar:
         imprimir_lista_tabelas(args.banco, schema_orig, todas)
+        origem.dispose()
         return
 
     selecao = args.tabelas if args.tabelas is not None else cfg_banco.get("tabelas", "*")
@@ -80,69 +113,228 @@ def main() -> None:
     if not escolhidas:
         raise SystemExit("⚠️ Nenhuma tabela selecionada após aplicar os filtros.")
 
-    infos = inspecionar_tabelas(engine, schema_orig, escolhidas)
+    infos = inspecionar_tabelas(origem, schema_orig, escolhidas)
+    for info in infos:
+        papel = (cfg_banco.get("regras_tabelas") or {}).get(info.nome, {}).get("papel")
+        if papel:
+            papel = str(papel).upper()
+            papeis_validos = {"FATO", "DIM"} if cfg_banco.get("modelo_analitico", "auto") != "relacional" else {"FATO", "DIM", "TABELA"}
+            if papel not in papeis_validos:
+                origem.dispose()
+                raise SystemExit(f"Papel inválido para {info.nome}: use FATO ou DIM.")
+            info.papel_sugerido = papel
+    lacunas_semanticas = validar_contrato_semantico(infos, cfg_banco)
     root_dl = Path("datalake_sql")
     drift = detectar_schema_drift(infos, root_dl / args.banco / "02_gold" / "_manifesto.json")
 
     if args.plano:
         imprimir_plano(args.banco, infos, drift)
+        if lacunas_semanticas:
+            print("\n  METADADOS DE NEGÓCIO PENDENTES (a execução integral será bloqueada):")
+            for lacuna in lacunas_semanticas:
+                print(f"     - {lacuna}")
+        origem.dispose()
         return
 
-    print(f"🚀 ESTEIRA POSTGRESQL — Banco '{args.banco}' ({len(infos)} tabela(s))")
-    if drift:
-        print(f"⚠️  Schema Drift detectado ({len(drift)} alerta(s)):")
-        for d in drift:
-            print(f"    - [{d['tipo']}] {d['tabela']}: {d['detalhe']}")
+    if lacunas_semanticas:
+        origem.dispose()
+        detalhes = "\n - ".join(lacunas_semanticas)
+        raise SystemExit(
+            "Execução interrompida antes de extrair os dados: o contrato semântico está incompleto. "
+            "Complete config/bancos.yaml e revise no modo --plano:\n - " + detalhes
+        )
 
-    # 1. SILVER (Limpeza, Padronização, Deduplicação, Quarentena e Regras de Negócio em SQL)
-    pasta_sql = Path("sql")
-    resumos_silver = []
-    for info in infos:
-        res = executar_silver_tabela(engine, args.banco, info, cfg_banco, pasta_sql, incremental=args.incremental)
-        resumos_silver.append(res)
-        regra_txt = f" · regra={res['regra_negocio']}" if res["regra_negocio"] else ""
-        print(f"  🧹 Silver [{res['tabela']}]: {res['linhas_origem']:,} -> {res['linhas_silver']:,} válidas · {res['linhas_quarentena']:,} quarentena{regra_txt}".replace(",", "."))
+    if args.incremental:
+        origem.dispose()
+        raise SystemExit("--incremental foi desativado nesta versao segura: a captura Bronze usa snapshot completo para preservar consistencia entre tabelas.")
 
-    # 2. GOLD STAGING (Star Schema com PK, FK, índices, linha -1 Kimball e Dicionário COMMENT ON)
-    gold_info = construir_gold_staging(engine, infos, cfg_banco)
-    print(f"  ⭐ Gold Staging ({gold_info['schema_staging']}): {len(gold_info['tabelas'])} tabela(s) · {len(gold_info['relacionamentos'])} FK(s)")
+    try:
+        destino = criar_engine_destino(cfg_banco)
+        validar_origem_destino_separados(origem, destino)
+    except Exception:
+        if "destino" in locals():
+            destino.dispose()
+        origem.dispose()
+        raise
+    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    sufixo = run_id.replace("T", "_").replace("Z", "")
+    schema_snapshot = f"bronze_{sufixo}"
+    schema_silver_stg = f"{schema_sil}_stg_{sufixo}"
+    schema_gold_stg = f"{schema_gold}_stg_{sufixo}"
+    root_dl = Path(cfg_banco.get("pasta_datalake") or os.getenv("DATALAKE_SQL_PASTA") or "datalake_sql")
+    raiz_banco = root_dl / args.banco
+    bronze_dir = raiz_banco / "00_bronze" / run_id
+    gold_dir = raiz_banco / "02_gold"
+    report_tmp = gold_dir / f"_relatorios_tmp_{run_id}"
+    pasta_silver_tmp = raiz_banco / f"01_silver_tmp_{sufixo}"
+    pasta_modelo_tmp = gold_dir / f"modelo_tmp_{sufixo}"
 
-    # 3. TRAVA CONTÁBIL SQL (Silver == Gold Staging + 0 órfãos)
-    reconciliacao = auditar_sql_silver_vs_gold(engine, schema_sil, gold_info["schema_staging"], gold_info)
-    if not reconciliacao["aprovado"]:
-        falhas = [c for c in reconciliacao["checagens"] if not c["ok"]]
-        raise SystemExit(f"❌ TRAVA CONTÁBIL SQL FALHOU — publicação abortada: {falhas}")
+    print(f"🚀 ESTEIRA SQL ISOLADA — '{args.banco}' ({len(infos)} tabela(s)); origem somente leitura; destino separado")
+    lock_conn = destino.connect()
+    lock_key = f"esteira_sql:{destino.url.database}:{args.banco}"
+    lock_adquirido = bool(lock_conn.execute(
+        text("SELECT pg_try_advisory_lock(hashtext(:chave))"), {"chave": lock_key}
+    ).scalar())
+    if not lock_adquirido:
+        lock_conn.close()
+        destino.dispose()
+        origem.dispose()
+        raise SystemExit(f"Ja existe uma execucao da esteira para '{args.banco}' neste banco de destino.")
+    commit_publicado = False
+    captura_completa = False
+    try:
+        captura = capturar_snapshot_bronze(
+            origem, destino, infos, schema_orig, schema_snapshot, bronze_dir,
+            tamanho_lote=int(cfg_banco.get("tamanho_lote_extracao", 10_000)),
+        )
+        captura_completa = True
+        _gravar_status_snapshot(bronze_dir, run_id, "snapshot_capturado")
+        cfg_exec = {
+            **cfg_banco, "schema_origem": schema_snapshot, "schema_silver": schema_silver_stg,
+            "schema_gold_staging": schema_gold_stg, "_linhas_snapshot": captura["linhas_por_tabela"],
+        }
+        resumos_silver = []
+        for info in infos:
+            res = executar_silver_tabela(destino, args.banco, info, cfg_exec, Path("sql"), incremental=False)
+            resumos_silver.append(res)
+            print(f"  Silver [{res['tabela']}]: {res['linhas_origem']:,} -> {res['linhas_silver']:,}; "
+                  f"{res['linhas_duplicadas']:,} duplicadas; {res['linhas_quarentena']:,} separadas para revisao".replace(",", "."))
 
-    # 4. EXPORTAÇÃO PARQUET (Staging) + RECONCILIAÇÃO PARQUET == GOLD
-    exportar_silver_parquet(engine, args.banco, schema_sil, resumos_silver, root_datalake=root_dl)
-    pasta_modelo_tmp, mapa_arqs = exportar_gold_parquet_staging(
-        engine, args.banco, gold_info["schema_staging"], gold_info, cfg_banco, root_datalake=root_dl
-    )
-    reconciliacao = auditar_parquet_vs_gold(pasta_modelo_tmp, gold_info, reconciliacao)
-    if not reconciliacao["aprovado"]:
-        falhas = [c for c in reconciliacao["checagens"] if not c["ok"]]
-        raise SystemExit(f"❌ TRAVA CONTÁBIL PARQUET FALHOU — publicação abortada: {falhas}")
+        gold_info = construir_gold_staging(destino, infos, cfg_exec)
+        reconciliacao = auditar_sql_silver_vs_gold(destino, schema_silver_stg, gold_info["schema_staging"], gold_info)
+        if not reconciliacao["aprovado"]:
+            raise RuntimeError(f"Reconciliacao SQL reprovada: {[c for c in reconciliacao['checagens'] if not c['ok']]}")
 
-    # 5. PUBLICAÇÃO ATÔMICA (Postgres dw_gold_staging -> dw_gold + Parquet modelo_tmp -> modelo)
-    publicar_gold_atomico(engine, schema_gold)
-    pasta_modelo = publicar_parquet_atomico(pasta_modelo_tmp)
+        if pasta_silver_tmp.exists():
+            shutil.rmtree(pasta_silver_tmp)
+        if pasta_modelo_tmp.exists():
+            shutil.rmtree(pasta_modelo_tmp)
+        exportar_silver_parquet(
+            destino, args.banco, schema_silver_stg, resumos_silver,
+            root_datalake=root_dl, cfg_banco=cfg_exec, pasta_staging=pasta_silver_tmp,
+        )
+        pasta_modelo_tmp, mapa_arqs = exportar_gold_parquet_staging(
+            destino, args.banco, gold_info["schema_staging"], gold_info, cfg_exec,
+            root_datalake=root_dl, pasta_staging=pasta_modelo_tmp,
+        )
+        reconciliacao = auditar_parquet_vs_gold(pasta_modelo_tmp, gold_info, reconciliacao)
+        if not reconciliacao["aprovado"]:
+            raise RuntimeError(f"Reconciliacao Parquet reprovada: {[c for c in reconciliacao['checagens'] if not c['ok']]}")
 
-    dur = time.time() - t0
-    arqs_ctrl = salvar_controle_e_manifesto(
-        args.banco, infos, resumos_silver, gold_info, reconciliacao, mapa_arqs, drift, dur, root_datalake=root_dl
-    )
-    diag_path = gerar_diagrama_e_dax(args.banco, gold_info, reconciliacao, root_dl / args.banco / "02_gold")
-    dic_paths = gerar_dicionario_dados(args.banco, infos, resumos_silver, gold_info, root_dl / args.banco / "02_gold")
+        limite_amostra = int(cfg_banco.get("limite_amostra_relatorio", 20_000))
+        relatorios_negocio, definicoes_relatorios = construir_relatorios_negocio(
+            destino, cfg_exec, gold_info,
+            limite_linhas=int(cfg_banco.get("max_linhas_relatorio", 10_000)),
+        )
+        relatorios = gerar_relatorios_analiticos_sql(
+            args.banco, destino, cfg_exec, relatorios_negocio, definicoes_relatorios,
+            infos, resumos_silver, gold_info, reconciliacao,
+            schema_snapshot, schema_silver_stg, report_tmp, limite_amostra=limite_amostra,
+            run_id=run_id, origem={"dialeto": origem.dialect.name, "banco": origem.url.database,
+                                  "schema": schema_orig},
+            gerado_em_utc=datetime.now(UTC).isoformat(timespec="seconds"),
+        )
+        governanca = gerar_relatorio_governanca(
+            args.banco, origem, destino, schema_orig, schema_sil, schema_gold, run_id,
+            infos, captura, resumos_silver, gold_info, reconciliacao, drift,
+            time.perf_counter() - t0, report_tmp, schema_silver_staging=schema_silver_stg,
+            cfg_banco=cfg_exec, pasta_sql=Path("sql"),
+            pasta_historico=raiz_banco / "_controle" / "execucoes.csv",
+            responsavel=cfg_banco.get("responsavel"),
+            limite_detalhes=int(cfg_banco.get("limite_detalhes_governanca", 5_000)),
+        )
+        dic_paths = gerar_dicionario_dados(
+            args.banco, infos, resumos_silver, gold_info, report_tmp, incluir_excel=False
+        )
 
-    print(f"\n✅ PUBLICADO COM SUCESSO em {dur:.1f}s — Divergência: R$ {reconciliacao['divergencia_max']:.2f} · Órfãos: {reconciliacao['total_orfaos']}")
-    print(f"   📁 Parquet Power BI: {pasta_modelo}")
-    print(f"   ⭐ Diagrama + DAX:   {diag_path}")
-    print(f"   📖 Dicionário HTML:  {dic_paths['html']}")
-    print(f"   📝 Dicionário MD:    {dic_paths['md']}")
-    if "xlsx" in dic_paths:
-        print(f"   📊 Dicionário Excel: {dic_paths['xlsx']}")
-    print(f"   📋 Manifesto:        {arqs_ctrl['manifesto']}")
-    print(f"   🧾 Auditoria:        {arqs_ctrl['reconciliacao']}")
+        # A fonte só foi lida. Schemas e arquivos trocam juntos com rollback em caso de erro.
+        pasta_silver = raiz_banco / "01_silver"
+        gold_dir.mkdir(parents=True, exist_ok=True)
+        report_dir = gold_dir / "relatorios" / run_id
+        publicar_parquets_atomico(
+            [(pasta_silver_tmp, pasta_silver), (pasta_modelo_tmp, gold_dir / "modelo"), (report_tmp, report_dir)],
+            apos_publicar=lambda: publicar_silver_gold_atomico(
+                destino, schema_sil, schema_silver_stg, schema_gold, gold_info["schema_staging"]
+            ),
+        )
+        commit_publicado = True
+        try:
+            _gravar_status_snapshot(bronze_dir, run_id, "publicado")
+        except OSError as erro_status:
+            print(f"Aviso: dados publicados, mas status Bronze nao foi atualizado: {erro_status}")
+        pasta_modelo = gold_dir / "modelo"
+
+        dur = time.perf_counter() - t0
+        arqs_ctrl = salvar_controle_e_manifesto(
+            args.banco, infos, resumos_silver, gold_info, reconciliacao, mapa_arqs, drift, dur,
+            root_datalake=root_dl,
+            metadados_execucao={
+                "run_id": run_id, "responsavel": cfg_banco.get("responsavel", ""),
+                "versao_regras": governanca["versao_regras"],
+                "origem": f"{origem.dialect.name}://{origem.url.host}:{origem.url.port}/{origem.url.database}",
+                "destino_analitico": f"{destino.dialect.name}://{destino.url.host}:{destino.url.port}/{destino.url.database}",
+            },
+        )
+        excluir_schema_snapshot(destino, schema_snapshot)
+        nome_modelagem = (f"{args.banco}_guia_modelagem.html"
+                          if gold_info.get("modelo_analitico") == "relacional"
+                          else f"{args.banco}_star_schema.html")
+        try:
+            painel_sql, indice_paineis = publicar_painel_sql(
+                args.banco, cfg_exec, relatorios_negocio, definicoes_relatorios,
+                report_dir / nome_modelagem, gold_info.get("modelo_analitico", "estrela"),
+            )
+        except Exception as erro_painel:
+            raise RuntimeError(
+                f"A execucao {run_id} foi publicada, mas o dashboard web SQL nao foi gerado: {erro_painel}"
+            ) from erro_painel
+        print(f"\n✅ PUBLICADO em {dur:.1f}s; divergencia={reconciliacao['divergencia_max']} · orfaos={reconciliacao['total_orfaos']}")
+        print(f"   Bronze: {bronze_dir}")
+        print(f"   Silver: {pasta_silver}; Gold/Parquet: {pasta_modelo}")
+        print(f"   Excel executivo/analitico: {relatorios['completo'].name} em {report_dir}")
+        print(f"   Excel governanca/rastreabilidade: {governanca['xlsx'].name} em {report_dir}")
+        modelo_html = f"{args.banco}_{'guia_modelagem' if gold_info.get('modelo_analitico') == 'relacional' else 'star_schema'}.html"
+        print(f"   Modelagem: {modelo_html}; Dicionario: {dic_paths['html'].name}")
+        print(f"   Painel web: {painel_sql}; indice geral: {indice_paineis}")
+        print(f"   Manifesto: {arqs_ctrl['manifesto']}; Auditoria: {arqs_ctrl['reconciliacao']}")
+    except Exception as erro:
+        if commit_publicado:
+            raise RuntimeError(
+                f"Os dados da execucao {run_id} foram publicados, mas houve falha em uma etapa pos-publicacao. "
+                "Valide manifesto e historico antes de continuar."
+            ) from erro
+        if captura_completa:
+            try:
+                estado_falha = "falha_pos_publicacao" if commit_publicado else "falha_apos_snapshot"
+                _gravar_status_snapshot(bronze_dir, run_id, estado_falha, erro)
+            except OSError as erro_status:
+                print(f"Aviso: falha ao registrar status do Bronze: {erro_status}")
+        elif bronze_dir.exists():
+            shutil.rmtree(bronze_dir)
+        # Tudo que e removido aqui pertence ao run atual e ao destino analitico separado.
+        for schema in (schema_snapshot, schema_silver_stg, schema_gold_stg):
+            try:
+                with destino.begin() as conn:
+                    conn.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            except SQLAlchemyError as erro_limpeza:
+                print(f"Aviso: falha ao remover schema temporario {schema}: {erro_limpeza}")
+        for pasta in (pasta_silver_tmp, pasta_modelo_tmp, report_tmp):
+            if pasta.exists():
+                try:
+                    shutil.rmtree(pasta)
+                except OSError as erro_limpeza:
+                    print(f"Aviso: falha ao remover temporarios em {pasta}: {erro_limpeza}")
+        raise
+    finally:
+        try:
+            lock_conn.execute(text("SELECT pg_advisory_unlock(hashtext(:chave))"), {"chave": lock_key})
+        except SQLAlchemyError as erro_lock:
+            print(f"Aviso: falha ao liberar advisory lock; invalidando conexao: {erro_lock}")
+            lock_conn.invalidate()
+        finally:
+            lock_conn.close()
+        origem.dispose()
+        destino.dispose()
 
 
 if __name__ == "__main__":

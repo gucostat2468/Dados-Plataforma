@@ -1,0 +1,129 @@
+{
+ "agrupar_por": [
+  "departamento",
+  "status"
+ ],
+ "temporal": [],
+ "medidas": [
+  {
+   "nome": "funcionarios",
+   "formato": "decimal"
+  },
+  {
+   "nome": "folha_mensal",
+   "formato": "moeda"
+  },
+  {
+   "nome": "salario_medio",
+   "formato": "moeda"
+  }
+ ],
+ "filtro": null,
+ "linhas": [
+  {
+   "departamento": "Opera??es",
+   "status": "Desligado",
+   "funcionarios": 144,
+   "folha_mensal": 1721873.94,
+   "salario_medio": 11957.4579166667
+  },
+  {
+   "departamento": "Pessoas",
+   "status": "Ativo",
+   "funcionarios": 123,
+   "folha_mensal": 1536934.62,
+   "salario_medio": 12495.4034146341
+  },
+  {
+   "departamento": "Finan?as",
+   "status": "Ativo",
+   "funcionarios": 125,
+   "folha_mensal": 1517218.71,
+   "salario_medio": 12137.74968
+  },
+  {
+   "departamento": "Pessoas",
+   "status": "Desligado",
+   "funcionarios": 124,
+   "folha_mensal": 1513333.25,
+   "salario_medio": 12204.3004032258
+  },
+  {
+   "departamento": "Tecnologia",
+   "status": "Ativo",
+   "funcionarios": 116,
+   "folha_mensal": 1512948.14,
+   "salario_medio": 13042.6563793103
+  },
+  {
+   "departamento": "Vendas",
+   "status": "Ativo",
+   "funcionarios": 126,
+   "folha_mensal": 1511704.95,
+   "salario_medio": 11997.6583333333
+  },
+  {
+   "departamento": "Finan?as",
+   "status": "Desligado",
+   "funcionarios": 122,
+   "folha_mensal": 1449199.76,
+   "salario_medio": 11878.6865573771
+  },
+  {
+   "departamento": "Opera??es",
+   "status": "Afastado",
+   "funcionarios": 116,
+   "folha_mensal": 1423417.84,
+   "salario_medio": 12270.8434482759
+  },
+  {
+   "departamento": "Vendas",
+   "status": "Desligado",
+   "funcionarios": 115,
+   "folha_mensal": 1396541.81,
+   "salario_medio": 12143.841826087
+  },
+  {
+   "departamento": "Tecnologia",
+   "status": "Desligado",
+   "funcionarios": 108,
+   "folha_mensal": 1298350.87,
+   "salario_medio": 12021.7673148148
+  },
+  {
+   "departamento": "Finan?as",
+   "status": "Afastado",
+   "funcionarios": 109,
+   "folha_mensal": 1294298.08,
+   "salario_medio": 11874.2943119266
+  },
+  {
+   "departamento": "Opera??es",
+   "status": "Ativo",
+   "funcionarios": 104,
+   "folha_mensal": 1248814.96,
+   "salario_medio": 12007.8361538462
+  },
+  {
+   "departamento": "Pessoas",
+   "status": "Afastado",
+   "funcionarios": 98,
+   "folha_mensal": 1204443.47,
+   "salario_medio": 12290.2394897959
+  },
+  {
+   "departamento": "Vendas",
+   "status": "Afastado",
+   "funcionarios": 99,
+   "folha_mensal": 1151314.88,
+   "salario_medio": 11629.4432323232
+  },
+  {
+   "departamento": "Tecnologia",
+   "status": "Afastado",
+   "funcionarios": 88,
+   "folha_mensal": 1139776.86,
+   "salario_medio": 12952.0097727273
+  }
+ ]
+}

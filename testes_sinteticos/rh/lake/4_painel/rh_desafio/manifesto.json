@@ -1,0 +1,53 @@
+{
+  "projeto": "rh_desafio",
+  "titulo": "Rh desafio",
+  "descricao": "Teste fict?cio de RH com problemas de qualidade, privacidade e deduplica??o.",
+  "gerado_em": "11/12/2026 15:08",
+  "zonas": null,
+  "kpis": [],
+  "relatorios": [
+    {
+      "id": "quadro_por_departamento",
+      "titulo": "Quadro de funcion?rios por departamento",
+      "descricao": "",
+      "arquivo": "dados/quadro_por_departamento.json",
+      "grafico": "heatmap",
+      "largo": false,
+      "agrupar_por": [
+        "departamento",
+        "status"
+      ],
+      "x": "departamento",
+      "serie": "status",
+      "principal": "folha_mensal",
+      "medidas": [
+        {
+          "nome": "funcionarios",
+          "rotulo": "Funcionarios",
+          "formato": "decimal",
+          "aditiva": true
+        },
+        {
+          "nome": "folha_mensal",
+          "rotulo": "Folha mensal",
+          "formato": "moeda",
+          "aditiva": true
+        },
+        {
+          "nome": "salario_medio",
+          "rotulo": "Salario medio",
+          "formato": "moeda",
+          "aditiva": false
+        }
+      ],
+      "cores": {},
+      "cor_por": null,
+      "ordem": null,
+      "base_minima": null,
+      "filtro": null
+    }
+  ],
+  "mapa": null,
+  "fluxo": "dados/_fluxo.json",
+  "star_schema": "rh_desafio_star_schema.html"
+}

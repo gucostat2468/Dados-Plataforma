@@ -8,11 +8,11 @@ O lake fica em `datalake/` por padrão. Para usar outra pasta, configure `DATALA
 
 ```text
 datalake/
-├── 1_bronze/    fontes recebidas, organizadas por projeto
-├── 2_silver/    dados limpos, quarentena e qualidade
-├── 3_gold/      modelo dimensional, Parquet e relatórios Excel
-├── 4_painel/    painéis web locais
-└── 5_controle/  inventários, relatórios de erros e histórico
+|-- 1_bronze/    fontes recebidas, organizadas por projeto
+|-- 2_silver/    dados limpos, quarentena e qualidade
+|-- 3_gold/      modelo dimensional, Parquet e relatorios Excel
+|-- 4_painel/    paineis web locais
+`-- 5_controle/  inventarios, relatorios de erros e historico
 ```
 
 Coloque uma planilha ou arquivo compatível na raiz de `1_bronze/`. Antes da publicação, a descoberta percorre as abas, linhas e colunas. Depois organiza fontes soltas em subpastas candidatas usando o nome do arquivo. Sufixos mensais com ano podem ser agrupados, por exemplo `Vendas_2026_jan` em `vendas_2026`; nomes de ondas como `Nps_Anglo_Onda1` permanecem separados. Cópias idênticas só são removidas quando o SHA-256 confere, e ficam registradas no controle.
@@ -25,11 +25,11 @@ python lake.py painel todos       # regenera os painéis
 python lake.py servir             # abre http://localhost:8080
 ```
 
-As regras por projeto, tabelas, cabeçalhos, limpeza, dimensões, fatos, relatórios e visuais ficam em [`config/projetos.yaml`](config/projetos.yaml). Um projeto novo ou uma alteração de estrutura pausa a publicação até haver configuração explícita. Cada publicação gera o relatório completo Excel com 12 abas e as tabelas Parquet do modelo em estrela quando o projeto está configurado e aprovado.
+As regras por projeto, tabelas, cabeçalhos, limpeza, dimensões, fatos, relatórios e visuais ficam em [`config/projetos.yaml`](config/projetos.yaml). Um projeto novo ou uma alteração de estrutura pausa a publicação até haver configuração explícita. Cada publicação gera o relatório completo de negócio em seis abas: visão executiva, indicadores, tendências, segmentos, insights e oportunidades e inteligência preditiva. Erros, qualidade, governança e modelagem são entregues em arquivos próprios; as tabelas Parquet do modelo são publicadas separadamente quando a configuração permite.
 
 ## Esteira PostgreSQL
 
-O comando `rodar_sql.py` inspeciona e processa tabelas PostgreSQL em modo somente leitura na origem, publica as camadas Silver/Gold no banco e exporta Parquet para consumo no Power BI. As conexões ficam em `.env`; nomes e parâmetros de bancos ficam em [`config/bancos.yaml`](config/bancos.yaml).
+O comando `rodar_sql.py` lê tabelas de origens SQL e publica Bronze/Silver/Gold em um PostgreSQL analítico separado. A conexão de origem é somente leitura; a origem e destino iguais são bloqueados. Configure `conexao_origem_env` e `conexao_destino_env` em [`config/bancos.yaml`](config/bancos.yaml), com URLs no `.env`. O Gold pode ser estrela (`modelo_analitico: estrela`), relacional (`relacional`) ou automático (`auto`, estrela somente com papéis fato/dimensão e relações declarados). O Excel executivo é exclusivamente de negócio; governança fica em outro Excel e a modelagem é entregue em HTML, com desenho estrela e guia Power BI ou, quando for relacional, guia de entidades e relações. Consulte o guia de [arquitetura, governança, performance e operação SQL](docs/esteira_sql.md) antes de conectar produção.
 
 ```powershell
 python rodar_sql.py --banco treino_erp --listar
@@ -38,7 +38,9 @@ python rodar_sql.py --banco treino_erp
 python rodar_sql.py --banco treino_erp --tabelas vendas,clientes,produtos
 ```
 
-Regras SQL versionadas ficam em `sql/02_regras_negocio/`. O exemplo de banco de treino é criado por `python criar_banco_treino.py` depois de configurar o banco `treino_erp`.
+Cada execucao grava Bronze versionado, Parquet Silver/Gold e entrega dois Excel: um relatorio executivo/analitico e outro de governanca/rastreabilidade, com erros, regras, linhagem, reconciliacao e historico. Estatisticas do primeiro usam uma amostra limitada; reconciliacoes e contagens operacionais usam o conjunto completo. O segundo inclui um JSON para auditoria automatizada. O projeto SQL publicado tambem entra no indice do painel web e recebe um dashboard com seus indicadores Gold. O exemplo de banco de treino e criado por `python criar_banco_treino.py`.
+
+O [padrao de entregas](docs/padrao_entregas.md) e comum a todos os projetos, com dados reais ou ficticios: define as planilhas, o modelo Gold, os Parquets e o desenho/guia interativo de Power BI ou de modelagem relacional.
 
 ## Dependências
 

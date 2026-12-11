@@ -52,10 +52,14 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
     shutil.copy2(TEMPLATES / "painel.html", pasta_dest / "index.html")
 
     star_src = pasta_gold / f"{nome}_star_schema.html"
+    guia_src = pasta_gold / f"{nome}_guia_modelagem.html"
     star_rel = None
     if star_src.exists():
         shutil.copy2(star_src, pasta_dest / star_src.name)
         star_rel = star_src.name
+    elif guia_src.exists():
+        shutil.copy2(guia_src, pasta_dest / guia_src.name)
+        star_rel = guia_src.name
 
     fluxo_src = pasta_p_gold / "_fluxo.json"
     fluxo_rel = None
@@ -146,6 +150,9 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
         "mapa": {"camadas": camadas_mapa} if camadas_mapa else None,
         "fluxo": fluxo_rel,
         "star_schema": star_rel,
+        "tipo_modelagem": projeto.get("tipo_modelagem", "estrela"),
+        "titulo_modelagem": projeto.get("titulo_modelagem"),
+        "descricao_modelagem": projeto.get("descricao_modelagem"),
     }
     (pasta_dest / "manifesto.json").write_text(json.dumps(manifesto, ensure_ascii=False, indent=2), encoding="utf-8")
     return pasta_dest / "index.html"
@@ -162,7 +169,8 @@ def gerar_indice_paineis(raiz_lake: Path) -> Path:
             "projeto": m["projeto"],
             "titulo": m["titulo"],
             "descricao": m["descricao"],
-            "graficos": len(m.get("relatorios") or []) + (1 if m.get("mapa") else 0),
+            "graficos": len(m.get("relatorios") or []) + (1 if m.get("mapa") else 0)
+                        + (1 if m.get("star_schema") else 0),
             "gerado_em": m["gerado_em"],
         })
     (pasta_p / "paineis.json").write_text(json.dumps(lista, ensure_ascii=False, indent=2), encoding="utf-8")

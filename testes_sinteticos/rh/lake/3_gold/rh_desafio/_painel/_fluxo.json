@@ -1,0 +1,34 @@
+{
+ "tabelas": [
+  {
+   "tabela": "colaboradores",
+   "origem": "planilhas",
+   "fonte": "colaboradores",
+   "tipo_fonte": null,
+   "arquivos": 1,
+   "copias_ignoradas": 0,
+   "linhas_bronze": 1836,
+   "duplicadas": 36,
+   "quarentena": 83,
+   "linhas_silver": 1717,
+   "motivos_quarentena": {
+    "salario: fora da faixa permitida": 18,
+    "salario: valor ilegível": 13,
+    "data_admissao: valor ilegível": 12,
+    "data_admissao: obrigatória vazia": 10,
+    "employee_id: obrigatória vazia": 9,
+    "nome: obrigatória vazia": 7,
+    "status: valor fora da lista permitida": 7,
+    "email: valor ilegível": 7
+   },
+   "alimenta": [
+    "fato_funcionarios",
+    "dim_departamento"
+   ]
+  }
+ ],
+ "gold": {
+  "dim_departamento": 5,
+  "fato_funcionarios": 1717
+ }
+}

@@ -3,7 +3,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
 from motor.conexao import conexao_somente_leitura
@@ -41,11 +41,15 @@ class InfoTabela:
     pks: list[str] = field(default_factory=list)
     fks: list[dict] = field(default_factory=list)
     colunas: list[InfoColuna] = field(default_factory=list)
-    papel_sugerido: str = "DIM"  # "FATO" ou "DIM"
+    papel_sugerido: str = "NAO_CLASSIFICADO"  # somente a configuracao de negocio define FATO/DIM
 
 
 def listar_tabelas_schema(engine: Engine, schema: str = "public") -> list[dict]:
     """Lista todas as tabelas do schema com contagem estimada e tamanho em MB."""
+    if engine.dialect.name != "postgresql":
+        insp = inspect(engine)
+        return [{"nome": nome, "linhas_estimadas": None, "tamanho_mb": None}
+                for nome in insp.get_table_names(schema=schema)]
     sql = text("""
         SELECT
             t.table_name AS nome,
@@ -91,30 +95,42 @@ def filtrar_tabelas_selecionadas(
     return escolhidas
 
 
-def _inferir_papel_tabela(info: InfoTabela) -> str:
-    """Classifica automaticamente se a tabela tende a ser FATO ou DIMENSÃO."""
-    nome_low = info.nome.lower()
-    if any(p in nome_low for p in ("venda", "pedido", "item", "lancamento", "transacao", "fatura", "entrega", "atendimento", "folha", "chamado")):
-        return "FATO"
-    if any(p in nome_low for p in ("cliente", "produto", "loja", "fornecedor", "colaborador", "departamento", "categoria", "conta", "plano", "unidade")):
-        return "DIM"
-    # Heurística estrutural: tabelas com >= 2 FKs ou FK + coluna monetária/data tendem a ser FATO
-    n_fks = len(info.fks) + sum(
-        1 for c in info.colunas
-        if c.nome.lower().startswith("id_") and not c.eh_pk and c.nome.lower() not in {f"id_{nome_low}", f"id_{nome_low.rstrip('s')}"}
-    )
-    tem_medida = any(
-        c.tipo_sql in ("numeric", "double precision", "real", "money")
-        for c in info.colunas
-    )
-    return "FATO" if (n_fks >= 2 or (n_fks >= 1 and tem_medida)) else "DIM"
-
-
 def inspecionar_tabelas(engine: Engine, schema: str, tabelas_meta: list[dict]) -> list[InfoTabela]:
     """Extrai metadados completos (colunas, tipos, PKs, FKs, LGPD) via information_schema."""
     nomes = [t["nome"] for t in tabelas_meta]
     if not nomes:
         return []
+
+    if engine.dialect.name != "postgresql":
+        insp = inspect(engine)
+        resultado = []
+        for meta in tabelas_meta:
+            tabela = meta["nome"]
+            pk = insp.get_pk_constraint(tabela, schema=schema).get("constrained_columns") or []
+            fks, fk_col_dest = [], {}
+            for fk_meta in insp.get_foreign_keys(tabela, schema=schema):
+                tabela_destino = fk_meta.get("referred_table") or ""
+                for col_o, col_d in zip(fk_meta.get("constrained_columns") or [],
+                                        fk_meta.get("referred_columns") or []):
+                    fk = {"tabela_origem": tabela, "coluna_origem": col_o,
+                          "tabela_destino": tabela_destino, "coluna_destino": col_d}
+                    fks.append(fk)
+                    fk_col_dest[(tabela, col_o)] = f"{tabela_destino}.{col_d}"
+            colunas = [
+                InfoColuna(
+                    nome=c["name"], tipo_sql=str(c["type"]), anulavel=bool(c.get("nullable", True)),
+                    eh_pk=c["name"] in pk, fk_destino=fk_col_dest.get((tabela, c["name"])),
+                    eh_lgpd=eh_coluna_lgpd(c["name"]),
+                )
+                for c in insp.get_columns(tabela, schema=schema)
+            ]
+            info = InfoTabela(
+                schema=schema, nome=tabela,
+                linhas_estimadas=max(0, int(meta.get("linhas_estimadas") or 0)),
+                tamanho_mb=float(meta.get("tamanho_mb") or 0), pks=list(pk), fks=fks, colunas=colunas,
+            )
+            resultado.append(info)
+        return resultado
 
     sql_cols = text("""
         SELECT table_name, column_name, data_type, is_nullable
@@ -189,7 +205,6 @@ def inspecionar_tabelas(engine: Engine, schema: str, tabelas_meta: list[dict]) -
             fks=fks_map.get(tn, []),
             colunas=cols_map.get(tn, []),
         )
-        info.papel_sugerido = _inferir_papel_tabela(info)
         resultado.append(info)
     return resultado
 

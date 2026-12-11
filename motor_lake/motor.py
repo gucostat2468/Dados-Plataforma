@@ -41,7 +41,10 @@ from motor_lake.limpeza import (
     de_para_por_frequencia,
     ponto_e_milhar,
 )
-from motor_lake.relatorio_completo import escrever_relatorio_completo
+from motor_lake.relatorio_completo import (
+    escrever_relatorio_completo,
+    escrever_relatorio_erros,
+)
 from transformacao import eventos as ev
 
 RAIZ_PROJETO = Path(__file__).resolve().parents[1]
@@ -193,11 +196,20 @@ def tratar_tabela(bruto, t):
     chave = cfg._lista(t.get("chave"))
     limpo = pd.DataFrame(index=bruto.index)
     motivos = pd.Series([[] for _ in range(len(bruto))], index=bruto.index, dtype=object)
-    qualidade, de_paras = [], []
+    qualidade, de_paras, erros_detalhados = [], [], []
 
     def anotar(mascara, texto):
+        campo = texto.split(":", 1)[0].strip()
         for i in bruto.index[mascara]:
             motivos[i].append(texto)
+            valor = bruto.at[i, campo] if campo in bruto.columns else None
+            erros_detalhados.append({
+                "linha": bruto.at[i, "_linha"],
+                "arquivo": bruto.at[i, "_arquivo"],
+                "campo": campo,
+                "valor_recebido": valor,
+                "problema": texto,
+            })
 
     for i in bruto.index[bruto["_ausentes"] != ""]:
         motivos[i].append(f"coluna obrigatória ausente no arquivo: {bruto.at[i, '_ausentes']}")
@@ -253,8 +265,8 @@ def tratar_tabela(bruto, t):
             info["fora_da_faixa"] = int(fora.sum())
 
         vazio = valores.isna()
+        anotar(invalido, f"{nome}: valor ilegível")
         if obrigatoria:
-            anotar(vazio & invalido, f"{nome}: valor ilegível")
             anotar(vazio & ~invalido, f"{nome}: obrigatória vazia")
         limpo[nome] = valores
         info["preenchido_%"] = round(100 * (1 - vazio.mean()), 2) if len(vazio) else 0
@@ -281,6 +293,10 @@ def tratar_tabela(bruto, t):
     tem_chave = limpo[chave].notna().all(axis=1)
     primeira = ~limpo.duplicated(subset=chave, keep="first") | ~tem_chave
     duplicadas = limpo[~primeira]
+    if len(duplicadas):
+        originais = bruto.loc[duplicadas.index, list(colunas_cfg)].add_prefix("original_")
+        duplicadas = pd.concat([duplicadas[["_arquivo", "_linha"] + chave], originais], axis=1)
+        duplicadas = duplicadas.rename(columns={"_arquivo": "arquivo", "_linha": "linha"})
     escolhidas = limpo[primeira].sort_values(["_ordem", "_linha"])
 
     tipos = {n: (c or {}).get("tipo", "texto") for n, c in colunas_cfg.items()}
@@ -297,7 +313,7 @@ def tratar_tabela(bruto, t):
 
     resumo = {"linhas_bronze": len(bruto), "duplicadas": len(duplicadas),
               "quarentena": len(quarentena), "linhas_silver": len(silver)}
-    return silver, quarentena, resumo, qualidade, de_paras
+    return silver, quarentena, duplicadas, resumo, qualidade, de_paras, pd.DataFrame(erros_detalhados)
 
 
 # =========================================================================
@@ -791,13 +807,14 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
 
     resultado = {"projeto": nome, "tabelas": {}, "validacoes": [],
                  "bronze": conferir_bronze(pasta_bronze, projeto["tabelas"])}
-    silver, quarentenas, qualidade, de_paras = {}, {}, [], []
+    silver, quarentenas, duplicadas, qualidade, de_paras, erros_detalhados = {}, {}, {}, [], [], []
     for nt, t in projeto["tabelas"].items():
         bruto, leitura = ler_tabela(pasta_bronze, nt, t)
-        s, q, resumo, qual, dp = tratar_tabela(bruto, t)
-        silver[nt], quarentenas[nt] = s, q
+        s, q, dup, resumo, qual, dp, erros = tratar_tabela(bruto, t)
+        silver[nt], quarentenas[nt], duplicadas[nt] = s, q, dup
         qualidade += [{"tabela": nt, **x} for x in qual]
         de_paras += [{"tabela": nt, **x} for x in dp]
+        erros_detalhados += [{"tabela": nt, **x} for x in erros.to_dict("records")]
         resultado["tabelas"][nt] = {**resumo, **leitura}
         limite = projeto.get("limite_quarentena_pct", 5)
         pct = 100 * resumo["quarentena"] / max(resumo["linhas_bronze"] - resumo["duplicadas"], 1)
@@ -904,17 +921,27 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
         relatorios = {nr: (ordenar_relatorio(df, projeto["relatorios"][nr], f), f) for nr, (df, f) in relatorios.items()}
         if relatorios:
             escrever_livro_relatorios(relatorios, projeto, tmp / "gold" / f"{nome}_relatorios.xlsx", nome)
-        # o RELATÓRIO COMPLETO (capa, qualidade, descritiva, anomalias, correlações, distribuições,
-        # star schema, negócio, insights, limpeza, glossário). Se ele falhar, os dados (já validados)
+        # o RELATÓRIO COMPLETO de negócio (visão executiva, indicadores, tendências, segmentos,
+        # descobertas e previsão). Erros, qualidade e modelagem ficam em entregáveis próprios.
+        # Se ele falhar, os dados (já validados)
         # continuam publicados e o erro aparece na tela.
         try:
             escrever_relatorio_completo({
                 "nome": nome, "projeto": projeto, "resultado": resultado, "silver": silver,
-                "quarentenas": quarentenas, "qualidade": qualidade, "de_paras": de_paras, "dims": dims,
+                "quarentenas": quarentenas, "duplicadas": duplicadas, "erros_detalhados": erros_detalhados,
+                "qualidade": qualidade, "de_paras": de_paras, "dims": dims,
                 "fatos": fatos, "calendario": calendario, "relatorios": relatorios},
                 tmp / "gold" / f"{nome}_relatorio_completo.xlsx")
         except Exception as erro:  # noqa: BLE001 - o relat?rio nunca derruba a publica??o dos dados
             resultado["aviso_relatorio_completo"] = f"{type(erro).__name__}: {erro}"
+        try:
+            escrever_relatorio_erros({
+                "nome": nome, "projeto": projeto, "resultado": resultado, "silver": silver,
+                "quarentenas": quarentenas, "duplicadas": duplicadas,
+                "erros_detalhados": erros_detalhados, "de_paras": de_paras,
+            }, tmp / "gold" / f"{nome}_relatorio_erros.xlsx")
+        except Exception as erro:  # noqa: BLE001 - o registro de erros nÃ£o bloqueia a publicaÃ§Ã£o dos dados
+            resultado["aviso_relatorio_erros"] = f"{type(erro).__name__}: {erro}"
         # o guia do star schema e do Power BI deste projeto (medidas DAX, ligações, números para validar).
         # Como o relatório completo, é um extra: se falhar, os dados (já validados) são publicados assim mesmo
         try:
