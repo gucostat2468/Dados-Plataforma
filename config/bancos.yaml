@@ -221,3 +221,46 @@ bancos:
   #     - pedidos
   #     - clientes
   #     - produtos
+
+# ---------------------------------------------------------------------------
+# FONTES para o relatório completo (mesmo motor da esteira de planilhas).
+# PostgreSQL, MySQL, SQLite, MongoDB e Databricks entram pelo mesmo caminho:
+#   python -m motor.relatorio_fonte --fonte minha_fonte
+# Credencial NUNCA aqui: só o nome da variável de ambiente (valor no .env).
+# Descomente e ajuste um exemplo:
+#
+# fontes:
+#   loja_postgres:
+#     tipo: postgresql
+#     conexao_env: LOJA_PG_URL        # .env: LOJA_PG_URL=postgresql://leitor:senha@host:5432/loja
+#     schema: public
+#     descricao: "Vendas da loja (PostgreSQL)"
+#     tabelas:
+#       vendas:   {papel: FATO, chave: id_venda, coluna_data: data_venda, obrigatorias: [id_venda, valor_bruto]}
+#       clientes: {papel: DIM, chave: id_cliente}
+#       produtos: {papel: DIM, chave: id_produto}
+#     privacidade: {mascarar: [nome_cliente, email]}
+#   loja_mysql:
+#     tipo: mysql
+#     conexao_env: LOJA_MYSQL_URL     # .env: LOJA_MYSQL_URL=mysql://leitor:senha@host:3306/loja
+#     tabelas:
+#       vendas:   {papel: FATO, chave: id_venda, coluna_data: data_venda}
+#       clientes: {papel: DIM, chave: id_cliente}
+#   loja_sqlite:
+#     tipo: sqlite
+#     arquivo: dados/loja.db          # caminho do arquivo .db (sem credencial)
+#     tabelas:
+#       vendas:   {papel: FATO, chave: id_venda, coluna_data: data_venda}
+#       clientes: {papel: DIM, chave: id_cliente}
+#   loja_mongo:
+#     tipo: mongodb
+#     conexao_env: LOJA_MONGO_URL     # .env: LOJA_MONGO_URL=mongodb://usuario:senha@host:27017
+#     banco: loja                     # database do MongoDB
+#     tabelas:
+#       vendas:   {papel: FATO, coluna_data: data_venda}   # coleção de mesmo nome
+#   loja_databricks:
+#     tipo: databricks
+#     conexao_env: LOJA_DBX_URL       # URL do Databricks SQL (token só no .env)
+#     schema: gold
+#     tabelas:
+#       fato_vendas: {papel: FATO, chave: id_venda, coluna_data: data_venda}

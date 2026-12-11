@@ -92,8 +92,8 @@ def score_qualidade(contexto):
     duplicadas = sum(r.get("duplicadas", 0) for r in tabelas.values())
     quarentena = sum(r.get("quarentena", 0) for r in tabelas.values())
     qualidade = contexto.get("qualidade") or []
-    preenchidos = [q.get("preenchido_pct") for q in qualidade
-                   if isinstance(q.get("preenchido_pct"), (int, float))]
+    preenchidos = [q.get("preenchido_pct", q.get("preenchido_%")) for q in qualidade
+                   if isinstance(q.get("preenchido_pct", q.get("preenchido_%")), (int, float))]
     validacoes = contexto["resultado"].get("validacoes") or []
     componentes = []
     def nota_pct(parte, todo):
