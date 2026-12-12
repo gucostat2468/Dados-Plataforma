@@ -554,6 +554,9 @@ def resultados(contexto):
             f"Aproveitamento {rot_a}": aprov(casa),
             f"Aproveitamento {rot_b}": aprov(fora),
             f"Forma (últimos {janela})": "".join(ult["resultado"]),
+            "Último confronto na base": (g["_data"].max().strftime("%d/%m/%Y")
+                                         if col_data and pd.notna(g["_data"].max())
+                                         else "sem data declarada"),
             f"Pontos nos últimos {janela}": float(ult["pontos"].sum()),
             "Sequência mais recente (V/E/D seguidos)": f"{seq}{ultimo}",
             "Invicto há": invicto,
@@ -614,7 +617,106 @@ def resultados(contexto):
         top = classificacao[rot_ent].head(5).tolist()
         evolucao = por_periodo[[c for c in top if c in por_periodo]].cumsum().reset_index()
         evolucao.columns = ["Período"] + [str(c) for c in evolucao.columns[1:]]
+    # --- período e referência explícitos (nenhuma pergunta vaga) ---
+    if col_data and dados["_data"].notna().any():
+        d_ini, d_fim = dados["_data"].min(), dados["_data"].max()
+        periodo_texto = f"{d_ini.strftime('%d/%m/%Y')} a {d_fim.strftime('%d/%m/%Y')}"
+        referencia = d_fim.strftime("%d/%m/%Y")
+    else:
+        periodo_texto, referencia = "período sem data declarada", "sem data declarada"
+    if col_periodo_exp:
+        p_ini, p_fim = dados[col_periodo_exp].min(), dados[col_periodo_exp].max()
+        periodo_curto = (f"{int(p_ini)} a {int(p_fim)}"
+                         if float(p_ini).is_integer() and float(p_fim).is_integer()
+                         else f"{p_ini} a {p_fim}")
+    else:
+        periodo_curto = periodo_texto
+    # --- estatísticas declaradas por confronto (posse, escanteios...) ---
+    # Só entram colunas declaradas em analise.resultado.estatisticas;
+    # valor ausente (NaN) é lacuna da fonte, nunca zero inventado.
+    estatisticas = {}
+    for decl in cfg_r.get("estatisticas") or []:
+        if not isinstance(decl, dict):
+            continue
+        ca, cb = decl.get("coluna_a"), decl.get("coluna_b")
+        if ca not in dados.columns or cb not in dados.columns:
+            continue
+        rot_est = decl.get("rotulo") or _legivel(ca)
+        partes_est = []
+        for ent, col, adv_col in ((ea, ca, cb), (eb, cb, ca)):
+            partes_est.append(pd.DataFrame({
+                "entidade": dados[ent].map(rotulo_valor),
+                "valor": pd.to_numeric(dados[col], errors="coerce"),
+                "adversario_valor": pd.to_numeric(dados[adv_col], errors="coerce"),
+                "_periodo": dados[col_periodo_exp] if col_periodo_exp else None,
+                "_data": dados["_data"] if col_data else pd.NaT}))
+        longo_est = pd.concat(partes_est, ignore_index=True).dropna(subset=["valor"])
+        if len(longo_est) < 20:
+            continue
+        por_ent = longo_est.groupby("entidade").agg(
+            media=("valor", "mean"), jogos_com_dado=("valor", "size"),
+            temporadas=("_periodo", "nunique") if col_periodo_exp else ("valor", "size")
+        ).reset_index().rename(columns={"entidade": rot_ent})
+        por_ent = por_ent.merge(
+            classificacao[[rot_ent, "Aproveitamento", "Confrontos",
+                           f"{rot_val} a favor"]], on=rot_ent, how="left")
+        por_ent[f"{rot_val} por confronto"] = (
+            por_ent[f"{rot_val} a favor"] / por_ent["Confrontos"])
+        por_per = None
+        if col_periodo_exp:
+            por_per = longo_est.groupby("_periodo").agg(
+                media=("valor", "mean"), jogos_com_dado=("valor", "size")
+            ).reset_index().rename(columns={"_periodo": rot_periodo.rstrip("s")})
+        estatisticas[decl.get("id") or rot_est] = {
+            "rotulo": rot_est, "formato": decl.get("formato") or "decimal",
+            "unidade": decl.get("unidade") or "", "visao": decl.get("visao"),
+            "par": decl.get("par"), "por_entidade": por_ent,
+            "por_periodo": por_per,
+            "jogos_com_dado": int(longo_est["valor"].size),
+            "confrontos_com_dado": int(longo_est["valor"].size // 2),
+            "periodos_com_dado": (sorted(longo_est["_periodo"].dropna().unique().tolist())
+                                  if col_periodo_exp else []),
+            "media_geral": float(longo_est["valor"].mean())}
+    # --- recortes de tempo não-ranking: turno, fase e década ---
+    recortes_tempo = {}
+    def _agregar_recorte(rotulos_recorte):
+        tmp = pd.DataFrame({
+            "recorte": rotulos_recorte,
+            "valor_total": dados[va] + dados[vb],
+            "vitoria_a": (dados[va] > dados[vb]).astype(float),
+            "empate": (dados[va] == dados[vb]).astype(float),
+            "vitoria_b": (dados[va] < dados[vb]).astype(float)})
+        agg = tmp.groupby("recorte", sort=False).agg(
+            Confrontos=("valor_total", "size"),
+            **{f"{rot_val} por confronto": ("valor_total", "mean"),
+               f"Vitória de quem joga {rot_a}": ("vitoria_a", "mean"),
+               "Empate": ("empate", "mean"),
+               f"Vitória de quem joga {rot_b}": ("vitoria_b", "mean")})
+        return agg.reset_index().rename(columns={"recorte": "Recorte"})
+    col_rodada = cfg_r.get("rodada") if cfg_r.get("rodada") in dados.columns else None
+    if col_rodada and col_periodo_exp:
+        rod = pd.to_numeric(dados[col_rodada], errors="coerce")
+        max_rod = dados.groupby(col_periodo_exp)[col_rodada].transform(
+            lambda x: pd.to_numeric(x, errors="coerce").max())
+        fracao = rod / max_rod
+        recortes_tempo["turno"] = _agregar_recorte(np.where(
+            fracao <= 0.5, "1º turno (ida)", "2º turno (volta)"))
+        recortes_tempo["fase"] = _agregar_recorte(pd.cut(
+            fracao, bins=[0, 0.25, 0.5, 0.75, 1.0],
+            labels=["1º quarto da temporada", "2º quarto da temporada",
+                    "3º quarto da temporada", "Último quarto da temporada"],
+            include_lowest=True).astype(str))
+    if col_periodo_exp and pd.api.types.is_numeric_dtype(dados[col_periodo_exp]):
+        decada_ini = (dados[col_periodo_exp] // 10 * 10).astype(int)
+        rot_dec = decada_ini.map(
+            lambda d: f"{max(d, int(dados[col_periodo_exp].min()))}–"
+                      f"{min(d + 9, int(dados[col_periodo_exp].max()))}")
+        recortes_tempo["decada"] = _agregar_recorte(rot_dec)
     return {"tabela": tabela, "rotulo_entidade": rot_ent, "rotulo_valor": rot_val,
+            "periodo_texto": periodo_texto, "periodo_curto": periodo_curto,
+            "referencia": referencia, "estatisticas": estatisticas,
+            "recortes_tempo": recortes_tempo,
+            "lacunas": cfg_r.get("lacunas") or [],
             "rotulo_a": rot_a, "rotulo_b": rot_b, "janela": janela,
             "rotulo_periodo": rot_periodo,
             "classificacao": classificacao, "distribuicao": dist,
@@ -849,6 +951,73 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
     return unicos
 
 
+def descobertas_resultado(res):
+    """Descobertas do confronto pareado: fato, hipótese investigada, ação.
+
+    Hipótese só com evidência e exposição: mando, posse, disciplina e
+    recorte de tempo, sempre com período e base declarados."""
+    if not res:
+        return []
+    achados = []
+    def add(titulo, fato, hipotese, recomendacao, impacto):
+        achados.append({"titulo": titulo, "fato": fato, "hipotese": hipotese,
+                        "recomendacao": recomendacao,
+                        "impacto": round(float(impacto), 1)})
+    per, rot = res.get("periodo_curto") or "", res["rotulo_entidade"].lower()
+    dist = res["distribuicao"].set_index("Resultado")["Participação"]
+    va = float(dist.iloc[0]); vb = float(dist.iloc[2])
+    add(f"Mando pesa de {per}",
+        f"Quem joga {res['rotulo_a']} vence {fmt_pct(va)} dos "
+        f"{fmt_valor(res['confrontos'], 'inteiro')} confrontos; quem joga "
+        f"{res['rotulo_b']} vence {fmt_pct(vb)}.",
+        "Vantagem de ambiente consistente no período inteiro; o dado não "
+        "separa torcida, viagem e arbitragem — não atribuir a um fator só.",
+        "Planejar meta e leitura de desempenho separando casa e fora; "
+        "comparar clube só contra a própria base no mesmo ambiente.", 80)
+    ests = res.get("estatisticas") or {}
+    for est_id, est in ests.items():
+        por_ent = est["por_entidade"]
+        comp = por_ent[por_ent["jogos_com_dado"] >= por_ent["jogos_com_dado"].median()]
+        if est.get("visao") == "dispersao_aproveitamento" and len(comp) >= 4:
+            corr = float(comp["media"].corr(comp["Aproveitamento"]))
+            add(f"{est['rotulo']} × aproveitamento",
+                f"Correlação de {corr:.2f}".replace(".", ",") +
+                f" entre {est['rotulo'].lower()} média e aproveitamento, "
+                f"em {fmt_valor(est['confrontos_com_dado'], 'inteiro')} confrontos "
+                f"com registro e {len(comp)} {rot}s de exposição comparável.",
+                "Associação investigada com exposição comparável; correlação "
+                "não prova que ter mais a bola cause o ponto — time forte "
+                "tende a ter os dois.",
+                "Usar como leitura de estilo, não como meta isolada; cruzar "
+                "com chutes e gols antes de decidir.", 70)
+        if est.get("visao") == "empilhado" and len(comp) >= 4:
+            pior = comp.sort_values("media", ascending=False).iloc[0]
+            add(f"Disciplina: {pior[res['rotulo_entidade']]} no topo",
+                f"{pior[res['rotulo_entidade']]} média de "
+                f"{fmt_valor(float(pior['media']), 'decimal')} "
+                f"{est['rotulo'].lower()} por confronto em "
+                f"{fmt_valor(float(pior['jogos_com_dado']), 'inteiro')} jogos com dado.",
+                "Base comparável (mediana de jogos com dado ou mais); "
+                "indisciplina pode refletir estilo de marcação ou passar "
+                "mais tempo defendendo — investigar antes de punir.",
+                "Revisar lances e contexto dos cartões antes de tratar como "
+                "problema de comportamento.", 60)
+    dec = (res.get("recortes_tempo") or {}).get("decada")
+    if dec is not None and len(dec) >= 2:
+        col = f"{res['rotulo_valor']} por confronto"
+        add(f"{res['rotulo_valor']} por confronto por década",
+            f"De {fmt_valor(float(dec[col].iloc[0]), 'decimal')} em "
+            f"{dec['Recorte'].iloc[0]} para "
+            f"{fmt_valor(float(dec[col].iloc[-1]), 'decimal')} em "
+            f"{dec['Recorte'].iloc[-1]}, com a base de confrontos de cada "
+            "década na tabela do Dashboard.",
+            "Mudança de formato e de número de confrontos por temporada "
+            "entra na conta: por confronto, não total bruto, é a leitura "
+            "comparável entre décadas.",
+            "Comparar épocas sempre por confronto e com a base visível.", 65)
+    return achados
+
+
 def analisar(contexto):
     """Pacote completo da análise descritiva para o relatório."""
     cfg.definir_moeda_atual(contexto.get("projeto"))
@@ -857,11 +1026,13 @@ def analisar(contexto):
     tends = tendencias(contexto)
     cruzes = cruzamentos(contexto)
     fluxo_dados = fluxo(contexto)
+    res = resultados(contexto)
     return {
         "score": score, "rankings": ranks, "tendencias": tends,
         "cruzamentos": cruzes, "distribuicoes": distribuicoes(contexto),
         "fluxo": fluxo_dados, "eventos": eventos(contexto),
-        "resultados": resultados(contexto),
-        "descobertas": descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score),
+        "resultados": res,
+        "descobertas": descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score)
+        + descobertas_resultado(res),
         "nao_comparaveis": contexto.get("_nao_comparaveis") or [],
     }

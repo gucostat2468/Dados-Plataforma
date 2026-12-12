@@ -112,7 +112,8 @@ def _painel_tendencia(t, cores):
                            {"Leitura": "Média móvel (3)",
                             **{_rotulo_periodo(k): float(v) for k, v in movel.tail(11).items()}}])
     tipos = {c: t["formato"] for c in tabela.columns if c != "Leitura"}
-    return _painel("tendencia", "tendencia", f"Como {med.lower()} evoluiu período a período?",
+    return _painel("tendencia", "tendencia",
+                   f"Como {med.lower()} evoluiu de {rotulos[0]} a {rotulos[-1]}?",
                    leitura, "line", rotulos,
                    [_serie(med, serie.values, FAMILIAS["tendencia"][0]),
                     _serie("Média móvel (3 períodos)", movel.values, "#B85518", tracejada=True)],
@@ -133,7 +134,8 @@ def _painel_acumulado(t):
     leitura = (f"Somando período a período, o acumulado chega a "
                f"{fmt_valor(float(acumulado.iloc[-1]), t['formato'])}. A inclinação da área mostra "
                "onde o ritmo acelerou ou desacelerou.")
-    return _painel("acumulado", "tendencia", f"Quanto {med.lower()} já acumulou no período?",
+    return _painel("acumulado", "tendencia",
+                   f"Quanto {med.lower()} acumulou de {rotulos[0]} a {rotulos[-1]}?",
                    leitura, "area", rotulos,
                    [_serie(f"{med} acumulado", acumulado.values, FAMILIAS["tendencia"][0])],
                    t["formato"], tabela, {f"{med} acumulado": t["formato"]}, eixo_y=med,
@@ -491,6 +493,8 @@ def _paineis_resultado(res, cores):
         return []
     cla = res["classificacao"].head(10)
     rot, janela = res["rotulo_entidade"], res["janela"]
+    per = res.get("periodo_curto") or res.get("periodo_texto") or ""
+    ref = res.get("referencia") or ""
     nomes = cla[rot].astype(str).tolist()
     paineis = []
     lider = cla.iloc[0]
@@ -505,7 +509,7 @@ def _paineis_resultado(res, cores):
                   "Aproveitamento"]].copy()
     paineis.append(_painel(
         "resultado-ved", "fluxo",
-        f"Vitórias, empates e derrotas: de que é feita a campanha de cada {rot.lower()}?",
+        f"Vitórias, empates e derrotas de {per}: de que é feita a campanha de cada {rot.lower()}?",
         leitura, "column_stacked", nomes,
         [_serie("Vitórias", cla["Vitórias"].astype(float), "#548235"),
          _serie("Empates", cla["Empates"].astype(float), "#9AA3AD"),
@@ -519,16 +523,23 @@ def _paineis_resultado(res, cores):
     melhor = forma.iloc[0]
     leitura = (f"Forma recente: {melhor[rot]} somou "
                f"{fmt_valor(float(melhor[f'Pontos nos últimos {janela}']), 'inteiro')} "
-               f"pontos nos últimos {janela} confrontos "
+               f"pontos nos {janela} jogos mais recentes até {ref} "
                f"({melhor[f'Forma (últimos {janela})']}, do mais antigo ao mais "
-               "recente; V vitória, E empate, D derrota). Quem está quente agora "
-               "não é necessariamente quem lidera a história.")
-    tabela = forma[[rot, f"Forma (últimos {janela})",
-                    f"Pontos nos últimos {janela}", "Sequência mais recente (V/E/D seguidos)",
-                    "Invicto há"]].copy()
+               "recente; V vitória, E empate, D derrota). Atenção: quem não disputa "
+               f"a competição em {str(per).split(' a ')[-1]} tem a forma encerrada no "
+               "último jogo que disputou — a coluna 'Último confronto na base' mostra "
+               "até quando vai a janela de cada um. Forma recente não é título: "
+               "quem está quente agora não é necessariamente quem lidera a história.")
+    cols_forma = [rot, f"Forma (últimos {janela})",
+                  f"Pontos nos últimos {janela}", "Sequência mais recente (V/E/D seguidos)",
+                  "Invicto há"]
+    if "Último confronto na base" in forma:
+        cols_forma.append("Último confronto na base")
+    tabela = forma[cols_forma].copy()
     paineis.append(_painel(
         "resultado-forma", "fluxo",
-        f"Quem está em melhor forma nos últimos {janela} confrontos?",
+        f"Quem somou mais pontos nos {janela} jogos mais recentes de cada {rot.lower()} "
+        f"até {ref} (último jogo da base)?",
         leitura, "bar", forma[rot].astype(str).tolist(),
         [_serie(f"Pontos nos últimos {janela}",
                 forma[f"Pontos nos últimos {janela}"].astype(float),
@@ -550,7 +561,7 @@ def _paineis_resultado(res, cores):
         tabela = cla[[rot, col_a, col_b, "Aproveitamento"]].copy()
         paineis.append(_painel(
             "resultado-casa-fora", "cruzamento",
-            f"Quem rende {res['rotulo_a']} e quem rende {res['rotulo_b']}?",
+            f"Quem rende {res['rotulo_a']} e quem rende {res['rotulo_b']} de {per}?",
             leitura, "column", nomes,
             [_serie(f"Aproveitamento {res['rotulo_a']}",
                     (cla[col_a] * 100).astype(float), "#548235"),
@@ -570,7 +581,7 @@ def _paineis_resultado(res, cores):
                f"{fmt_pct(float(res['sem_gols']))}.")
     paineis.append(_painel(
         "resultado-distribuicao", "participacao",
-        "Como os confrontos costumam terminar?",
+        f"Como os confrontos de {per} costumam terminar?",
         leitura, "bar", dist["Resultado"].astype(str).tolist(),
         [_serie("Confrontos", dist["Confrontos"].astype(float),
                 FAMILIAS["participacao"][0],
@@ -588,7 +599,7 @@ def _paineis_resultado(res, cores):
         tipos = {str(c): "inteiro" for c in entidades} | {"Período": "ano"}
         paineis.append(_painel(
             "resultado-evolucao", "tendencia",
-            "Como a liderança se acumulou período a período?",
+            f"Como a liderança em pontos se acumulou de {per}?",
             leitura, "line", evo["Período"].astype(str).tolist(), series,
             "inteiro", evo, tipos, largura="inteira", eixo_y="Pontos acumulados",
             angulo="evolucao-acumulada"))
@@ -619,7 +630,7 @@ def _paineis_resultado(res, cores):
         tabela[f"{res['rotulo_valor']} sofridos por confronto"] = top["contra_por"].values
         paineis.append(_painel(
             "resultado-ataque-defesa", "dispersao",
-            f"Ataque × defesa: quem marca muito e sofre pouco?",
+            f"Ataque × defesa de {per}: quem marca muito e sofre pouco?",
             leitura, "scatter", top[rot].astype(str).tolist(),
             [_serie(f"{res['rotulo_valor']} marcados por confronto",
                     top["pro_por"].astype(float), FAMILIAS["dispersao"][0],
@@ -643,7 +654,7 @@ def _paineis_resultado(res, cores):
                    "ou o contrário — cruze com a classificação.")
         paineis.append(_painel(
             "resultado-saldo", "ranking",
-            f"Quem tem o maior saldo de {res['rotulo_valor'].lower()}?",
+            f"Quem tem o maior saldo de {res['rotulo_valor'].lower()} de {per}?",
             leitura, "bar", saldo_top[rot].astype(str).tolist(),
             [_serie("Saldo", saldo_top["Saldo"].astype(float),
                     FAMILIAS["ranking"][0],
@@ -680,7 +691,7 @@ def _paineis_resultado(res, cores):
                        + nota_fora)
             paineis.append(_painel(
                 "resultado-eficiencia", "ranking",
-                f"Quem transforma {res['rotulo_valor'].lower()} em ponto com mais eficiência?",
+                f"Quem transforma {res['rotulo_valor'].lower()} em ponto com mais eficiência de {per}?",
                 leitura, "bar", ef[rot].astype(str).tolist(),
                 [_serie(col_ef, ef[col_ef].astype(float), FAMILIAS["ranking"][0],
                         pontos=cores.cores(ef[rot].astype(str).tolist()))],
@@ -689,6 +700,167 @@ def _paineis_resultado(res, cores):
                 {col_ef: "decimal", "Pontos": "inteiro", col_pro: "inteiro",
                  "Confrontos": "inteiro", rot_per: "inteiro"},
                 eixo_x=col_ef, angulo="eficiencia"))
+    # --- estatísticas declaradas: posse, escanteios, cartões, chutes ---
+    # Cada variável uma vez, em forma diferente (dispersão, evolução,
+    # composição) — nada de ranking repetido da mesma coisa.
+    ests = res.get("estatisticas") or {}
+    def _faixa_est(est):
+        pers = [int(x) for x in (est.get("periodos_com_dado") or [])]
+        return f"{min(pers)} a {max(pers)}" if pers else per
+    def _cobertura(est):
+        pers = [int(x) for x in (est.get("periodos_com_dado") or [])]
+        faltando = [a for a in range(min(pers), max(pers) + 1)
+                    if a not in pers] if pers else []
+        nota_falta = (f" Temporada(s) sem registro dentro da faixa: "
+                      f"{', '.join(str(a) for a in faltando)}." if faltando else "")
+        return (f"Base: {fmt_valor(est['confrontos_com_dado'], 'inteiro')} confrontos "
+                f"com a variável registrada ({_faixa_est(est)}; temporadas "
+                f"completas e parciais somadas, a tabela mostra os jogos com dado "
+                f"de cada clube); fora dessa faixa a fonte não registrou — "
+                f"lacuna declarada, não zero.{nota_falta}")
+    for est_id, est in ests.items():
+        por_ent, visao = est["por_entidade"], est.get("visao")
+        mediana_jogos = por_ent["jogos_com_dado"].median() if len(por_ent) else 0
+        comp = por_ent[por_ent["jogos_com_dado"] >= mediana_jogos].copy()
+        if visao == "dispersao_aproveitamento" and len(comp) >= 4:
+            top = comp.sort_values("media", ascending=False).head(15)
+            corr = float(comp["media"].corr(comp["Aproveitamento"]))
+            leitura = (f"Cada ponto é um {rot.lower()} com exposição comparável. "
+                       f"Horizontal: {est['rotulo'].lower()} média por confronto. "
+                       f"Vertical: aproveitamento (fatia dos pontos disputados). "
+                       f"Correlação de {corr:.2f}".replace(".", ",") +
+                       " — associação, não prova de causa: ter a bola não garante "
+                       f"pontuar. {_cobertura(est)}")
+            tabela = top[[rot, "media", "Aproveitamento", "jogos_com_dado",
+                          "temporadas"]].rename(columns={
+                              "media": f"{est['rotulo']} média por confronto",
+                              "jogos_com_dado": "Jogos com dado",
+                              "temporadas": "Temporadas com dado"})
+            paineis.append(_painel(
+                f"resultado-est-{est_id}", "dispersao",
+                f"{est['rotulo']} maior significa mais ponto? ({_faixa_est(est)})",
+                leitura, "scatter", top[rot].astype(str).tolist(),
+                [_serie("Aproveitamento (%)",
+                        (top["Aproveitamento"] * 100).astype(float),
+                        FAMILIAS["dispersao"][0],
+                        pontos=cores.cores(top[rot].astype(str).tolist()))],
+                "decimal", tabela,
+                {f"{est['rotulo']} média por confronto": "decimal",
+                 "Aproveitamento": "percentual", "Jogos com dado": "inteiro",
+                 "Temporadas com dado": "inteiro"},
+                largura="inteira",
+                eixo_x=f"{est['rotulo']} média por confronto",
+                eixo_y="Aproveitamento (%)", angulo=f"est-{est_id}") | {
+                    "valores_x": top["media"].astype(float).tolist(),
+                    "formato_x": "decimal"})
+        elif visao == "dispersao_conversao" and len(comp) >= 4:
+            col_gols = f"{res['rotulo_valor']} por confronto"
+            top = comp.sort_values("media", ascending=False).head(15)
+            corr = float(comp["media"].corr(comp[col_gols]))
+            leitura = (f"Cada ponto é um {rot.lower()} com exposição comparável. "
+                       f"Horizontal: {est['rotulo'].lower()} por confronto. "
+                       f"Vertical: {res['rotulo_valor'].lower()} marcados por confronto. "
+                       f"Correlação de {corr:.2f}".replace(".", ",") +
+                       " — finalizar mais costuma acompanhar marcar mais, mas "
+                       f"ponto alto com pouco chute é eficiência. {_cobertura(est)}")
+            tabela = top[[rot, "media", col_gols, "jogos_com_dado",
+                          "temporadas"]].rename(columns={
+                              "media": f"{est['rotulo']} por confronto",
+                              "jogos_com_dado": "Jogos com dado",
+                              "temporadas": "Temporadas com dado"})
+            paineis.append(_painel(
+                f"resultado-est-{est_id}", "dispersao",
+                f"Quem finaliza mais marca mais de {_faixa_est(est)}? ({est['rotulo'].lower()} × {res['rotulo_valor'].lower()} por confronto)",
+                leitura, "scatter", top[rot].astype(str).tolist(),
+                [_serie(col_gols, top[col_gols].astype(float),
+                        FAMILIAS["dispersao"][0],
+                        pontos=cores.cores(top[rot].astype(str).tolist()))],
+                "decimal", tabela,
+                {f"{est['rotulo']} por confronto": "decimal",
+                 col_gols: "decimal", "Jogos com dado": "inteiro",
+                 "Temporadas com dado": "inteiro"},
+                largura="inteira", eixo_x=f"{est['rotulo']} por confronto",
+                eixo_y=col_gols, angulo=f"est-{est_id}") | {
+                    "valores_x": top["media"].astype(float).tolist(),
+                    "formato_x": "decimal"})
+        elif visao == "evolucao" and est.get("por_periodo") is not None \
+                and len(est["por_periodo"]) >= 3:
+            pp = est["por_periodo"]
+            col_per = pp.columns[0]
+            leitura = (f"Média de {est['rotulo'].lower()} por {rot.lower()} em cada "
+                       f"confronto, temporada a temporada. {_cobertura(est)} "
+                       "Temporada sem ponto na linha é temporada sem registro na fonte.")
+            tabela = pp.rename(columns={"media": f"{est['rotulo']} por confronto",
+                                        "jogos_com_dado": "Linhas com dado"})
+            paineis.append(_painel(
+                f"resultado-est-{est_id}", "tendencia",
+                f"Como {est['rotulo'].lower()} por confronto mudou de {_faixa_est(est)}?",
+                leitura, "line", pp[col_per].astype(int).astype(str).tolist(),
+                [_serie(f"{est['rotulo']} por confronto",
+                        pp["media"].astype(float), FAMILIAS["tendencia"][0])],
+                "decimal", tabela,
+                {col_per: "ano", f"{est['rotulo']} por confronto": "decimal",
+                 "Linhas com dado": "inteiro"},
+                largura="inteira", eixo_y=f"{est['rotulo']} por confronto",
+                angulo=f"est-{est_id}"))
+        elif visao == "empilhado" and est.get("par") in ests and len(comp) >= 4:
+            par = ests[est["par"]]["por_entidade"].set_index(rot)["media"]
+            comp["par_media"] = comp[rot].map(par)
+            top = comp.sort_values("media", ascending=False).head(12)
+            leitura = (f"Disciplina por confronto: barra empilhada com "
+                       f"{est['rotulo'].lower()} (amarelo) e "
+                       f"{ests[est['par']]['rotulo'].lower()} (vermelho) por jogo, "
+                       f"só {rot.lower()}s com exposição comparável. "
+                       f"{_cobertura(est)}")
+            tabela = top[[rot, "media", "par_media", "jogos_com_dado",
+                          "temporadas"]].rename(columns={
+                              "media": f"{est['rotulo']} por confronto",
+                              "par_media": f"{ests[est['par']]['rotulo']} por confronto",
+                              "jogos_com_dado": "Jogos com dado",
+                              "temporadas": "Temporadas com dado"})
+            paineis.append(_painel(
+                f"resultado-est-{est_id}", "composicao",
+                f"Quem é mais indisciplinado de {_faixa_est(est)}? {est['rotulo']} e {ests[est['par']]['rotulo'].lower()} por confronto",
+                leitura, "column_stacked", top[rot].astype(str).tolist(),
+                [_serie(f"{est['rotulo']} por confronto",
+                        top["media"].astype(float), "#D9A400"),
+                 _serie(f"{ests[est['par']]['rotulo']} por confronto",
+                        top["par_media"].astype(float), "#C0504D")],
+                "decimal", tabela,
+                {f"{est['rotulo']} por confronto": "decimal",
+                 f"{ests[est['par']]['rotulo']} por confronto": "decimal",
+                 "Jogos com dado": "inteiro", "Temporadas com dado": "inteiro"},
+                largura="inteira", eixo_y="Cartões por confronto",
+                angulo=f"est-{est_id}"))
+    # --- recortes de tempo: ida × volta, fase, década (não é ranking) ---
+    recortes = res.get("recortes_tempo") or {}
+    perguntas_recorte = {
+        "turno": f"1º turno (ida) × 2º turno (volta) de {per}: o jogo muda?",
+        "fase": f"Início, meio e fim da temporada de {per}: quando sai mais {res['rotulo_valor'].lower()}?",
+        "decada": f"Como {res['rotulo_valor'].lower()} por confronto e o mando mudaram por década ({per})?",
+    }
+    for nome_rec, tabela_rec in recortes.items():
+        if tabela_rec is None or len(tabela_rec) < 2:
+            continue
+        col_gols = f"{res['rotulo_valor']} por confronto"
+        col_va = f"Vitória de quem joga {res['rotulo_a']}"
+        leitura = (f"Cada barra é um recorte de tempo de {per}, com todos os "
+                   f"confrontos daquele recorte (a coluna Confrontos mostra a base). "
+                   f"Altura: {res['rotulo_valor'].lower()} por confronto. "
+                   "A tabela traz também vitória de quem joga "
+                   f"{res['rotulo_a']}, empate e vitória de quem joga {res['rotulo_b']}.")
+        tipos_rec = {"Confrontos": "inteiro", col_gols: "decimal",
+                     col_va: "percentual", "Empate": "percentual",
+                     f"Vitória de quem joga {res['rotulo_b']}": "percentual"}
+        paineis.append(_painel(
+            f"resultado-recorte-{nome_rec}", "tendencia" if nome_rec == "decada" else "cruzamento",
+            perguntas_recorte.get(nome_rec, f"Recorte {nome_rec} de {per}?"),
+            leitura, "line" if nome_rec == "decada" else "column",
+            tabela_rec["Recorte"].astype(str).tolist(),
+            [_serie(col_gols, tabela_rec[col_gols].astype(float),
+                    FAMILIAS["tendencia"][0])],
+            "decimal", tabela_rec, tipos_rec, largura="inteira",
+            eixo_y=col_gols, angulo=f"recorte-{nome_rec}"))
     placares = res.get("placares")
     if placares is not None and len(placares):
         comum = placares.iloc[0]
@@ -698,7 +870,7 @@ def _paineis_resultado(res, cores):
                    "Placar é lido como mandante × visitante: 1 x 0 é vitória magra de quem joga em casa.")
         paineis.append(_painel(
             "resultado-placares", "participacao",
-            "Quais placares mais se repetem?",
+            f"Quais placares mais se repetem de {per}?",
             leitura, "bar", placares["Placar"].astype(str).tolist(),
             [_serie("Confrontos", placares["Confrontos"].astype(float),
                     FAMILIAS["participacao"][0],
@@ -763,7 +935,14 @@ def montar_paineis(contexto, analise):
                          "por período (ano-mês/ano), então não há evolução para desenhar.")
 
     usados = set()
-    ranking = ranks[0] if ranks else None
+    tem_resultado = bool(analise.get("resultados"))
+    ranking = None if tem_resultado else (ranks[0] if ranks else None)
+    if tem_resultado and ranks:
+        ausencias.append(
+            "Ranking/participação genéricos por medida×dimensão não entraram: "
+            "o confronto pareado já cobre classificação, casa × fora, forma, "
+            "ataque × defesa e eficiência — repetir ranking seria a mesma "
+            "análise com outro nome.")
     participacao = None
     if ranking:
         paineis.append(_painel_ranking(ranking, cores))
@@ -774,7 +953,7 @@ def montar_paineis(contexto, analise):
         paineis.append(_painel_participacao(participacao, cores, "pie",
                                             "participacao-pizza"))
         usados.add((participacao["medida"], participacao["dimensao"]))
-    else:
+    elif not tem_resultado:
         ausencias.append("Barras de ranking e pizza de participação: nenhuma dimensão declarada "
                          "com medida somável para ranquear.")
 
@@ -786,15 +965,16 @@ def montar_paineis(contexto, analise):
     else:
         # colunas só com medida nova: repetir o ranking em outro formato
         # não é ângulo novo
-        colunas = next((r for r in ranks
-                        if r["medida"] not in {m for m, _ in usados}), None)
+        colunas = None if tem_resultado else next(
+            (r for r in ranks if r["medida"] not in {m for m, _ in usados}), None)
         if colunas:
             paineis.append(_painel_colunas_ranking(colunas, cores))
             usados.add((colunas["medida"], colunas["dimensao"]))
 
     # segunda participação (rosca) só com medida ainda não usada nela
-    rosca = next((r for r in ranks
-                  if participacao is None or r["medida"] != participacao["medida"]), None)
+    rosca = None if tem_resultado else next(
+        (r for r in ranks
+         if participacao is None or r["medida"] != participacao["medida"]), None)
     if rosca and (rosca["medida"], rosca["dimensao"]) not in usados:
         paineis.append(_painel_participacao(rosca, cores, "doughnut",
                                             "participacao-rosca"))
@@ -815,7 +995,7 @@ def montar_paineis(contexto, analise):
     composicao = _composicao_tempo(contexto, cores)
     if composicao:
         paineis.append(composicao)
-    else:
+    elif not tem_resultado:
         ausencias.append("Colunas empilhadas de composição: falta um cruzamento período × dimensão "
                          "ou dimensão × dimensão declarado.")
 
@@ -827,10 +1007,10 @@ def montar_paineis(contexto, analise):
         if acumulado:
             paineis.append(acumulado)
 
-    dispersao = _painel_dispersao(contexto, cores)
+    dispersao = None if tem_resultado else _painel_dispersao(contexto, cores)
     if dispersao:
         paineis.append(dispersao)
-    else:
+    elif not tem_resultado:
         ausencias.append("Dispersão: nenhum relatório por categoria com duas medidas comparáveis "
                          "(duas medidas por categoria).")
     if cruzes:
@@ -863,8 +1043,9 @@ def montar_paineis(contexto, analise):
         ausencias.append(
             "Curadoria (uma análise de cada coisa): "
             + "; ".join(f"'{p['pergunta']}'" for p in cortados)
-            + " não entraram de novo — mesma medida/dimensão já analisada "
-              "neste relatório ou excedente do teto de painéis; os dados "
+            + " não entraram no Dashboard — mesma medida/dimensão já "
+              "analisada neste relatório ou excedente do teto de painéis; "
+              "o que couber em outra aba aparece lá uma vez só, e os dados "
               "completos estão no anexo.")
     return {"paineis": paineis, "ausencias": ausencias, "cores": cores.mapa,
             "cortados": cortados}

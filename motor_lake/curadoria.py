@@ -11,7 +11,7 @@ import unicodedata
 
 # Tetos de curadoria (genéricos, qualquer projeto). Configuráveis por
 # projeto em analise.curadoria: {max_paineis, max_segmentos, ...}.
-MAX_PAINEIS_DASHBOARD = 12
+MAX_PAINEIS_DASHBOARD = 14
 MAX_ANALISES_SEGMENTOS = 3
 MAX_ANALISES_TENDENCIAS = 2
 MAX_CRUZAMENTOS = 1
@@ -68,13 +68,18 @@ class RegistroAnalises:
 # Prioridade de permanência quando o teto corta: diversidade de
 # perspectiva primeiro (resultado/confronto, tendência, ranking,
 # participação de OUTRO par, fluxo, cruzamento, dispersão, qualidade).
+# Ranking genérico e saldo/eficiência (ranking de taxa) ficam por último:
+# perspectiva diferente (dispersão, evolução, recorte de tempo, estatística
+# declarada) vale mais que outro ranking da mesma coisa.
 _PRIORIDADE_ID = (
-    "tendencia", "resultado-ved", "ranking-", "resultado-casa-fora",
-    "resultado-forma", "participacao-pizza", "resultado-ataque-defesa",
-    "resultado-eficiencia", "resultado-saldo", "resultado-placares",
-    "fluxo", "heatmap", "composicao", "dispersao",
-    "resultado-distribuicao", "resultado-evolucao", "saldo", "acumulado",
-    "colunas-", "participacao-rosca", "qualidade",
+    "tendencia", "resultado-ved", "resultado-casa-fora",
+    "resultado-forma", "resultado-ataque-defesa", "resultado-est-",
+    "resultado-distribuicao", "resultado-placares",
+    "resultado-recorte-turno", "resultado-recorte-decada",
+    "resultado-evolucao", "resultado-recorte-fase", "fluxo", "heatmap", "composicao", "dispersao",
+    "participacao-pizza", "ranking-", "colunas-", "participacao-rosca",
+    "resultado-eficiencia", "resultado-saldo", "saldo", "acumulado",
+    "qualidade",
 )
 
 
