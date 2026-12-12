@@ -718,8 +718,14 @@ def _paineis_resultado(res, cores):
                 f"completas e parciais somadas, a tabela mostra os jogos com dado "
                 f"de cada clube); fora dessa faixa a fonte não registrou — "
                 f"lacuna declarada, não zero.{nota_falta}")
-    for est_id, est in ests.items():
-        por_ent, visao = est["por_entidade"], est.get("visao")
+    _formas = ["evolucao", "dispersao_aproveitamento", "dispersao_conversao"]
+    for _i_est, (est_id, est) in enumerate(ests.items()):
+        por_ent = est["por_entidade"]
+        # variável declarada sem forma escolhida NÃO some: ganha a forma
+        # seguinte do rodízio (evolução/dispersão), uma vez só
+        _pares = {e.get("par") for e in ests.values() if e.get("par")}
+        visao = est.get("visao") or (None if est_id in _pares
+                                     else _formas[_i_est % len(_formas)])
         mediana_jogos = por_ent["jogos_com_dado"].median() if len(por_ent) else 0
         comp = por_ent[por_ent["jogos_com_dado"] >= mediana_jogos].copy()
         if visao == "dispersao_aproveitamento" and len(comp) >= 4:
@@ -729,7 +735,7 @@ def _paineis_resultado(res, cores):
                        f"Horizontal: {est['rotulo'].lower()} média por confronto. "
                        f"Vertical: aproveitamento (fatia dos pontos disputados). "
                        f"Correlação de {corr:.2f}".replace(".", ",") +
-                       " — associação, não prova de causa: ter a bola não garante "
+                       " — associação, não prova de causa: um número maior aqui não garante "
                        f"pontuar. {_cobertura(est)}")
             tabela = top[[rot, "media", "Aproveitamento", "jogos_com_dado",
                           "temporadas"]].rename(columns={
@@ -762,7 +768,7 @@ def _paineis_resultado(res, cores):
                        f"Vertical: {res['rotulo_valor'].lower()} marcados por confronto. "
                        f"Correlação de {corr:.2f}".replace(".", ",") +
                        " — finalizar mais costuma acompanhar marcar mais, mas "
-                       f"ponto alto com pouco chute é eficiência. {_cobertura(est)}")
+                       f"ponto alto com valor baixo no eixo horizontal é eficiência. {_cobertura(est)}")
             tabela = top[[rot, "media", col_gols, "jogos_com_dado",
                           "temporadas"]].rename(columns={
                               "media": f"{est['rotulo']} por confronto",

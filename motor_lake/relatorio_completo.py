@@ -837,6 +837,67 @@ def _rotulos(formato="[$-416]#,##0"):
             "font": {"name": FONTE_GRAFICO, "size": 8, "color": CINZA_TEXTO}}
 
 
+
+def _fmt_rotulo(v):
+    if v is None: return ""
+    if abs(v) >= 1000: return f"{v:,.0f}".replace(",", ".")
+    if abs(v) >= 100: return f"{v:.0f}"
+    return f"{v:.1f}".replace(".", ",")
+
+
+def _rotulos_sem_amontoar(tipo, valores, formato, serie_idx=0, n_series=1, totais=None):
+    """Rótulo de dados legível, nunca amontoado.
+
+    Linha/área com muitos pontos (ou série de apoio, ex.: média móvel):
+    só primeiro, último, mínimo e máximo da série principal — o número
+    completo está na tabela de apoio. Empilhado: segmento menor que 7%
+    do total não ganha rótulo dentro (não cabe). Coluna com muitas
+    categorias: um rótulo a cada passo, mais o maior. Barra horizontal
+    mantém todos (a altura cresce com as categorias)."""
+    vals=[_num(v) for v in valores]
+    n=len(vals)
+    base={"value":True,"num_format":formato,
+          "position":"center" if tipo=="column_stacked" else "above" if tipo in ("line","area") else "outside_end",
+          "font":{"name":FONTE_GRAFICO,"size":8,"bold":tipo=="column_stacked",
+                  "color":BRANCO if tipo=="column_stacked" else NAVY}}
+    if tipo in ("line","area"):
+        if serie_idx>0:
+            return None
+        if n<=10 and n_series==1:
+            return base
+        idx={0,n-1}
+        limpos=[(v,i) for i,v in enumerate(vals) if v is not None]
+        if limpos:
+            idx.add(min(limpos)[1]); idx.add(max(limpos)[1])
+        base["custom"]=[{"value":_fmt_rotulo(vals[i])} if i in idx and vals[i] is not None else {"delete":True} for i in range(n)]
+        return base
+    if tipo=="column_stacked" and totais:
+        base["custom"]=[{"value":_fmt_rotulo(vals[i])} if vals[i] is not None and totais[i] and abs(vals[i])>=0.07*abs(totais[i]) else {"delete":True} for i in range(n)]
+        return base
+    if tipo=="column" and n>12:
+        passo=max(1,round(n/10))
+        idx=set(range(0,n,passo))|{n-1}
+        limpos=[(v,i) for i,v in enumerate(vals) if v is not None]
+        if limpos: idx.add(max(limpos)[1])
+        base["custom"]=[{"value":_fmt_rotulo(vals[i])} if i in idx and vals[i] is not None else {"delete":True} for i in range(n)]
+        return base
+    return base
+
+
+def _rotulos_dispersao_sem_amontoar(valores_x, valores_y, maximo=8, nomes=None):
+    """Nome junto do ponto só nos extremos e espaçados: 15 nomes
+    sobrepostos não se lê; a tabela de apoio traz todos."""
+    n=len(valores_y)
+    if n<=maximo:
+        return {"category":True,"font":{"name":FONTE_GRAFICO,"size":9,"bold":True,"color":NAVY}}
+    ordem=sorted(range(n), key=lambda i: (_num(valores_x[i]) or 0))
+    passo=max(1,round(n/maximo))
+    idx=set(ordem[::passo][:maximo])
+    ys=[(_num(v),i) for i,v in enumerate(valores_y) if _num(v) is not None]
+    if ys: idx.add(max(ys)[1])
+    return {"category":True,"font":{"name":FONTE_GRAFICO,"size":9,"bold":True,"color":NAVY},
+            "custom":[{"value":str(nomes[i])} if i in idx and nomes else {} if i in idx else {"delete":True} for i in range(n)]}
+
 def _bloco_grafico(lv, ws, linha, coluna, ultima_coluna, titulo, subtitulo, g, altura_px):
     """Título-conclusão + subtítulo + gráfico, ANTES da tabela de detalhe. Devolve a próxima linha livre.
     (Gráfico abaixo de tabela com texto longo fica por cima dela quando as linhas crescem para caber o texto.)"""
@@ -1247,12 +1308,9 @@ def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise)
             "fill": {"color": cores[(j - 1) % len(cores)]},
             "line": {"color": cores[(j - 1) % len(cores)], "width": 2.25},
         }
-        # rótulo de dados em todo gráfico, sem exceção
-        opcoes["data_labels"] = {
-            "value": True, "num_format": FORMATO_EXCEL.get(formatos.get(medida), "[$-416]#,##0.##"),
-            "position": "above" if tipo_grafico == "line" else "outside_end",
-            "font": {"size": 8, "color": NAVY},
-        }
+        rot=_rotulos_sem_amontoar(tipo_grafico, list(valores_serie),
+            FORMATO_EXCEL.get(formatos.get(medida), "[$-416]#,##0.##"), j-1, len(series))
+        if rot: opcoes["data_labels"]=rot
         grafico.add_series(opcoes)
     titulo_cfg = str(regra.get("titulo") or "").strip()
     if titulo_cfg.endswith("?") or len(titulo_cfg.split()) >= 5:
@@ -1578,11 +1636,9 @@ def _grafico_aux(lv, ws, linha, coluna, titulo, categorias, series, tipo="line",
                                          "position": "outside_end",
                                          "font": {"size": 9, "bold": True, "color": NAVY}}
         else:
-            # rótulo de dados em todo gráfico, sem exceção
-            opcoes["data_labels"] = {"value": True,
-                                     "num_format": FORMATO_EXCEL.get(formato, "[$-416]#,##0.##"),
-                                     "position": "outside_end" if tipo == "bar" else "above",
-                                     "font": {"size": 8, "color": NAVY}}
+            rot=_rotulos_sem_amontoar(tipo, list(valores),
+                FORMATO_EXCEL.get(formato, "[$-416]#,##0.##"), j-1, len(series))
+            if rot: opcoes["data_labels"]=rot
         grafico.add_series(opcoes)
     if tipo == "doughnut":
         grafico.set_hole_size(55)
@@ -1682,21 +1738,17 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
                                  "leader_lines": True, "position": "outside_end",
                                  "font": {"size": 10, "bold": True, "color": NAVY}}
         elif tipo == "scatter":
-            # ponto sem nome é adivinhação: categoria e valor junto do ponto
-            op["data_labels"] = {"category": True,
-                                 "font": {"size": 9, "bold": True, "color": NAVY}}
+            op["data_labels"] = _rotulos_dispersao_sem_amontoar(
+                painel.get("valores_x") or [0]*n, serie["valores"], nomes=categorias)
         elif tipo in ("bar", "column", "column_stacked", "column_line", "line", "area"):
-            # nome uma vez só, no eixo de categorias; no fim da barra,
-            # só o valor (nada de "Nome; valor" poluindo o outro lado)
-            op["data_labels"] = {"value": True,
-                                 "num_format": FORMATO_EXCEL.get(
-                                     "moeda0" if painel["formato"] == "moeda" else painel["formato"],
-                                     "[$-416]#,##0.##"),
-                                 "position": ("center" if tipo == "column_stacked"
-                                              else "above" if tipo in ("line", "area")
-                                              else "outside_end"),
-                                 "font": {"size": 8, "bold": tipo == "column_stacked",
-                                          "color": BRANCO if tipo == "column_stacked" else NAVY}}
+            totais=None
+            if tipo=="column_stacked":
+                totais=[sum((_num(s2["valores"][i]) or 0) for s2 in series) for i in range(n)]
+            rot=_rotulos_sem_amontoar(
+                "line" if tipo=="column_line" and j>1 else tipo, serie["valores"],
+                FORMATO_EXCEL.get("moeda0" if painel["formato"]=="moeda" else painel["formato"],
+                                  "[$-416]#,##0.##"), j-1, len(series), totais)
+            if rot: op["data_labels"]=rot
         return op
 
     if tipo == "column_line":
@@ -2304,27 +2356,65 @@ def _cruzamentos_distribuicao(lv, c):
         linha = lv.tabela(ws, linha + 2, res["confronto_direto"], tipos_conf)
         # inventário honesto de variáveis: o que a fonte tem, com cobertura,
         # e o que NÃO tem (lacuna declarada, nunca número inventado)
+        # seções declaradas pelo projeto (variáveis de outras tabelas da
+        # fonte): cada uma uma vez, com pergunta, leitura, tabela e gráfico
+        for secao in (c.get("secoes_extras") or []):
+            if not lv.registro.reivindicar(
+                    chave_analise(pergunta=secao.get("pergunta") or secao.get("titulo")),
+                    f"Cruzamentos: {secao.get('titulo')}"):
+                continue
+            lv.faixa(ws, linha, str(secao.get("titulo") or "").upper(), 10)
+            if secao.get("leitura"):
+                ws.merge_range(linha + 1, 0, linha + 1, 9, secao["leitura"], lv.nota)
+                ws.set_row(linha + 1, 42)
+                linha += 1
+            graf = secao.get("grafico")
+            if graf:
+                linha = _grafico_aux(lv, ws, linha + 1, 0,
+                                     secao.get("pergunta") or secao.get("titulo"),
+                                     graf["categorias"], graf["series"],
+                                     graf.get("tipo", "bar"), graf.get("formato", "decimal"),
+                                     largura=760, altura=graf.get("altura", 320))
+            if secao.get("tabela") is not None:
+                linha = lv.tabela(ws, linha, secao["tabela"], secao.get("tipos") or {})
         ests = res.get("estatisticas") or {}
         lacunas = res.get("lacunas") or []
-        if ests or lacunas:
+        inventario = res.get("inventario") or []
+        if ests or lacunas or inventario:
             lv.faixa(ws, linha, "VARIÁVEIS DESTA BASE — O QUE TEM, COM COBERTURA, "
                      "E O QUE NÃO TEM", 10)
             linhas_var = []
+            # inventário completo declarado: TODA variável de TODAS as
+            # tabelas da fonte, onde aparece ou fora com motivo — nada
+            # ignorado em silêncio
+            for item in inventario:
+                if isinstance(item, dict):
+                    linhas_var.append({
+                        "Tabela da fonte": item.get("tabela") or "",
+                        "Variável": item.get("variavel") or "",
+                        "Situação": item.get("situacao") or "",
+                        "Cobertura": item.get("cobertura") or ""})
+            ja = {str(x.get("Variável", "")).lower() for x in linhas_var}
             for est in ests.values():
+                if est["rotulo"].lower() in ja:
+                    continue
                 pers = est.get("periodos_com_dado") or []
                 faixa = (f"{int(min(pers))} a {int(max(pers))}" if pers else "—")
                 linhas_var.append({
-                    "Variável": est["rotulo"], "Situação": "Na base, analisada uma vez no Dashboard",
+                    "Tabela da fonte": "", "Variável": est["rotulo"],
+                    "Situação": "Na base, analisada uma vez no Dashboard",
                     "Cobertura": f"{est['confrontos_com_dado']} confrontos ({faixa})".replace(
                         f"{est['confrontos_com_dado']}",
                         f"{est['confrontos_com_dado']:,}".replace(",", "."))})
             for lac in lacunas:
                 if isinstance(lac, dict):
-                    linhas_var.append({"Variável": lac.get("variavel") or "",
+                    linhas_var.append({"Tabela da fonte": "— (não existe na fonte)",
+                                       "Variável": lac.get("variavel") or "",
                                        "Situação": "NÃO está nesta base — não analisada",
                                        "Cobertura": lac.get("onde_buscar") or ""})
                 else:
-                    linhas_var.append({"Variável": str(lac),
+                    linhas_var.append({"Tabela da fonte": "— (não existe na fonte)",
+                                       "Variável": str(lac),
                                        "Situação": "NÃO está nesta base — não analisada",
                                        "Cobertura": ""})
             import pandas as _pd

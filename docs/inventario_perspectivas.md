@@ -138,3 +138,18 @@ arquivos que a primeira extração ignorou. Inventário real das variáveis:
   fase da temporada (quartos), década, distribuição de resultados e
   de placares, evolução acumulada, dispersões e evolução de
   estatística declarada — cada uma uma vez, com base e explicação.
+
+## Todas as variáveis, rótulos sem amontoar (2026-12-12)
+
+Regra: inventário completo de TODAS as variáveis de TODAS as tabelas da
+fonte (`analise.resultado.inventario_variaveis`): cada uma entra em
+alguma análise uma vez ou fica declarada fora com motivo (chave, derivado
+do placar, espelho). Variável declarada em `estatisticas` sem forma
+escolhida não some: ganha forma no rodízio evolução/dispersão (par de
+empilhado não duplica). Seções de outras tabelas entram declaradas em
+`secoes_extras` (pergunta, leitura, tabela, gráfico), uma vez cada.
+
+Rótulo de dados nunca amontoa: linha/área longa só primeiro, último,
+mínimo e máximo da série principal (série de apoio sem rótulo);
+dispersão só nomes espaçados/extremos; empilhado sem rótulo em segmento
+menor que 7% do total. O número completo fica na tabela de apoio.
