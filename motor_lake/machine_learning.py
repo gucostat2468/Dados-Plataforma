@@ -58,10 +58,13 @@ def metricas_regressao(y_real, y_prev) -> dict:
     p = np.asarray(y_prev, dtype=float)
     erro = y - p
     denom = np.abs(y) + np.abs(p)
+    com_real = np.abs(y) > 0
     return {
         "mae": float(np.mean(np.abs(erro))),
         "rmse": float(np.sqrt(np.mean(erro ** 2))),
-        "mape": float(np.mean(np.abs(erro) / np.maximum(np.abs(y), 1e-9))),
+        # percentual só onde o realizado não é zero (senão vira astronômico)
+        "mape": float(np.mean(np.abs(erro[com_real]) / np.abs(y[com_real])))
+                if com_real.any() else 0.0,
         "smape": float(np.mean(2 * np.abs(erro) / np.maximum(denom, 1e-9))),
         "vies": float(np.mean(p - y)),
         "n": int(len(y)),
@@ -161,10 +164,33 @@ def _prever_baseline(nome, hist: np.ndarray, periodo: int) -> float:
     return float(hist[-periodo]) if len(hist) >= periodo else float(hist[-1])
 
 
+def _serie_saneada(serie: pd.Series) -> pd.Series:
+    """Série pronta para modelar, sem número inventado.
+
+    Infinito recusa (previsão infinita não é previsão). Buraco no meio
+    (mês sem linha) é recolocado na grade mensal e interpolado entre os
+    vizinhos conhecidos — antes o buraco sumia e lag/sazonalidade
+    desalinhavam em silêncio. Buraco nas pontas é cortado.
+    """
+    serie = serie.sort_index()
+    valores = serie.to_numpy(dtype=float)
+    if np.isinf(valores).any():
+        raise SemML("Série com valor infinito: corrija a fonte antes de prever. "
+                    "Nenhuma previsão inventada.")
+    serie = serie.dropna()
+    if len(serie) >= 3 and isinstance(serie.index, pd.DatetimeIndex):
+        grade = pd.date_range(serie.index.min(), serie.index.max(), freq="MS")
+        # só recoloca na grade se a série é mensal (inícios de mês)
+        if len(grade) > len(serie) and (serie.index.day == 1).all() and \
+                set(serie.index) <= set(grade):
+            serie = serie.reindex(grade).interpolate(limit_area="inside").dropna()
+    return serie
+
+
 def backtest_serie(serie: pd.Series, periodo=12, janelas=12, eventos=None) -> dict:
     """Backtest de origem móvel: cada janela treina só com o passado dela."""
     _sklearn()
-    serie = serie.dropna().sort_index()
+    serie = _serie_saneada(serie)
     valores = serie.to_numpy(dtype=float)
     datas = pd.DatetimeIndex(serie.index)
     n = len(valores)
@@ -230,7 +256,7 @@ def prever_serie(serie: pd.Series, horizonte=6, periodo=12, eventos=None,
     """Backtest + previsão futura com faixa. Se nenhum modelo bater o baseline,
     a previsão publicada é a do baseline, rotulada como tal."""
     bt = backtest_serie(serie, periodo=periodo, eventos=eventos)
-    serie = serie.dropna().sort_index()
+    serie = _serie_saneada(serie)
     valores = list(serie.to_numpy(dtype=float))
     datas = list(pd.DatetimeIndex(serie.index))
     eventos_set = {pd.Timestamp(e).normalize() for e in (eventos or [])}
@@ -482,6 +508,10 @@ def monitorar(previsto, realizado, mae_referencia=None, limiar_degradacao=1.5) -
     r = np.asarray(realizado, dtype=float)
     if len(p) != len(r) or len(p) == 0:
         raise SemML("Monitoramento precisa de previsto e realizado do mesmo tamanho.")
+    if not (np.isfinite(p).all() and np.isfinite(r).all()):
+        # NaN/infinito virava MAE NaN e leitura "dentro do esperado"
+        raise SemML("Monitoramento com valor vazio ou infinito no previsto/realizado: "
+                    "corrija a fonte antes de julgar o modelo.")
     m = metricas_regressao(r, p)
     # PSI entre distribuição prevista e realizada (10 faixas pelos quantis do realizado)
     cortes = np.unique(np.quantile(r, np.linspace(0, 1, 11)))

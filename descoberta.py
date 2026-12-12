@@ -509,7 +509,7 @@ def _gerar_excel(relatorios, destino: Path, erros_leitura=None, propostas=None, 
     format_titulo = {"bold": True, "font_size": 18, "font_color": "#FFFFFF", "bg_color": PALETA["navy"], "valign": "vcenter"}
     format_sub = {"font_color": PALETA["gray"], "text_wrap": True, "valign": "vcenter"}
     format_header = {"bold": True, "font_color": "#FFFFFF", "bg_color": PALETA["blue"], "text_wrap": True, "valign": "vcenter"}
-    with pd.ExcelWriter(destino, engine="xlsxwriter") as writer:
+    with pd.ExcelWriter(destino, engine="xlsxwriter", engine_kwargs={"options": {"strings_to_formulas": False, "strings_to_urls": False, "nan_inf_to_errors": True}}) as writer:
         arquivos.to_excel(writer, sheet_name="Arquivos", index=False)
         abas.to_excel(writer, sheet_name="Abas", index=False)
         colunas.to_excel(writer, sheet_name="Colunas", index=False)

@@ -26,6 +26,9 @@ from motor_lake.design import (AZUL, AZUL_CLARO, BORDA, CINZA_TEXTO, FORMATO_EXC
                                NAVY, ROTULOS_ESPECIAIS, configurar_pagina, filtro_legivel,
                                nome_exibicao, rotulo_valor)
 
+# Dado de origem nunca vira fórmula/link executável no Excel de quem abre
+_OPCOES_SEGURAS = {"strings_to_formulas": False, "strings_to_urls": False,
+                   "nan_inf_to_errors": True}
 LIMITE_LINHAS_EXCEL = 1_000_000
 CARACTERES_PROIBIDOS = set('[]:*?/\\')   # o Excel não aceita estes no nome da aba
 LINHA_CABECALHO = 5                      # 0 título, 1 explicação, 2 filtro, 3 link, 4 vazia
@@ -104,7 +107,7 @@ def escrever_livro_relatorios(relatorios, projeto, caminho, nome_projeto):
     ordem = ordem_de_leitura(projeto, list(relatorios))
     abas = {nr: nome_da_aba(nr, (projeto.get("relatorios") or {}).get(nr, {}), usados) for nr in ordem}
 
-    with pd.ExcelWriter(caminho, engine="xlsxwriter") as w:
+    with pd.ExcelWriter(caminho, engine="xlsxwriter", engine_kwargs={"options": _OPCOES_SEGURAS}) as w:
         livro = w.book
         e = _Estilos(livro)
 
@@ -244,7 +247,8 @@ def escrever_livro_modelo(dims, fatos, calendario, projeto, caminho):
                         "data → " + ", ".join(usam), calendario))
 
     with pd.ExcelWriter(caminho, engine="xlsxwriter", datetime_format="dd/mm/yyyy",
-                        date_format="dd/mm/yyyy") as w:
+                        date_format="dd/mm/yyyy",
+                        engine_kwargs={"options": _OPCOES_SEGURAS}) as w:
         livro = w.book
         e = _Estilos(livro)
         ws = livro.add_worksheet("Índice")

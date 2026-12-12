@@ -53,8 +53,39 @@ def _ler_csv(p: Path, cabecalho_linha: int):
     A escolha é feita numa AMOSTRA (2 mil linhas): arquivo de milhões de
     linhas não é lido 16 vezes para descobrir o separador.
     """
+    # Exportação "Unicode" do Excel vem em UTF-16/32 com BOM: sem detectar,
+    # o arquivo vira lixo silencioso em cp1252. BOM manda na codificação.
+    with p.open("rb") as fh:
+        inicio = fh.read(4)
+    forcada = None
+    if inicio.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        forcada = "utf-32"
+    elif inicio.startswith((b"\xff\xfe", b"\xfe\xff")):
+        forcada = "utf-16"
+    # Aspas truncadas: se o separador que aparece no cabeçalho tem aspas
+    # abertas sem fechar, é arquivo truncado — não vale "ler" com outro
+    # separador e entregar uma coluna só de lixo em silêncio.
+    import csv as _csv
+    for enc_tentativa in ((forcada,) if forcada else ("utf-8-sig", "cp1252")):
+        try:
+            with p.open(encoding=enc_tentativa, newline="") as fh:
+                linhas_cab = [next(fh, "") for _ in range(cabecalho_linha)]
+            cabecalho = linhas_cab[-1] if linhas_cab else ""
+            for sep in SEPARADORES:
+                if sep not in cabecalho:
+                    continue
+                with p.open(encoding=enc_tentativa, newline="") as fh:
+                    for _ in _csv.reader(fh, delimiter=sep, strict=True):
+                        pass
+            break
+        except _csv.Error as erro:
+            raise ArquivoIlegivel(
+                f"{p.name}: aspas abertas sem fechar (arquivo truncado ou "
+                f"corrompido: {erro}). Reexporte da origem e rode de novo.") from erro
+        except (UnicodeDecodeError, LookupError):
+            continue
     melhor = None  # (pontos, enc, sep)
-    for enc in CODIFICACOES:
+    for enc in ((forcada,) if forcada else CODIFICACOES):
         for sep in SEPARADORES:
             try:
                 cand = pd.read_csv(p, sep=sep, encoding=enc,
@@ -90,6 +121,10 @@ def _extrair_lista(raw, lista):
         raw = next((v for v in raw.values() if isinstance(v, list)), [raw])
     if not isinstance(raw, list):
         raise ArquivoIlegivel("JSON não contém uma lista de registros")
+    if raw and not any(isinstance(r, dict) for r in raw):
+        raise ArquivoIlegivel(
+            "JSON é uma lista de valores soltos, sem registros com campos "
+            "nomeados. Exporte como lista de objetos ({...}, {...}).")
     return raw
 
 
@@ -196,7 +231,11 @@ def ler_planilha(caminho, aba=0, cabecalho_linha=1, remover_linha_total=False,
         {"linha_origem": idx + cabecalho_linha + 1, "dados": dict(zip(cols, row))}
         for idx, row in enumerate(df.itertuples(index=False, name=None))
     ]
-    duplicadas = sorted({c for c in cols if cols.count(c) > 1})
+    # o pandas renomeia cabeçalho repetido para "valor.1": sinalizar igual,
+    # senão a segunda coluna some do radar da configuração em silêncio
+    duplicadas = sorted({c for c in cols if cols.count(c) > 1} |
+                        {m.group(1) for c in cols
+                         if (m := re.match(r"^(.+)\.\d+$", c)) and m.group(1) in cols})
     if duplicadas:
         metadados["colunas_duplicadas"] = duplicadas
     aninhadas = [c for c in cols

@@ -50,6 +50,13 @@ _ESCRITA_SQL = re.compile(
     r"\b(insert|update|delete|merge|upsert|drop|create|alter|truncate|copy|"
     r"call|do|grant|revoke|vacuum|reindex|into|replace|lock|set|use)\b",
     re.IGNORECASE)
+# Funções que dormem, queimam CPU, leem arquivo do servidor ou executam:
+# SELECT também pode atacar sem escrever nada.
+_FUNCOES_PERIGOSAS = re.compile(
+    r"\b(sleep|pg_sleep|benchmark|load_file|dblink|lo_export|lo_import|"
+    r"xp_cmdshell|openrowset|load_extension|pg_read_file|pg_ls_dir|"
+    r"sys_exec|sys_eval|waitfor)\s*\(",
+    re.IGNORECASE)
 
 
 def _sem_textos_sql(sql: str) -> str:
@@ -64,6 +71,10 @@ def _sem_textos_sql(sql: str) -> str:
 def problema_consulta(consulta) -> str | None:
     """None se a consulta declarada é leitura pura; senão o motivo, em linguagem simples."""
     sql = str(consulta or "").strip()
+    if "/*!" in sql:
+        # comentário condicional do MySQL EXECUTA no servidor, mas some
+        # na checagem de texto: recusar sempre
+        return "só leitura — comentário condicional /*!...*/ do MySQL executa no servidor e não é aceito"
     if not re.match(r"^(select|with)\b", sql, re.IGNORECASE):
         return "só leitura — a consulta precisa começar com SELECT ou WITH"
     limpo = _sem_textos_sql(sql).strip().rstrip(";").strip()
@@ -73,7 +84,25 @@ def problema_consulta(consulta) -> str | None:
     if achou:
         return (f"só leitura — a consulta contém '{achou.group(1).upper()}', que escreve ou "
                 "executa no banco; declare apenas um SELECT de leitura")
+    achou = _FUNCOES_PERIGOSAS.search(limpo)
+    if achou:
+        return (f"só leitura — a função '{achou.group(1).upper()}' dorme, queima CPU, lê "
+                "arquivo do servidor ou executa código; não é leitura de negócio")
     return None
+
+
+def _filtro_mongo_perigoso(filtro) -> bool:
+    """$where/$function/$accumulator como CHAVE, em qualquer profundidade.
+
+    Valor de texto contendo '$where' é dado legítimo e passa; a checagem
+    antiga por substring recusava esse caso e era frágil.
+    """
+    if isinstance(filtro, dict):
+        return any(str(k) in ("$where", "$function", "$accumulator")
+                   or _filtro_mongo_perigoso(v) for k, v in filtro.items())
+    if isinstance(filtro, list):
+        return any(_filtro_mongo_perigoso(v) for v in filtro)
+    return False
 
 
 class ErroFonte(Exception):
@@ -155,7 +184,7 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
         if filtro is not None:
             if not isinstance(filtro, dict):
                 problemas.append(f"{base}.tabelas.{nome_tabela}.filtro: precisa ser um mapa")
-            elif any(k in str(filtro) for k in ("$where", "$function", "$accumulator")):
+            elif _filtro_mongo_perigoso(filtro):
                 problemas.append(f"{base}.tabelas.{nome_tabela}.filtro: $where/$function "
                                  "executam código no Mongo e não são aceitos")
         consulta = regra.get("consulta")
@@ -286,8 +315,7 @@ class ConectorMongo:
         if not _IDENT.match(str(colecao)):
             raise ErroFonte(f"nome de coleção inválido: {colecao!r}")
         filtro = (regra or {}).get("filtro") or {}
-        if not isinstance(filtro, dict) or any(
-                k in str(filtro) for k in ("$where", "$function", "$accumulator")):
+        if not isinstance(filtro, dict) or _filtro_mongo_perigoso(filtro):
             raise ErroFonte("filtro Mongo inválido: $where/$function executam código "
                             "e não são aceitos")
         cursor = self.cliente[self.banco][colecao].find(filtro)
