@@ -139,7 +139,7 @@ def _painel_acumulado(t):
 def _tabela_ranking(r, limite=10):
     tab = r["tabela"].head(limite).copy()
     total = pd.DataFrame([{tab.columns[0]: "Total (todos)", tab.columns[1]: r["total"],
-                           "Participação": 1.0, "Acumulado": np.nan}])
+                           "Participação": 1.0, "Soma até aqui": np.nan}])
     return pd.concat([tab, total], ignore_index=True)
 
 
@@ -152,15 +152,19 @@ def _painel_ranking(r, cores):
         leitura = (f"{lider.iloc[0]} lidera com {fmt_valor(float(lider.iloc[1]), r['formato'])}. "
                    f"Há categorias negativas (devoluções/estornos): participação "
                    f"sobre o total líquido não se aplica, leia os valores. "
-                   f"Cada barra tem a cor fixa da categoria em todo o relatório.")
+                   f"Cada barra tem a cor fixa da categoria em todo o relatório. "
+                   f"Na tabela, 'Soma até aqui' é a soma correndo de cima para baixo: "
+                   f"mostra quantos itens concentram metade (ou quase tudo) do total.")
     else:
         concentracao = (f"são só {len(r['tabela'])} categorias neste recorte"
                         if len(r["tabela"]) <= 3 else
                         f"os 3 primeiros somam {fmt_pct(r['top3_share'])}")
         leitura = (f"{lider.iloc[0]} lidera com {fmt_valor(float(lider.iloc[1]), r['formato'])} "
                    f"({fmt_pct(float(lider['Participação']))} do total); {concentracao}. "
-                   f"Cada barra tem a cor fixa da categoria em todo o relatório.")
-    tipos = {med: r["formato"], "Participação": "percentual", "Acumulado": "percentual"}
+                   f"Cada barra tem a cor fixa da categoria em todo o relatório. "
+                   f"Na tabela, 'Soma até aqui' é a soma correndo de cima para baixo: "
+                   f"mostra quantos itens concentram metade (ou quase tudo) do total.")
+    tipos = {med: r["formato"], "Participação": "percentual", "Soma até aqui": "percentual"}
     return _painel(f"ranking-{r['dimensao']}", "ranking",
                    f"Quem mais pesa em {med.lower()} por {dim}?", leitura, "bar", categorias,
                    [_serie(med, tab.iloc[:, 1].astype(float), FAMILIAS["ranking"][0],
@@ -203,6 +207,13 @@ def _painel_participacao(r, cores, tipo, pid):
     total_linha = pd.DataFrame([{_legivel(r["dimensao"]): "Total", med: total,
                                  "Participação": np.nan if tem_negativo else 1.0}])
     tabela = pd.concat([tabela, total_linha], ignore_index=True)
+    # Fatia pequena demais não cabe número legível dentro da pizza/rosca:
+    # troca a forma para barras (toda barra com valor) em vez de fatia muda.
+    if tipo in ("pie", "doughnut") and not tem_negativo and total > 0 \
+            and min(valores) / total < 0.08:
+        tipo = "bar"
+        leitura += (" Como há fatia pequena demais para caber o número dentro "
+                    "da pizza, o gráfico virou barras: cada barra mostra seu valor.")
     nome_grafico = "pizza" if tipo == "pie" else "rosca"
     return _painel(pid, "participacao", f"De onde vem {med.lower()}? Participação por {dim}?",
                    leitura, tipo, categorias,
@@ -218,7 +229,7 @@ def _painel_colunas_ranking(r, cores):
     med, dim = _legivel(r["medida"]), _dim_texto(r["dimensao"])
     leitura = (f"Comparação direta por {dim}: a altura da coluna é {med.lower()}; "
                f"{categorias[0]} está na frente e {categorias[-1]} fecha a lista mostrada.")
-    tipos = {med: r["formato"], "Participação": "percentual", "Acumulado": "percentual"}
+    tipos = {med: r["formato"], "Participação": "percentual", "Soma até aqui": "percentual"}
     return _painel(f"colunas-{r['dimensao']}", "ranking",
                    f"Como {med.lower()} se compara entre {dim}?", leitura, "column", categorias,
                    [_serie(med, tab.iloc[:, 1].astype(float), FAMILIAS["ranking"][0],
