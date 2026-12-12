@@ -157,6 +157,12 @@ def test_dominio_nunca_visto_so_com_configuracao(tmp_path, nome):
     oficiais = int(re.search(r"(\d+) medidas oficiais", dax).group(1))
     assert oficiais >= 30, oficiais
     assert spec["personas"]["gerencia"] in dax
+    # persona visível também no HTML interativo e na aba do Excel do modelo
+    html = (gold / f"{nome}_star_schema.html").read_text(encoding="utf-8")
+    assert "Quem pede" in html and spec["personas"]["gerencia"] in html
+    _, texto_modelo = _texto_xlsx(gold / f"{nome}_modelo.xlsx")
+    assert "Quem pede" in texto_modelo
+    assert spec["personas"]["gerencia"] in texto_modelo
     # nenhum vocabulário de e-commerce/RH vazando na leitura
     # (SaaS declara "Sucesso do cliente" na configuração: aí é língua dele)
     permitidos = {"cliente", "produto"} if nome == "saas_nuvem" else set()

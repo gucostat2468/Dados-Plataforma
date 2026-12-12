@@ -132,7 +132,7 @@ def gerar_diagrama_e_dax(
         f'<button onclick="copiar({i}, this)">📋 Copiar DAX</button></div>'
         f'<p><b>Responde:</b> {html.escape(m["responde"])}</p>'
         f'<pre id="dax-{i}">{html.escape(m["dax"])}</pre>'
-        f'<p class="nota"><b>Formato:</b> {html.escape(m["formato"])} · <b>Depende de:</b> {html.escape(m["dependencias"])}</p>'
+        f'<p class="nota"><b>Formato:</b> {html.escape(m["formato"])} · <b>Depende de:</b> {html.escape(m["dependencias"])} · <b>Quem pede:</b> {html.escape(m.get("persona") or "Diretoria")}</p>'
         f'<p class="nota"><b>Exemplo:</b> {html.escape(m["exemplo"])}</p>'
         f'<p class="nota"><b>Cuidado:</b> {html.escape(m["armadilha"])}</p></div>'
         for i, m in enumerate(catalogo["medidas"])
