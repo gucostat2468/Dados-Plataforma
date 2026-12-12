@@ -116,7 +116,7 @@ def _cap_evolucao(analise):
             f"o mais fraco, {_periodo_legivel(pior_i)}, com "
             f"{fmt_valor(float(serie.min()), t['formato'])}.")
     anterior = float(serie.iloc[-2])
-    if anterior:
+    if anterior > 0:
         var = ultimo / anterior - 1
         texto_var = (f"No último período, a variação foi de {fmt_pct(var, sinal=True)} "
                      f"sobre o anterior.")
@@ -173,27 +173,41 @@ def _cap_composicao(analise):
     tab = r["tabela"]
     med, dim = _legivel(r["medida"]).lower(), _legivel(r["dimensao"]).lower()
     lider = tab.iloc[0]
-    paragrafos = [
-        f"Por {dim}, quem lidera é {lider.iloc[0]}, com "
-        f"{fmt_valor(float(lider.iloc[1]), r['formato'])} — "
-        f"{fmt_pct(float(lider['Participação']))} de {med}. Os 3 primeiros somam "
-        f"{fmt_pct(r['top3_share'])} de um total de {fmt_valor(r['total'], r['formato'])}, "
-        f"distribuído entre {len(tab)} itens."]
+    # Com 3 itens ou menos, "os 3 primeiros" são o total por definição.
+    if r.get("tem_negativo"):
+        paragrafos = [
+            f"Por {dim}, quem lidera é {lider.iloc[0]}, com "
+            f"{fmt_valor(float(lider.iloc[1]), r['formato'])}. Há itens "
+            f"negativos (devoluções/estornos) entre os {len(tab)} itens, "
+            f"então participação sobre o total líquido "
+            f"({fmt_valor(r['total'], r['formato'])}) não se aplica — "
+            f"leia os valores absolutos na tabela."]
+        concentracao = ""
+    else:
+        concentracao = (f"São só {len(tab)} itens neste recorte"
+                        if len(tab) <= 3 else
+                        f"Os 3 primeiros somam {fmt_pct(r['top3_share'])}")
+        paragrafos = [
+            f"Por {dim}, quem lidera é {lider.iloc[0]}, com "
+            f"{fmt_valor(float(lider.iloc[1]), r['formato'])} — "
+            f"{fmt_pct(float(lider['Participação']))} de {med}. {concentracao} "
+            f"de um total de {fmt_valor(r['total'], r['formato'])}, "
+            f"distribuído entre {len(tab)} itens."]
     if r["medida"] in MEDIDAS_PESSOAS:
         paragrafos.append(
             "É o desenho atual do quadro: onde as pessoas estão diz onde a operação "
             "acontece — e onde uma saída em massa doeria mais.")
-    elif r["top3_share"] >= 0.7:
+    elif len(tab) > 3 and (r["top3_share"] or 0) >= 0.7:
         paragrafos.append(
             "Isso é concentração alta: o resultado depende de poucos itens. "
             "É força quando é escolha (foco no que funciona) e risco quando é "
             "dependência (se um deles tropeçar, o total sente na hora).")
-    elif r["top3_share"] <= 0.4:
+    elif r["top3_share"] is not None and r["top3_share"] <= 0.4:
         paragrafos.append(
             "A distribuição é pulverizada: nenhum item manda sozinho no resultado. "
             "O risco de dependência é baixo, mas também pode faltar um campeão "
             "para puxar o crescimento.")
-    if len(tab) >= 4:
+    if len(tab) >= 4 and not r.get("tem_negativo"):
         cauda = tab.tail(max(1, len(tab) // 4))
         paragrafos.append(
             f"Na outra ponta, o menor item é {tab.iloc[-1].iloc[0]}, com apenas "
@@ -201,7 +215,8 @@ def _cap_composicao(analise):
             f"final da lista soma {fmt_pct(float(cauda['Participação'].sum()))}. "
             f"Cauda longa consome atenção, recursos e operação — vale decidir item a item "
             f"o que merece investimento e o que deve sair.")
-    segundo = next((x for x in ranks[1:] if x["dimensao"] != r["dimensao"]), None)
+    segundo = next((x for x in ranks[1:] if x["dimensao"] != r["dimensao"]
+                    and not x.get("tem_negativo")), None)
     if segundo is not None:
         tab2, lider2 = segundo["tabela"], segundo["tabela"].iloc[0]
         paragrafos.append(
@@ -252,15 +267,20 @@ def _cap_cruzamentos(analise):
     melhor = cz["melhor"]
     combo = " + ".join(rotulo_valor(melhor[g]) for g in cz["grupos"])
     paragrafos = [
-        f"A combinação mais forte é {combo}: {fmt_pct(cz['share_melhor'])} de "
-        f"{_legivel(cz['medida']).lower()} "
-        f"({fmt_valor(float(melhor[cz['medida']]), cz['formato'])}). "
-        f"É onde oferta e público se encontram hoje."]
+        (f"A combinação mais forte é {combo} "
+         f"({fmt_valor(float(melhor[cz['medida']]), cz['formato'])} de "
+         f"{_legivel(cz['medida']).lower()}); há combinações negativas, "
+         f"então concentração não se aplica."
+         if cz["share_melhor"] is None else
+         f"A combinação mais forte é {combo}: {fmt_pct(cz['share_melhor'])} de "
+         f"{_legivel(cz['medida']).lower()} "
+         f"({fmt_valor(float(melhor[cz['medida']]), cz['formato'])}). "
+         f"É onde oferta e público se encontram hoje.")]
     if len(cz["tabela"]) >= 3:
         tab = cz["tabela"]
         paragrafos.append(
             f"As 3 melhores combinações somam "
-            f"{fmt_pct(float(tab['Participação'].head(3).sum()))} do total. "
+            f"{fmt_pct(float(tab['Participação'].head(3).sum())) if tab['Participação'].notna().any() else '—'} do total. "
             f"Replicar a combinação vencedora num recorte parecido, como teste "
             f"controlado, é o jeito seguro de saber se o efeito viaja ou se é "
             f"particular daquele recorte.")
@@ -463,7 +483,9 @@ def _decisoes(contexto, analise, revisao_padrao):
         tab = r["tabela"]
         lider = tab.iloc[0]
         med = _legivel(r["medida"]).lower()
-        if r["top3_share"] >= 0.6:
+        # Com 3 categorias ou menos, os "3 primeiros" são o total por
+        # definição: concentração não é descoberta nem dependência.
+        if (r["top3_share"] or 0) >= 0.6 and len(tab) > 3:
             decisoes.append({
                 "titulo": f"Reduzir a dependência de poucos itens em {med}",
                 "descoberta": f"{lider.iloc[0]} lidera com "
@@ -483,7 +505,8 @@ def _decisoes(contexto, analise, revisao_padrao):
                            f"Estimativa: levar os 3 primeiros de {fmt_pct(r['top3_share'])} "
                            f"para abaixo de 60% exige crescer o restante em "
                            f"{fmt_valor(max(0.0, r['total'] * (r['top3_share'] / 0.6 - 1)), r['formato'])} "
-                           f"(premissa: total constante).",
+                           f"(premissa: valor dos 3 primeiros constante; o "
+                           f"crescimento vem do restante).",
                            4, 3, "Médio — investimento pode não converter.",
                            "90 dias", "Participação acumulada dos 3 primeiros",
                            "Abaixo de 60%", "90 dias"),
@@ -631,7 +654,7 @@ def _decisoes(contexto, analise, revisao_padrao):
                 ]})
 
     for cz in (analise.get("cruzamentos") or [])[:2]:
-        if cz["share_melhor"] >= 0.25:
+        if (cz["share_melhor"] or 0) >= 0.25:
             melhor = cz["melhor"]
             combo = " + ".join(rotulo_valor(melhor[g]) for g in cz["grupos"])
             decisoes.append({

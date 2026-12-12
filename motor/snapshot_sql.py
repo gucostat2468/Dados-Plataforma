@@ -25,6 +25,23 @@ from motor.conexao import conexao_somente_leitura
 from motor.silver_sql import normalizar_nome
 
 
+def _gravar_parquet_bronze(linhas: list[tuple], colunas: list[str], caminho: Path) -> None:
+    """Grava um lote do Bronze com schema textual explícito em todas as colunas.
+
+    Sem o schema explícito, coluna toda nula no lote infere tipo null no
+    Parquet e o conjunto de parts fica ilegível quando o lote seguinte
+    traz valor (coluna esparsa em carga grande).
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    tabela = pa.table({
+        coluna: pa.array([_texto(linha[i]) for linha in linhas], type=pa.large_string())
+        for i, coluna in enumerate(colunas)
+    })
+    pq.write_table(tabela, caminho, compression="snappy")
+
+
 def _identificador(nome: str) -> str:
     if not nome or "\x00" in nome:
         raise ValueError(f"Identificador de origem invalido: {nome!r}")
@@ -117,16 +134,20 @@ def capturar_snapshot_bronze(
                         buffer = StringIO("".join(_csv_linha(row) for row in linhas_df))
                         with raw.cursor() as cursor:
                             cursor.copy_expert(copy_sql, buffer)
-                        pd.DataFrame(linhas_df, columns=cols_orig).to_parquet(
-                            arquivo_dir / f"part-{numero_lote:05d}.parquet", index=False, compression="snappy"
-                        )
+                        # Parquet Bronze na MESMA representação textual do
+                        # snapshot no destino: tipo inferido por lote quebrava
+                        # o conjunto (coluna toda nula no 1º lote vira tipo
+                        # null, o lote seguinte vem int e o dataset inteiro
+                        # fica ilegível — coluna esparsa em carga grande).
+                        _gravar_parquet_bronze(
+                            linhas_df, cols_orig,
+                            arquivo_dir / f"part-{numero_lote:05d}.parquet")
                         linhas += len(linhas_df)
                 finally:
                     result.close()
                 if linhas == 0:
-                    pd.DataFrame(columns=cols_orig).to_parquet(
-                        arquivo_dir / "part-00000.parquet", index=False, compression="snappy"
-                    )
+                    _gravar_parquet_bronze([], cols_orig,
+                                           arquivo_dir / "part-00000.parquet")
                 counts[info.nome] = linhas
                 tempos[info.nome] = round(time.perf_counter() - inicio, 3)
 

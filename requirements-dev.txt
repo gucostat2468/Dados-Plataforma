@@ -1,2 +1,9 @@
 -r requirements.txt
 pytest>=8.0
+# Dublê do MongoDB usado pela suíte (sem isto o teste pula em silêncio
+# numa instalação nova e a frente Mongo fica sem cobertura).
+mongomock>=4.1
+pymongo>=4.6
+# Dublê fiel do S3 usado pela suíte (rodada 43: lake em nuvem simulado)
+moto[s3]>=5.0
+boto3>=1.34

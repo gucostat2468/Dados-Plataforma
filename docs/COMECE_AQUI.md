@@ -33,6 +33,11 @@ quarentena e qualidade → Gold com modelo (estrela ou relacional),
 Parquet, relatórios Excel e guia Power BI. Cada arquivo lido gera um
 registro de linhagem em `datalake/5_controle/linhagem.jsonl` (origem,
 hash, quando, regra aplicada). Dados gerados não são versionados.
+Dataset Parquet particionado (`ano=2024/regiao=Sul/*.parquet`, padrão
+`arquivos: "vendas/**/*.parquet"`) tem a coluna da pasta lida como dado,
+e dataset Delta (`_delta_log/`) é lido pelo log: arquivo removido na
+origem não volta; protocolo não suportado (deletion vectors) para
+nomeando o motivo, sem ler pela metade.
 
 ## 3. Rodar a esteira SQL (PostgreSQL)
 
@@ -57,7 +62,11 @@ origem = destino é bloqueado.
 4. Rode `python lake.py descobrir` e confira o inventário: aba sem
    tabela mapeada ou cabeçalho divergente pausa a publicação de propósito.
 5. Rode `python lake.py rodar <meu_projeto>` e confira Silver, Gold,
-   quarentena e o relatório completo.
+   quarentena e o relatório completo. O comando imprime onde abrir cada
+   entrega; o principal é
+   `datalake/3_gold/<meu_projeto>/<meu_projeto>_relatorio_completo.xlsx`.
+   Um exemplo mínimo completo, pronto para copiar e ajustar, está em
+   [negocio_novo.md](negocio_novo.md).
 
 Opções úteis por tabela: `aba` (nome ou índice), `cabecalho_linha`
 (cabeçalho fora da 1ª linha), `remover_linha_total: true` (planilha com
@@ -131,8 +140,8 @@ Por projeto, no `projetos.yaml`:
 
 ```yaml
 privacidade:
-  mascarar_automatico: true   # colunas cpf/email/telefone
-  mascarar: [nome, endereco]  # colunas extras pelo nome
+  mascarar_automatico: true   # cpf/email/telefone + nome de pessoa/endereço
+  mascarar: [observacao]      # colunas extras pelo nome
 ```
 
 O mascaramento vale só para as cópias publicadas (Silver/Gold/

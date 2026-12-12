@@ -103,4 +103,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, FileNotFoundError) as erro:
+        # Ex.: PG_TREINO_URL faltando no .env — sem traceback cru.
+        raise SystemExit(f"❌ {erro}") from erro

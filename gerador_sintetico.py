@@ -120,6 +120,8 @@ def main():
                         help="injeta espaços, caixa alta, faltantes e duplicadas")
     parser.add_argument("--saida", default="dados_sinteticos")
     args = parser.parse_args()
+    if args.linhas < 1:
+        parser.error("--linhas precisa ser pelo menos 1")
     linhas = gerar(args.dominio, args.linhas, args.semente, args.sujeiras, args.ano)
     destino = Path(args.saida)
     destino.mkdir(parents=True, exist_ok=True)

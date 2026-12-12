@@ -268,6 +268,14 @@ def test_migrar_pastas_antigas_nao_mexe_quando_ha_conflito(tmp_path):
 
     mensagens = migrar_pastas_antigas(tmp_path)
 
-    assert (antiga / "antigo.txt").exists()
+    # rodada 28: sem colisão, mescla (o histórico não fica órfão na pasta
+    # antiga); o que colide continua sem ser mexido e vira [AVISO]
+    assert (nova / "antigo.txt").read_text(encoding="utf-8") == "antigo"
     assert (nova / "novo.txt").exists()
+    assert not antiga.exists()
+    (antiga).mkdir()
+    (antiga / "novo.txt").write_text("versão antiga", encoding="utf-8")
+    mensagens = migrar_pastas_antigas(tmp_path)
+    assert (antiga / "novo.txt").read_text(encoding="utf-8") == "versão antiga"
+    assert (nova / "novo.txt").read_text(encoding="utf-8") == "novo"
     assert any(mensagem.startswith("[AVISO]") for mensagem in mensagens)

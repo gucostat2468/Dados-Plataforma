@@ -16,24 +16,30 @@
   a.cartao:hover { border-color: #1F4E78; }
   h2 { margin: 0 0 6px; font-size: 18px; }
   p { margin: 0; color: #5B6475; font-size: 14px; line-height: 1.45; }
+  .pular { position: absolute; left: -9999px; top: 0; background: #1F4E78; color: #fff; padding: 10px 16px; z-index: 10; }
+  .pular:focus { left: 0; }
+  a:focus-visible { outline: 2px solid #1F4E78; outline-offset: 2px; }
   small { display: block; margin-top: 10px; color: #5B6475; }
 </style>
 </head>
 <body>
+<a class="pular" href="#lista">Pular para a lista de painéis</a>
 <header>
   <h1>Painéis do data lake</h1>
   <p>Um painel por projeto, gerado a partir de config/projetos.yaml</p>
 </header>
-<main id="lista"></main>
+<main id="lista" tabindex="-1" aria-label="Painéis por projeto"></main>
 <script>
+const esc = v => String(v ?? "").replace(/[&<>"']/g,
+  c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 fetch("paineis.json")
   .then(r => r.json())
   .then(paineis => {
     document.getElementById("lista").innerHTML = paineis.map(p => `
-      <a class="cartao" href="${p.projeto}/index.html">
-        <h2>${p.titulo}</h2>
-        <p>${p.descricao}</p>
-        <small>${p.graficos} gráficos · gerado em ${p.gerado_em}</small>
+      <a class="cartao" href="${esc(encodeURIComponent(p.projeto))}/index.html">
+        <h2>${esc(p.titulo)}</h2>
+        <p>${esc(p.descricao)}</p>
+        <small>${esc(p.graficos)} gráficos · gerado em ${esc(p.gerado_em)}</small>
       </a>`).join("") || "<p>Nenhum painel ainda. Rode: python lake.py painel todos</p>";
   })
   .catch(() => {

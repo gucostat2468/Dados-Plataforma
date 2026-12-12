@@ -24,7 +24,7 @@ from motor_lake.star_schema_html import escrever_star_schema_html
 
 NAVY, AZUL_MED, AZUL_CLARO = "#1F3864", "#2E75B6", "#D9E2F3"
 CINZA, BRANCO, BORDA = "#F2F2F2", "#FFFFFF", "#D9D9D9"
-VERDE, AMBAR, VERMELHO = "#548235", "#BF8F00", "#C00000"
+VERDE, AMBAR, VERMELHO = "#4A7029", "#7A5C00", "#C00000"
 VERDE_CLARO, AZUL_DIM, LILAS, AMARELO_CLARO = "#E2EFDA", "#DDEBF7", "#F0E6FF", "#FFF4E5"
 TEXTO_SUAVE = "#605E5C"
 
@@ -51,7 +51,10 @@ ABA_ML = "12. Inteligência Preditiva"
 TIPOS_PESSOAIS = {"email", "telefone", "cpf"}
 PALAVRAS_PESSOAIS = {"nome", "email", "e_mail", "cpf", "telefone", "celular", "endereco", "rg", "whatsapp"}
 PALAVRAS_MOEDA = {"valor", "preco", "receita", "faturamento", "custo", "salario", "frete", "desconto",
-                  "ticket", "lucro", "pago", "montante"}
+                  "ticket", "lucro", "pago", "montante",
+                  # EN/ES: projeto em outro idioma também tem moeda
+                  "amount", "revenue", "price", "cost", "salary", "income", "profit",
+                  "importe", "precio", "ingresos", "ingreso", "gasto", "coste"}
 COL_NAO_INFORMADO = "Ligadas a 'Não informado'"
 MAX_LINHAS_BLOCO = 15      # aba Negócio: cada relatório mostra no máximo 15 linhas (o completo está no _relatorios)
 
@@ -108,6 +111,11 @@ def _pessoal(nome, tipo=None, classificacao=None):
     )
 
 
+def _link_aba(nome: str) -> str:
+    """Link interno do Excel: apóstrofo no nome da aba é dobrado."""
+    return "internal:'" + str(nome).replace("'", "''") + "'!A1"
+
+
 def _num(v):
     try:
         f = float(v)
@@ -162,7 +170,7 @@ class Livro:
         ws = self.wb.add_worksheet(nome)
         ws.hide_gridlines(2)
         ws.set_zoom(90)
-        cores_aba = {"7.": "#0F766E", "8.": "#7C5CBF", "9.": "#548235", "10.": "#BF8F00"}
+        cores_aba = {"7.": "#0F766E", "8.": "#7C5CBF", "9.": "#4A7029", "10.": "#7A5C00"}
         ws.set_tab_color(next((cor for prefixo, cor in cores_aba.items()
                                if nome.startswith(prefixo)),
                               AZUL_MED if nome.split(".")[0].isdigit()
@@ -188,7 +196,7 @@ class Livro:
 
     def banner(self, ws, linha, texto, cor, colunas):
         fmt = self.fmt("texto", bold=True, font_size=11, bg_color=cor,
-                       font_color=NAVY if cor in (AMBAR, VERDE_CLARO, AMARELO_CLARO) else BRANCO)
+                       font_color=NAVY if cor in (VERDE_CLARO, AMARELO_CLARO) else BRANCO)
         self.faixa(ws, linha, texto, colunas, fmt, 26)
 
     def tabela(self, ws, linha, df, tipos=None, notas=None, coluna=0, destaques=None):
@@ -381,7 +389,7 @@ def _capa(lv, c):
     aba_modelagem = "7. Modelagem" if c.get("_modelo_analitico") == "relacional" else "7. Star Schema"
     abas = [aba_modelagem if a == "7. Star Schema" else a for a in ABAS[1:]] + ([ABA_ML] if c.get("_ml") else [])
     for i, aba in enumerate(abas, start=1):
-        ws.write_url(proxima + i, 0, f"internal:'{aba}'!A1", lv.link, f"→ {aba}")
+        ws.write_url(proxima + i, 0, _link_aba(aba), lv.link, f"→ {aba}")
         ws.merge_range(proxima + i, 2, proxima + i, 9, O_QUE_TEM[aba], lv.nota)
     ws.write(proxima + len(abas) + 2, 0, "💡 Passe o mouse nos cabeçalhos com triângulo vermelho: aparece a "
              "explicação de cada número.", lv.nota)
@@ -440,7 +448,7 @@ def _qualidade(lv, c):
         })
     df = (pd.DataFrame(linhas).sort_values(["_ok", "_problemas", "_vazio"], ascending=[True, False, False])
           .drop(columns=["_ok", "_problemas", "_vazio"]).reset_index(drop=True))
-    cores = {"✅": VERDE, "⚠": "#B8860B", "❌": VERMELHO}
+    cores = {"✅": VERDE, "⚠": "#7A5C00", "❌": VERMELHO}
     destaques = {(i, "Status"): {"bold": True, "font_color": cores.get(st[0], NAVY)} for i, st in enumerate(df["Status"])}
     inicio_tabela = 3
     preenchidos_num = pd.to_numeric(df["Preenchido"], errors="coerce")
@@ -492,7 +500,8 @@ def _qualidade(lv, c):
 
 def _br(x, moeda=False, casas=2):
     texto = f"{x:,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
-    return ("R$ " if moeda else "") + texto
+    from motor_lake import config as _cfg
+    return (f"{_cfg.simbolo_atual()} " if moeda else "") + texto
 
 
 def _como_ler(s, moeda):
@@ -883,7 +892,7 @@ def _distribuicoes(lv, c):
                        align="center", num_format=fmt_num)
         f_kpi_azul = lv.fmt("texto", bold=True, font_size=12, font_color=AZUL_DESTAQUE, border=0, bg_color="#F3F5F8",
                             align="center")
-        f_kpi_media = lv.fmt("texto", bold=True, font_size=15, font_color="#B7791F" if abs(assim) > 1 else NAVY,
+        f_kpi_media = lv.fmt("texto", bold=True, font_size=15, font_color="#7A5C00" if abs(assim) > 1 else NAVY,
                              border=0, bg_color="#F3F5F8", align="center",
                              num_format=FORMATO_EXCEL["moeda"] if moeda else "[$-416]#,##0.00")   # média 1,25 não vira "1"
         blocos = [(0, 2, "VALOR T\u00cdPICO"), (2, 5, "FAIXA DOS 50% CENTRAIS"), (5, 7, "M\u00c9DIA GERAL")]
@@ -1047,7 +1056,7 @@ def _star_schema(lv, c):
                              "Situação": "✅ Todas ligadas" if n == 0 else ("⚠️ Algumas sem par" if p < 0.05 else "❌ Revisar a fonte")})
     if ligacoes:
         df = pd.DataFrame(ligacoes)
-        cores = {"✅": VERDE, "⚠": "#B8860B", "❌": VERMELHO}
+        cores = {"✅": VERDE, "⚠": "#7A5C00", "❌": VERMELHO}
         lv.tabela(ws, linha + 1, df, {COL_NAO_INFORMADO: "inteiro", "%": "percentual"}, {
             COL_NAO_INFORMADO: "Linhas sem chave ou com chave que a dimensão não conhece. Continuam no "
                                          "total, na linha −1 'Não informado': nada some.",
@@ -1101,7 +1110,7 @@ def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise)
     if validos.empty:
         return linha
     limite_grafico = 24 if tipo_analise == "tendencias" else 20
-    cores = [AZUL_MED, "#0F766E", "#E07B39", "#7C5CBF", "#4B7BEC", "#2E8B57"]
+    cores = [AZUL_MED, "#0F766E", "#B85518", "#7C5CBF", "#4B7BEC", "#2F7A4D"]
     series = []
     if tipo_analise == "tendencias" and len(grupos) > 1:
         dimensao_serie = grupos[1]
@@ -1768,7 +1777,7 @@ def _visao_executiva(lv, c):
             (ABAS[6], "→ Ler a história completa em texto corrido: aba 7. Análise Descritiva"),
             (ABAS[8], "→ Ver opções, matriz impacto × esforço e plano 30/60/90: aba 9. Tomada de Decisão")]:
         ws.merge_range(linha, 0, linha, 9, "", lv.fmt("texto", bg_color="#EDF2FA", indent=1))
-        ws.write_url(linha, 0, f"internal:'{aba_alvo}'!A1",
+        ws.write_url(linha, 0, _link_aba(aba_alvo),
                      lv.fmt("texto", bg_color="#EDF2FA", font_color="#0563C1",
                             underline=1, font_size=11, indent=1), texto)
         ws.set_row(linha, 24)
@@ -1918,7 +1927,7 @@ def _cruzamentos_distribuicao(lv, c):
 # ------------------------------------------------- narrativa e decisão (abas 7 e 9)
 
 TEAL_ESCURO = "#0F766E"
-VERDE_DECISAO = "#548235"
+VERDE_DECISAO = "#4A7029"
 
 
 def _paragrafo(lv, ws, linha, texto, colunas=10, fundo=None, negrito=False,
@@ -2563,9 +2572,9 @@ def _grafico_atual_x_previsao(lv, ws, linha, serie, moeda, rotulo):
                    "fill": {"color": NAVY}, "border": {"color": BRANCO}}})
     linhas.add_series({
         "name": "Previsão", "categories": cats, "values": valores_col(4),
-        "line": {"color": "#E07B39", "width": 3, "dash_type": "dash"},
+        "line": {"color": "#B85518", "width": 3, "dash_type": "dash"},
         "marker": {"type": "diamond", "size": 6,
-                   "fill": {"color": "#E07B39"}, "border": {"color": BRANCO}}})
+                   "fill": {"color": "#B85518"}, "border": {"color": BRANCO}}})
     area.combine(linhas)
     area.set_title({"name": f"{rotulo.capitalize()}: aconteceu (azul) x previsão "
                             "(laranja tracejado) com faixa provável",
@@ -3199,7 +3208,8 @@ def _limpeza(lv, c, capa):
 def _valor(v, formato):
     """Número para frase, no formato brasileiro: R$ 1.234,56 · 37,7% · 1.234 · 12,3."""
     if formato == "moeda":
-        return "R$ " + f"{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        from motor_lake import config as _cfg
+        return f"{_cfg.simbolo_atual()} " + f"{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     if formato == "percentual":
         return f"{100 * v:.1f}%".replace(".", ",")
     if formato == "inteiro":
@@ -3228,7 +3238,7 @@ def _glossario(lv, com_ml=False, aba_modelagem="7. Star Schema"):
         ws.write(3 + i, 2, pt, lv.fmt("texto", z, bold=True))
         ws.write(3 + i, 3, cat, lv.fmt("texto", z))
         ws.write(3 + i, 4, defi, lv.fmt("texto", z))
-        ws.write_url(3 + i, 5, f"internal:'{aba}'!A1", lv.fmt("texto", z, font_color="#0563C1", underline=1), aba)
+        ws.write_url(3 + i, 5, _link_aba(aba), lv.fmt("texto", z, font_color="#0563C1", underline=1), aba)
         # altura pela quantidade de linhas do texto mais longo (a coluna "O que é" cabe ~80 letras por linha)
         ws.set_row(3 + i, 16 * max(1, math.ceil(len(defi) / 80)) + 2)
     ws.autofilter(3, 0, 3 + len(linhas), 5)
@@ -3367,7 +3377,7 @@ def _ml(lv, c):
     # D — o que ficou de fora
     lv.faixa(ws, linha, "D — COLUNAS QUE FICARAM DE FORA (E POR QUÊ)", 12)
     fora = pd.DataFrame(r["fora"]) if r["fora"] else pd.DataFrame({"Coluna": ["–"], "Por que ficou de fora": ["nenhuma"]})
-    destaques = {(i, "Por que ficou de fora"): {"bold": True, "font_color": "#B7791F"}
+    destaques = {(i, "Por que ficou de fora"): {"bold": True, "font_color": "#7A5C00"}
                  for i, m in enumerate(fora["Por que ficou de fora"]) if "VAZAMENTO" in m}
     linha = _tabela_larga(lv, ws, linha + 1, fora, [3, 9], destaques=destaques, altura=18, notas={
         "Por que ficou de fora": "Identificador e dado pessoal nunca entram. VAZAMENTO = a coluna já contém a "
@@ -3393,6 +3403,8 @@ def escrever_relatorio_completo(contexto, caminho):
     """
     contexto: projeto e resultados analíticos de negócio; erros e governança são relatórios independentes.
     """
+    from motor_lake import config as _cfg
+    _cfg.definir_moeda_atual(contexto.get("projeto"))
     # o desenho interativo do star schema (HTML) vai junto, na mesma pasta; se falhar, o Excel sai assim mesmo
     sufixo_html = "guia_modelagem" if contexto.get("_modelo_analitico") == "relacional" else "star_schema"
     nome_html = f"{contexto['nome']}_{sufixo_html}.html"

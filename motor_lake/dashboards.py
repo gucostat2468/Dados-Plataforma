@@ -23,17 +23,17 @@ from motor_lake.analise_descritiva import fmt_pct, fmt_valor
 from motor_lake.design import rotulo_valor
 from motor_lake.excel_saida import _legivel
 
-PALETA_CATEGORICA = ["#2E75B6", "#E07B39", "#0F766E", "#7C5CBF", "#C0504D",
-                     "#548235", "#C55A8A", "#8C6D31", "#1F7A8C", "#6B7280"]
+PALETA_CATEGORICA = ["#2E75B6", "#B85518", "#0F766E", "#7C5CBF", "#C0504D",
+                     "#548235", "#B04A78", "#8C6D31", "#1F7A8C", "#6B7280"]
 COR_NEUTRA = "#9AA3AD"          # "Não informado" / "Outros": cinza, sem competir
 FAMILIAS = {                    # família de análise -> (cor da faixa, fundo suave)
     "tendencia": ("#2E75B6", "#EAF1FA"),
     "ranking": ("#7C5CBF", "#F1EBFA"),
     "participacao": ("#0F766E", "#E6F4F1"),
-    "composicao": ("#C46A1B", "#FBF0E2"),
-    "fluxo": ("#548235", "#EEF4E6"),
-    "dispersao": ("#C55A8A", "#FAEEF3"),
-    "qualidade": ("#BF8F00", "#FBF3D9"),
+    "composicao": ("#A85A16", "#FBF0E2"),
+    "fluxo": ("#4A7029", "#EEF4E6"),
+    "dispersao": ("#B04A7D", "#FAEEF3"),
+    "qualidade": ("#7A5C00", "#FBF3D9"),
     "cruzamento": ("#1F7A8C", "#E8F3F6"),
 }
 MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
@@ -98,7 +98,7 @@ def _painel_tendencia(t, cores):
     movel = serie.rolling(3, min_periods=1).mean()
     med = _legivel(t["medida"])
     ultimo, primeiro = float(serie.iloc[-1]), float(serie.iloc[0])
-    var = ultimo / primeiro - 1 if primeiro else None
+    var = ultimo / primeiro - 1 if primeiro > 0 else None
     leitura = (f"De {fmt_valor(primeiro, t['formato'])} ({rotulos[0]}) para "
                f"{fmt_valor(ultimo, t['formato'])} ({rotulos[-1]})"
                + (f", variação de {fmt_pct(var, sinal=True)} no período. " if var is not None else ". ")
@@ -111,7 +111,7 @@ def _painel_tendencia(t, cores):
     return _painel("tendencia", "tendencia", f"Como {med.lower()} evoluiu período a período?",
                    leitura, "line", rotulos,
                    [_serie(med, serie.values, FAMILIAS["tendencia"][0]),
-                    _serie("Média móvel (3 períodos)", movel.values, "#E07B39", tracejada=True)],
+                    _serie("Média móvel (3 períodos)", movel.values, "#B85518", tracejada=True)],
                    t["formato"], tabela, tipos, largura="inteira", orientacao="horizontal",
                    eixo_y=med)
 
@@ -148,9 +148,18 @@ def _painel_ranking(r, cores):
     categorias = tab.iloc[:, 0].astype(str).tolist()
     med, dim = _legivel(r["medida"]), _dim_texto(r["dimensao"])
     lider = tab.iloc[0]
-    leitura = (f"{lider.iloc[0]} lidera com {fmt_valor(float(lider.iloc[1]), r['formato'])} "
-               f"({fmt_pct(float(lider['Participação']))} do total); os 3 primeiros somam "
-               f"{fmt_pct(r['top3_share'])}. Cada barra tem a cor fixa da categoria em todo o relatório.")
+    if r.get("tem_negativo"):
+        leitura = (f"{lider.iloc[0]} lidera com {fmt_valor(float(lider.iloc[1]), r['formato'])}. "
+                   f"Há categorias negativas (devoluções/estornos): participação "
+                   f"sobre o total líquido não se aplica, leia os valores. "
+                   f"Cada barra tem a cor fixa da categoria em todo o relatório.")
+    else:
+        concentracao = (f"são só {len(r['tabela'])} categorias neste recorte"
+                        if len(r["tabela"]) <= 3 else
+                        f"os 3 primeiros somam {fmt_pct(r['top3_share'])}")
+        leitura = (f"{lider.iloc[0]} lidera com {fmt_valor(float(lider.iloc[1]), r['formato'])} "
+                   f"({fmt_pct(float(lider['Participação']))} do total); {concentracao}. "
+                   f"Cada barra tem a cor fixa da categoria em todo o relatório.")
     tipos = {med: r["formato"], "Participação": "percentual", "Acumulado": "percentual"}
     return _painel(f"ranking-{r['dimensao']}", "ranking",
                    f"Quem mais pesa em {med.lower()} por {dim}?", leitura, "bar", categorias,
@@ -175,13 +184,24 @@ def _painel_participacao(r, cores, tipo, pid):
     total = sum(valores) or 1
     lider_i = int(np.argmax(valores))
     agrupou = "Outros" in categorias
-    leitura = (f"{categorias[lider_i]} fica com {fmt_pct(valores[lider_i] / total)} de {med.lower()}. "
-               + ("Fatias pequenas foram agrupadas em 'Outros' para a leitura não virar confete; "
-                  if agrupou else "")
-               + "o detalhe está na tabela ao lado.")
+    # fatia negativa não existe em pizza/rosca: vira barra e sem %
+    tem_negativo = any(v < 0 for v in valores)
+    if tem_negativo:
+        tipo = "bar"
+        leitura = (f"{categorias[lider_i]} lidera {med.lower()} com "
+                   f"{fmt_valor(valores[lider_i], r['formato'])}. Há categorias "
+                   f"negativas (devoluções/estornos), então participação em "
+                   f"fatia não se aplica; o detalhe está na tabela ao lado.")
+    else:
+        leitura = (f"{categorias[lider_i]} fica com {fmt_pct(valores[lider_i] / total)} de {med.lower()}. "
+                   + ("Fatias pequenas foram agrupadas em 'Outros' para a leitura não virar confete; "
+                      if agrupou else "")
+                   + "o detalhe está na tabela ao lado.")
     tabela = pd.DataFrame({_legivel(r["dimensao"]): categorias, med: valores,
-                           "Participação": [v / total for v in valores]})
-    total_linha = pd.DataFrame([{_legivel(r["dimensao"]): "Total", med: total, "Participação": 1.0}])
+                           "Participação": [np.nan if tem_negativo else v / total
+                                            for v in valores]})
+    total_linha = pd.DataFrame([{_legivel(r["dimensao"]): "Total", med: total,
+                                 "Participação": np.nan if tem_negativo else 1.0}])
     tabela = pd.concat([tabela, total_linha], ignore_index=True)
     nome_grafico = "pizza" if tipo == "pie" else "rosca"
     return _painel(pid, "participacao", f"De onde vem {med.lower()}? Participação por {dim}?",
@@ -422,8 +442,8 @@ def _painel_qualidade(score):
     componentes = score["componentes"]
     categorias = [c[0] for c in componentes]
     notas = [float(c[2]) for c in componentes]
-    pontos = ["#548235" if n >= score["limiar_verde"] else "#BF8F00" if n >= score["limiar_ambar"]
-              else "#C0504D" for n in notas]
+    pontos = ["#4A7029" if n >= score["limiar_verde"] else "#7A5C00" if n >= score["limiar_ambar"]
+              else "#C00000" for n in notas]  # vira cor de texto: AA sobre fundo claro
     pior = categorias[int(np.argmin(notas))]
     leitura = (f"Nota geral {score['nota']:.0f}/100. O componente mais fraco é {pior} "
                f"({min(notas):.0f}/100) — é onde corrigir a fonte rende mais confiança. "

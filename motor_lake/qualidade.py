@@ -52,7 +52,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from motor_lake.privacidade import mascarar_valor
+from motor_lake.privacidade import mascarar_texto_livre, mascarar_valor
 
 TIPOS_REGRA = {
     "obrigatoriedade", "unicidade", "dominio", "faixa", "formato",
@@ -106,6 +106,30 @@ def _vazio(v) -> bool:
     except (TypeError, ValueError):
         pass
     return isinstance(v, str) and not v.strip()
+
+
+def _mascara_vazio(serie: pd.Series) -> pd.Series:
+    """_vazio vetorizado: nulo ou texto só com espaços."""
+    mascara = serie.isna()
+    if not (pd.api.types.is_numeric_dtype(serie)
+            or pd.api.types.is_datetime64_any_dtype(serie)
+            or pd.api.types.is_bool_dtype(serie)):
+        try:
+            mascara = mascara | (serie.str.strip() == "")
+        except (AttributeError, TypeError, ValueError):
+            mascara = mascara | serie.map(
+                lambda v: isinstance(v, str) and not v.strip())
+    return mascara.fillna(False).astype(bool)
+
+
+def _amostra(serie, teto=20_000):
+    """Amostra determinística por passo (não só o começo, que pode ser
+    ordenado e enviesar a inferência) para perfil/inferência em tabela
+    gigante: tipo/formato não precisam de 1 milhão de linhas."""
+    if len(serie) <= teto:
+        return serie
+    passo = len(serie) / teto
+    return serie.iloc[[int(i * passo) for i in range(teto)]]
 
 
 def eh_pendente(regra: dict) -> bool:
@@ -189,10 +213,10 @@ def validar_regras(regras, tabelas=None, caminho="regras") -> list[str]:
                 problemas.append(f"{c}.padrao: formato precisa do padrão (regex)")
             else:
                 texto_padrao = str(padrao)
-                # quantificador dentro de quantificador ((a+)+) trava a
-                # avaliação em texto longo (ReDoS): recusa na validação
-                if len(texto_padrao) > 500 or re.search(
-                        r"\([^)]*[+*][^)]*\)\s*[+*]", texto_padrao):
+                # grupo quantificado com alternação ou quantificador dentro
+                # ((a+)+, (a|aa)+) trava a avaliação em texto longo (ReDoS
+                # exponencial): recusa na validação, antes de rodar
+                if len(texto_padrao) > 500 or _regex_perigosa(texto_padrao):
                     problemas.append(f"{c}.padrao: padrão complexo demais "
                                      "(risco de travar a avaliação); simplifique a regex")
                 try:
@@ -215,6 +239,12 @@ def validar_regras(regras, tabelas=None, caminho="regras") -> list[str]:
                 problemas.append(f"{c}.expressao: fórmula precisa da expressão (ex.: 'quantidade * preco')")
             else:
                 problemas += [f"{c}.expressao: {p}" for p in _validar_expressao(str(regra["expressao"]))]
+            tolerancia = regra.get("tolerancia", 0.01)
+            if not isinstance(tolerancia, (int, float)) or isinstance(tolerancia, bool) \
+                    or tolerancia != tolerancia or tolerancia in (float("inf"), float("-inf")) \
+                    or tolerancia < 0:
+                problemas.append(f"{c}.tolerancia: precisa ser número finito >= 0 "
+                                 f"(veio {tolerancia!r})")
         if tipo == "frescor" and (not isinstance(regra.get("max_dias"), (int, float))
                                   or isinstance(regra.get("max_dias"), bool)
                                   or regra.get("max_dias", -1) < 0):
@@ -242,12 +272,60 @@ def validar_regras(regras, tabelas=None, caminho="regras") -> list[str]:
     return problemas
 
 
+def _regex_perigosa(padrao: str) -> bool:
+    """Grupo repetido contendo alternação ou outra repetição = ReDoS.
+
+    Analisa a árvore da regex (não o texto): ``(a|aa)+$`` e ``((a+))+``
+    são recusados; ``(sim|nao)`` sem repetição e ``(abc)+`` passam.
+    """
+    try:
+        from re import _parser as _re_parser
+        arvore = _re_parser.parse(padrao)
+    except Exception:  # noqa: BLE001 - regex inválida é problema separado
+        return False
+    repeticoes = {_re_parser.MAX_REPEAT, _re_parser.MIN_REPEAT,
+                  _re_parser.REPEAT, _re_parser.REPEAT_ONE,
+                  _re_parser.MIN_REPEAT_ONE}
+
+    def contem_perigo(no) -> bool:
+        if isinstance(no, _re_parser.SubPattern):
+            return any(contem_perigo(filho) for filho in no)
+        op, args = no
+        if op == _re_parser.BRANCH or op in repeticoes:
+            return True
+        if isinstance(args, (list, tuple)):
+            return any(contem_perigo(a) for a in args
+                       if isinstance(a, (_re_parser.SubPattern, tuple)))
+        return False
+
+    def visita(no) -> bool:
+        if isinstance(no, _re_parser.SubPattern):
+            return any(visita(filho) for filho in no)
+        op, args = no
+        if op in repeticoes:
+            # args: (min, max, subpadrão) ou (min, max, subpadrão, ...)
+            for arg in args:
+                if isinstance(arg, _re_parser.SubPattern) and contem_perigo(arg):
+                    return True
+        if isinstance(args, (list, tuple)):
+            return any(visita(a) for a in args
+                       if isinstance(a, (_re_parser.SubPattern, tuple)))
+        return False
+
+    return visita(arvore)
+
+
 def _validar_expressao(expressao: str) -> list[str]:
     """Expressão aritmética segura: só colunas, números e + - * / ( )."""
+    if len(expressao) > 500:
+        return ["expressão longa demais (máximo de 500 caracteres); "
+                "quebre em regras menores"]
     try:
         arvore = ast.parse(expressao, mode="eval")
     except SyntaxError as erro:
         return [f"expressão inválida ({erro.msg})"]
+    except (RecursionError, MemoryError):
+        return ["expressão aninhada demais; simplifique os parênteses"]
     problemas = []
     for no in ast.walk(arvore):
         if isinstance(no, ast.Expression):
@@ -300,7 +378,8 @@ def _avaliar_expressao(expressao: str, linha: dict):
         return None
     try:
         return rec(ast.parse(expressao, mode="eval"))
-    except (TypeError, ValueError, ZeroDivisionError):
+    except (TypeError, ValueError, ZeroDivisionError, RecursionError,
+            SyntaxError, MemoryError):
         return None
 
 
@@ -415,7 +494,10 @@ def versao_config(config: dict) -> str:
     """Versão rastreável da configuração: declarada ou hash do conteúdo."""
     if config.get("versao_regras"):
         return str(config["versao_regras"])
-    base = json.dumps(config, sort_keys=True, ensure_ascii=False, default=str)
+    try:
+        base = json.dumps(config, sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError, RecursionError):
+        base = repr(config)[:100_000]  # ciclo/âncora: hash do resumo, sem quebrar
     return "hash:" + hashlib.sha256(base.encode("utf-8")).hexdigest()[:16]
 
 
@@ -423,8 +505,14 @@ def hash_tabela(df: pd.DataFrame) -> str:
     """SHA-256 do conteúdo (colunas + linhas) para a linhagem."""
     if df is None:
         return ""
-    texto = df.to_csv(index=False)
-    return hashlib.sha256(texto.encode("utf-8")).hexdigest()[:16]
+    # em blocos: to_csv inteiro de 5M de linhas montava uma string gigante
+    h = hashlib.sha256()
+    if len(df) == 0:
+        h.update(df.to_csv(index=False).encode("utf-8"))
+    for ini in range(0, len(df), 100_000):
+        h.update(df.iloc[ini:ini + 100_000].to_csv(
+            index=False, header=(ini == 0)).encode("utf-8"))
+    return h.hexdigest()[:16]
 
 
 # ------------------------------------------------------------------ avaliação
@@ -490,32 +578,69 @@ def avaliar_regras(tabelas: dict, regras: list[dict], sensiveis=None,
     origens = origens or {}
     violacoes = []
 
-    def registrar(regra, tabela, indice, coluna, valor, detalhe=""):
+    _cache_tabela: dict = {}
+
+    def _contexto_tabela(tabela):
+        """Arrays de linha/origem/chave uma vez por tabela: registrar 500 mil
+        violações com df.at por célula levava minutos."""
+        if tabela not in _cache_tabela:
+            df = tabelas[tabela]
+            if "_linha" in df.columns:
+                linhas = df["_linha"].to_numpy()
+            else:
+                linhas = np.array([int(i) + 1 if isinstance(i, (int, np.integer))
+                                   else i for i in df.index], dtype=object)
+            origens_arr = (df["_arquivo"].to_numpy()
+                           if "_arquivo" in df.columns else None)
+            chave_cols = [c for c in _lista(chaves.get(tabela)) if c in df.columns]
+            chaves_arr = None
+            if chave_cols:
+                partes = [df[c].astype(str) for c in chave_cols]
+                junto = partes[0].radd(f"{chave_cols[0]}=")
+                for c, parte in zip(chave_cols[1:], partes[1:]):
+                    junto = junto + " | " + c + "=" + parte
+                chaves_arr = junto.to_numpy()
+            _cache_tabela[tabela] = (linhas, origens_arr, chaves_arr)
+        return _cache_tabela[tabela]
+
+    def registrar_lote(regra, tabela, coluna, indices, valores, detalhes=None):
+        if not len(indices):
+            return
         df = tabelas[tabela]
-        linha_origem = df.at[indice, "_linha"] if "_linha" in df.columns else int(indice) + 1 \
-            if isinstance(indice, (int, np.integer)) else indice
-        origem = df.at[indice, "_arquivo"] if "_arquivo" in df.columns \
-            else origens.get(tabela, tabela)
-        chave_cols = _lista(chaves.get(tabela))
-        chave = " | ".join(f"{c}={df.at[indice, c]}" for c in chave_cols
-                           if c in df.columns) if indice is not None else ""
-        if coluna in sensiveis:
-            valor_txt = mascarar_valor(valor, sensiveis.get(coluna))
-        elif _vazio(valor):
-            valor_txt = "(vazio)"
-        else:
-            valor_txt = str(valor)[:250]
+        posicoes = df.index.get_indexer(indices)
+        linhas, origens_arr, chaves_arr = _contexto_tabela(tabela)
+        esperado = _esperado(regra)
         severidade = regra.get("severidade", "bloqueia")
-        violacoes.append({
-            "tabela": tabela, "origem": str(origem), "linha": linha_origem,
-            "chave": chave, "coluna": coluna or "(tabela)",
-            "valor": valor_txt, "regra_id": regra.get("_id") or _id_regra(regra, 0),
-            "tipo_regra": regra["tipo"], "esperado": _esperado(regra),
-            "severidade": severidade, "rejeitada": severidade == "bloqueia",
-            "mensagem": regra.get("mensagem") or MENSAGEM_PADRAO[regra["tipo"]],
-            "acao": regra.get("acao") or ACAO_PADRAO[regra["tipo"]],
-            "detalhe": detalhe, "_indice": indice,
-        })
+        mensagem = regra.get("mensagem") or MENSAGEM_PADRAO[regra["tipo"]]
+        acao = regra.get("acao") or ACAO_PADRAO[regra["tipo"]]
+        regra_id = regra.get("_id") or _id_regra(regra, 0)
+        sensivel = coluna in sensiveis
+        detalhes = detalhes if detalhes is not None else [""] * len(indices)
+        for pos, indice, valor, detalhe in zip(posicoes, indices, valores, detalhes):
+            if sensivel:
+                valor_txt = mascarar_valor(valor, sensiveis.get(coluna))
+            elif _vazio(valor):
+                valor_txt = "(vazio)"
+            elif sensiveis:
+                valor_txt = mascarar_texto_livre(str(valor))[:250]
+            else:
+                valor_txt = str(valor)[:250]
+            violacoes.append({
+                "tabela": tabela,
+                "origem": str(origens_arr[pos]) if origens_arr is not None
+                          else origens.get(tabela, tabela),
+                "linha": linhas[pos],
+                "chave": chaves_arr[pos] if chaves_arr is not None else "",
+                "coluna": coluna or "(tabela)",
+                "valor": valor_txt, "regra_id": regra_id,
+                "tipo_regra": regra["tipo"], "esperado": esperado,
+                "severidade": severidade, "rejeitada": severidade == "bloqueia",
+                "mensagem": mensagem, "acao": acao,
+                "detalhe": detalhe, "_indice": indice,
+            })
+
+    def registrar(regra, tabela, indice, coluna, valor, detalhe=""):
+        registrar_lote(regra, tabela, coluna, [indice], [valor], [detalhe])
 
     for i, regra in enumerate(regras):
         if eh_pendente(regra) or regra.get("legada"):
@@ -547,7 +672,11 @@ def avaliar_regras(tabelas: dict, regras: list[dict], sensiveis=None,
                 if len(datas):
                     ref = _data(regra.get("referencia")) or referencia or pd.Timestamp.now()
                     idade = (pd.Timestamp(ref).normalize() - datas.max().normalize()).days
-                    if idade > float(regra["max_dias"]):
+                    try:
+                        max_dias = float(regra["max_dias"])
+                    except (TypeError, ValueError):
+                        max_dias = float("inf")  # validação já aponta; não quebra
+                    if idade > max_dias:
                         idx = datas.idxmax()
                         registrar(regra, tabela, idx, coluna, datas.max().date(),
                                   f"dado mais recente há {idade} dia(s)")
@@ -556,19 +685,21 @@ def avaliar_regras(tabelas: dict, regras: list[dict], sensiveis=None,
             cols = [c for c in _lista(regra.get("colunas") or coluna) if c in df.columns]
             if cols and len(df):
                 dup = df.duplicated(subset=cols, keep="first") & df[cols].notna().all(axis=1)
-                for idx in df.index[dup]:
-                    registrar(regra, tabela, idx, "+".join(cols),
-                              " | ".join(str(df.at[idx, c]) for c in cols),
-                              "cópia repetida da chave (a primeira foi mantida)")
+                idxs = df.index[dup]
+                valores_dup = [" | ".join(map(str, linha)) for linha in
+                               df.loc[dup, cols].itertuples(index=False, name=None)]
+                registrar_lote(regra, tabela, "+".join(cols), idxs, valores_dup,
+                               ["cópia repetida da chave (a primeira foi mantida)"] * len(idxs))
             continue
         if tipo == "referencial":
             ref_df = tabelas.get(regra.get("tabela_referencia"))
             ref_col = regra.get("coluna_referencia") or coluna
             if coluna in df.columns and ref_df is not None and ref_col in ref_df.columns:
                 validos = set(ref_df[ref_col].dropna().astype(str))
-                for idx, valor in df[coluna].items():
-                    if not _vazio(valor) and str(valor) not in validos:
-                        registrar(regra, tabela, idx, coluna, valor, "chave órfã")
+                orfa = ~_mascara_vazio(df[coluna]) & ~df[coluna].astype(str).isin(validos)
+                registrar_lote(regra, tabela, coluna, df.index[orfa],
+                               df.loc[orfa, coluna].tolist(),
+                               ["chave órfã"] * int(orfa.sum()))
             continue
         if tipo == "condicional":
             q, e = regra.get("quando") or {}, regra.get("entao") or {}
@@ -593,15 +724,27 @@ def avaliar_regras(tabelas: dict, regras: list[dict], sensiveis=None,
             continue
         serie = df[coluna]
         if tipo == "obrigatoriedade":
-            for idx, valor in serie.items():
-                if _vazio(valor):
-                    registrar(regra, tabela, idx, coluna, valor)
+            vazia = _mascara_vazio(serie)
+            registrar_lote(regra, tabela, coluna, df.index[vazia],
+                           serie[vazia].tolist())
         elif tipo == "dominio":
             permitidos = {str(v).strip().casefold() for v in regra.get("valores") or []}
-            for idx, valor in serie.items():
-                if not _vazio(valor) and str(valor).strip().casefold() not in permitidos:
-                    registrar(regra, tabela, idx, coluna, valor)
+            fora = ~_mascara_vazio(serie) & ~serie.astype(str).str.strip() \
+                .str.casefold().isin(permitidos)
+            registrar_lote(regra, tabela, coluna, df.index[fora], serie[fora].tolist())
+        elif tipo == "faixa" and pd.api.types.is_numeric_dtype(serie) and all(
+                regra.get(k) is None or isinstance(regra.get(k), (int, float))
+                for k in ("minimo", "maximo")):
+            num = pd.to_numeric(serie, errors="coerce")
+            fora = pd.Series(False, index=serie.index)
+            if regra.get("minimo") is not None:
+                fora |= num < regra["minimo"]
+            if regra.get("maximo") is not None:
+                fora |= num > regra["maximo"]
+            fora &= ~_mascara_vazio(serie)
+            registrar_lote(regra, tabela, coluna, df.index[fora], serie[fora].tolist())
         elif tipo == "faixa":
+            idxs, vals = [], []
             for idx, valor in serie.items():
                 if _vazio(valor):
                     continue
@@ -609,12 +752,22 @@ def avaliar_regras(tabelas: dict, regras: list[dict], sensiveis=None,
                         and not _comparar(valor, ">=", regra["minimo"])) or (
                         regra.get("maximo") is not None
                         and not _comparar(valor, "<=", regra["maximo"])):
-                    registrar(regra, tabela, idx, coluna, valor)
+                    idxs.append(idx); vals.append(valor)
+            registrar_lote(regra, tabela, coluna, idxs, vals)
         elif tipo == "formato":
-            padrao = re.compile(str(regra.get("padrao") or regra.get("regex")))
-            for idx, valor in serie.items():
-                if not _vazio(valor) and not padrao.fullmatch(str(valor).strip()):
-                    registrar(regra, tabela, idx, coluna, valor)
+            texto_padrao = str(regra.get("padrao") or regra.get("regex"))
+            if _regex_perigosa(texto_padrao):
+                continue  # ReDoS: validação já bloqueia; aqui não trava
+            try:
+                padrao = re.compile(texto_padrao)
+            except re.error:
+                continue  # regex inválida é problema de validação, não quebra
+            texto = serie.astype(str).str.strip()
+            # texto gigante fora do formato declarado não roda a regex
+            fora = ~_mascara_vazio(serie) & (
+                (texto.str.len() > 20_000)
+                | ~texto.str.fullmatch(texto_padrao, na=False))
+            registrar_lote(regra, tabela, coluna, df.index[fora], serie[fora].tolist())
         elif tipo == "comparacao":
             outra = regra.get("coluna_comparacao")
             for idx, valor in serie.items():
@@ -624,13 +777,23 @@ def avaliar_regras(tabelas: dict, regras: list[dict], sensiveis=None,
                     registrar(regra, tabela, idx, coluna, valor,
                               f"{outra or 'valor'}={alvo}")
         elif tipo == "formula":
-            tolerancia = float(regra.get("tolerancia", 0.01))
+            try:
+                tolerancia = float(regra.get("tolerancia", 0.01))
+            except (TypeError, ValueError):
+                tolerancia = 0.01
             for idx, valor in serie.items():
                 if _vazio(valor):
                     continue
-                esperado = _avaliar_expressao(str(regra["expressao"]),
+                esperado = _avaliar_expressao(str(regra.get("expressao") or ""),
                                               {c: df.at[idx, c] for c in df.columns})
-                if esperado is not None and abs(float(valor) - esperado) > tolerancia:
+                try:
+                    valor_num = float(valor)
+                except (TypeError, ValueError):
+                    # total em texto não confere com fórmula nenhuma: viola
+                    registrar(regra, tabela, idx, coluna, valor,
+                              f"valor não é número para conferir com {regra.get('expressao')}")
+                    continue
+                if esperado is not None and abs(valor_num - esperado) > tolerancia:
                     registrar(regra, tabela, idx, coluna, valor,
                               f"esperado {esperado:.2f} por {regra['expressao']}")
     return violacoes
@@ -653,8 +816,7 @@ _PADROES = [
 
 
 def _tipo_inferido(serie: pd.Series) -> str:
-    valores = serie.dropna()
-    valores = valores[[not _vazio(v) for v in valores]]
+    valores = serie[~_mascara_vazio(serie)]
     if not len(valores):
         return "texto (sem valores)"
     if pd.api.types.is_bool_dtype(serie):
@@ -682,7 +844,8 @@ def _padrao_formato(valores: pd.Series) -> tuple[str, float]:
     formas = valores.astype(str).map(forma)
     if not len(formas):
         return "", 0.0
-    dominante, contagem = formas.value_counts().index[0], formas.value_counts().iloc[0]
+    contagens = formas.value_counts()
+    dominante, contagem = contagens.index[0], contagens.iloc[0]
     return dominante, float(contagem / len(formas))
 
 
@@ -717,17 +880,21 @@ def perfilar_tabelas(tabelas: dict, declaradas=None, sensiveis=None,
         for coluna in colunas:
             serie = df[coluna]
             n = len(df)
-            nulos = int(serie.map(_vazio).sum()) if n else 0
-            preenchidos = serie[[not _vazio(v) for v in serie]]
+            vazios = _mascara_vazio(serie)
+            nulos = int(vazios.sum()) if n else 0
+            preenchidos = serie[~vazios]
             unicos = int(preenchidos.nunique(dropna=True))
-            inferido = _tipo_inferido(serie)
+            inferido = _tipo_inferido(_amostra(serie, 5_000))
             declarado = (declaradas.get(nt, {}).get(coluna) or {})
             numerica = pd.to_numeric(preenchidos, errors="coerce").dropna() \
                 if inferido.startswith(("numero", "inteiro")) else pd.Series(dtype=float)
             datas = pd.to_datetime(preenchidos, errors="coerce", format="mixed").dropna() \
                 if inferido.startswith("data") else pd.Series(dtype="datetime64[ns]")
-            frequentes = preenchidos.astype(str).value_counts().head(3)
-            forma, cobertura_forma = _padrao_formato(preenchidos) \
+            try:
+                frequentes = preenchidos.value_counts().head(3)
+            except TypeError:  # valor não-hasheável (lista/dict)
+                frequentes = preenchidos.astype(str).value_counts().head(3)
+            forma, cobertura_forma = _padrao_formato(_amostra(preenchidos, 5_000)) \
                 if inferido in {"texto", "uf", "cep", "cpf", "email", "telefone"} else ("", 0.0)
             perfil.append({
                 "tabela": nt, "coluna": coluna,
@@ -745,7 +912,8 @@ def perfilar_tabelas(tabelas: dict, declaradas=None, sensiveis=None,
                            else str(datas.max().date()) if len(datas) else ""),
                 "padrao_formato": forma, "cobertura_padrao_pct": round(100 * cobertura_forma, 1),
                 "mais_frequentes": "(oculto por privacidade)" if coluna in sensiveis else
-                "; ".join(f"{v} ({c})" for v, c in frequentes.items()),
+                "; ".join(f"{mascarar_texto_livre(str(v)) if sensiveis else v} ({c})"
+                          for v, c in frequentes.items()),
                 "possivel_chave": "sim (hipótese)" if n and nulos == 0 and unicos == n
                 else "não",
             })
@@ -767,12 +935,15 @@ def perfilar_tabelas(tabelas: dict, declaradas=None, sensiveis=None,
             if 2 <= unicos <= 20 and len(preenchidos) >= 3 * unicos \
                     and not declarado.get("valores") and coluna not in sensiveis:
                 valores = sorted(preenchidos.astype(str).unique())
-                sugerir(nt, coluna, "dominio",
-                        f"só {unicos} valores distintos em {len(preenchidos)} linhas: "
-                        + ", ".join(valores[:10]),
-                        0.75,
-                        {"id": f"{nt}.{coluna}.dominio", "tipo": "dominio", "tabela": nt,
-                         "coluna": coluna, "valores": valores, "severidade": "alerta"})
+                if sensiveis and any(mascarar_texto_livre(v) != v for v in valores):
+                    pass  # domínio com dado pessoal dentro não vira sugestão publicada
+                else:
+                    sugerir(nt, coluna, "dominio",
+                            f"só {unicos} valores distintos em {len(preenchidos)} linhas: "
+                            + ", ".join(valores[:10]),
+                            0.75,
+                            {"id": f"{nt}.{coluna}.dominio", "tipo": "dominio", "tabela": nt,
+                             "coluna": coluna, "valores": valores, "severidade": "alerta"})
             if len(numerica) >= 20 and declarado.get("minimo") is None \
                     and declarado.get("maximo") is None and not ja_chave:
                 sugerir(nt, coluna, "faixa",
@@ -808,15 +979,18 @@ def perfilar_tabelas(tabelas: dict, declaradas=None, sensiveis=None,
                              "tabela": nt, "coluna": coluna, "tabela_referencia": outra,
                              "coluna_referencia": coluna, "severidade": "alerta"})
         # fórmula exata entre colunas numéricas: c = a * b ou c = a + b
+        # teto anti-explosão combinatória (100 colunas numéricas = 161 mil
+        # trios) e amostra: sugestão é hipótese, não precisa da tabela toda
         numericas = [c for c in colunas
                      if pd.api.types.is_numeric_dtype(df[c])
-                     and c not in _lista(chaves.get(nt))]
+                     and c not in _lista(chaves.get(nt))][:30]
+        base_formula = _amostra(df, 20_000) if len(df) > 20_000 else df
         for alvo in numericas:
             for a in numericas:
                 for b in numericas:
                     if len({alvo, a, b}) < 3 or a >= b:
                         continue
-                    base = df[[alvo, a, b]].dropna()
+                    base = base_formula[[alvo, a, b]].dropna()
                     if len(base) < 10:
                         continue
                     for simbolo, calculado in (("*", base[a] * base[b]),
@@ -824,7 +998,9 @@ def perfilar_tabelas(tabelas: dict, declaradas=None, sensiveis=None,
                         if np.allclose(base[alvo], calculado, atol=0.01):
                             sugerir(nt, alvo, "formula",
                                     f"{alvo} = {a} {simbolo} {b} exato em "
-                                    f"{len(base)} de {len(base)} linhas",
+                                    + (f"{len(base)} linhas conferidas (amostra da tabela)"
+                                       if len(df) > 20_000
+                                       else f"{len(base)} de {len(base)} linhas"),
                                     0.95,
                                     {"id": f"{nt}.{alvo}.formula", "tipo": "formula",
                                      "tabela": nt, "coluna": alvo,
@@ -892,8 +1068,13 @@ def gravar_auditoria_jsonl(caminho, qualidade: dict) -> Path:
     """Anexa o registro da execução ao JSONL de auditoria (nunca reescreve)."""
     caminho = Path(caminho)
     caminho.parent.mkdir(parents=True, exist_ok=True)
+    prefixo = ""
+    if caminho.exists() and caminho.stat().st_size:
+        with caminho.open("rb") as fh:
+            fh.seek(-1, 2)
+            prefixo = "" if fh.read() == b"\n" else "\n"  # isola linha truncada
     with caminho.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps({**qualidade["registro"],
+        fh.write(prefixo + json.dumps({**qualidade["registro"],
                              "resumo": qualidade["resumo"],
                              "linhagem_etapas": qualidade["linhagem_etapas"],
                              "arquivos": qualidade["arquivos"]},
@@ -905,8 +1086,15 @@ def ler_historico_jsonl(caminho, limite=50) -> list[dict]:
     caminho = Path(caminho)
     if not caminho.exists():
         return []
-    linhas = [json.loads(l) for l in caminho.read_text(encoding="utf-8").splitlines()
-              if l.strip()]
+    # rodada morta no meio do append deixa a última linha truncada: ela é
+    # ignorada, o histórico válido continua (não derruba a próxima rodada)
+    linhas = []
+    for linha in caminho.read_text(encoding="utf-8", errors="replace").splitlines():
+        if linha.strip():
+            try:
+                linhas.append(json.loads(linha))
+            except json.JSONDecodeError:
+                continue
     return linhas[-limite:]
 
 
@@ -976,6 +1164,8 @@ def violacoes_legadas(erros_detalhados, duplicadas, sensiveis=None) -> list[dict
             else mascarar_valor(item.get("valor_recebido"),
                                 (sensiveis or {}).get(item.get("campo")))
             if item.get("campo") in (sensiveis or {})
+            else mascarar_texto_livre(str(item.get("valor_recebido")))
+            if sensiveis and item.get("valor_recebido") is not None
             else str(item.get("valor_recebido"))[:250],
             "regra_id": f"{item.get('tabela')}.{item.get('campo')}.{tipo}",
             "tipo_regra": tipo, "esperado": "regra declarada da coluna no YAML",

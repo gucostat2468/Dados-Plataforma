@@ -22,6 +22,7 @@ import errno
 import hashlib
 import os
 import re
+import socket
 import uuid
 import shutil
 import stat
@@ -35,7 +36,7 @@ import pandas as pd
 
 from ingestao.leitor import ArquivoIlegivel, ler_planilha
 from ingestao.linhagem import gravar_linhagem, registro_de_leitura
-from motor_lake.privacidade import colunas_sensiveis, mascarar_tabelas
+from motor_lake.privacidade import colunas_sensiveis, mascarar_tabelas, mascarar_valor
 from motor_lake import config as cfg
 from motor_lake.caminhos import BRONZE, CONTROLE, GOLD, SILVER, migrar_pastas_antigas
 from motor_lake.design import FORMATO_EXCEL, NAVY, configurar_pagina
@@ -46,6 +47,7 @@ from motor_lake.limpeza import (
     chave_texto,
     de_para_por_frequencia,
     ponto_e_milhar,
+    virgula_e_milhar,
 )
 from motor_lake.qualidade import (
     avaliar_regras,
@@ -71,7 +73,11 @@ from transformacao import eventos as ev
 
 RAIZ_PROJETO = Path(__file__).resolve().parents[1]
 LIMITE_LINHAS_EXCEL = 1_000_000
-EXTENSOES = {".xlsx", ".xlsm", ".xls", ".csv", ".parquet", ".json"}
+# .ndjson/.jsonl/.tsv/.xltx/.xltm o leitor já sabia ler, mas fora desta
+# lista o arquivo era ignorado em silêncio no Bronze (nem entrava, nem
+# aparecia como "sem tabela" na conferência)
+EXTENSOES = {".xlsx", ".xlsm", ".xls", ".xltx", ".xltm", ".csv", ".tsv",
+             ".parquet", ".json", ".jsonl", ".ndjson"}
 NAO_INFORMADO = "Não informado"
 
 
@@ -92,11 +98,60 @@ def _fora_da_esteira(caminho, pasta):
     return any(parte.startswith("_") for parte in Path(caminho).relative_to(pasta).parts[:-1])
 
 
+def _dentro_da_pasta(caminho, pasta) -> bool:
+    """O arquivo resolvido mora dentro da pasta (sem '../' nem symlink fora)?
+
+    A validação da configuração já recusa padrão que sai da pasta; isto é a
+    segunda trava, para padrão montado por código ou symlink plantado no
+    Bronze apontando para fora do lake.
+    """
+    try:
+        return Path(caminho).resolve().is_relative_to(Path(pasta).resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
+def _casa_padrao(relativo: str, padrao: str) -> bool:
+    """Casa caminho relativo com o padrão glob, sem depender da caixa.
+
+    No Windows/OneDrive o sistema de arquivos ignora maiúsculas e
+    'vendas_*.csv' acha 'Vendas_2027.CSV'; no Linux, Path.glob não achava
+    e o arquivo sumia da rodada em silêncio. A regra vale igual nos dois.
+    """
+    import fnmatch
+
+    partes_rel = relativo.split("/")
+    partes_pad = padrao.replace("\\", "/").split("/")
+
+    def casa(i_rel, i_pad):
+        if i_pad == len(partes_pad):
+            return i_rel == len(partes_rel)
+        if partes_pad[i_pad] == "**":
+            return any(casa(j, i_pad + 1)
+                       for j in range(i_rel, len(partes_rel) + 1))
+        if i_rel >= len(partes_rel):
+            return False
+        return (fnmatch.fnmatchcase(partes_rel[i_rel].casefold(),
+                                    partes_pad[i_pad].casefold())
+                and casa(i_rel + 1, i_pad + 1))
+
+    return casa(0, 0)
+
+
+def _glob_sem_caixa(pasta, padrao):
+    pasta = Path(pasta)
+    if not pasta.is_dir():
+        return []
+    return [p for p in pasta.rglob("*")
+            if _casa_padrao(p.relative_to(pasta).as_posix(), padrao or "*")]
+
+
 def listar_arquivos(pasta, padrao):
     """Arquivos da pasta bronze, em ordem de chegada, sem cópias de conteúdo idêntico."""
     # um padrão com pasta curinga ('*/*.xlsx', '**/*.xlsx') também acharia _fora/ e _historico/: ficam de fora
-    candidatos = [p for p in Path(pasta).glob(padrao or "*")
+    candidatos = [p for p in _glob_sem_caixa(pasta, padrao or "*")
                   if p.is_file() and p.suffix.lower() in EXTENSOES and not p.name.startswith("~$")
+                  and _dentro_da_pasta(p, pasta)
                   and not _fora_da_esteira(p, pasta)]
     candidatos.sort(key=lambda p: (p.stat().st_mtime, p.name))
     vistos, validos, copias = {}, [], []
@@ -128,8 +183,9 @@ def conferir_bronze(pasta, tabelas):
         aba = t.get("aba")
         if aba is None:
             aba = 0
-        for p in pasta.glob(padrao_da_tabela(t)):
-            if p.is_file() and not _fora_da_esteira(p, pasta):
+        for p in _glob_sem_caixa(pasta, padrao_da_tabela(t)):
+            if p.is_file() and _dentro_da_pasta(p, pasta) \
+                    and not _fora_da_esteira(p, pasta):
                 leitores.setdefault(p.relative_to(pasta).as_posix(), []).append((nt, str(aba).casefold()))
     conflitos = []
     for arquivo, rotas in leitores.items():
@@ -154,7 +210,10 @@ def padrao_da_tabela(t):
     if t.get("arquivos"):
         return t["arquivos"]
     if t.get("fonte"):
-        return f"{t['fonte']}/*"
+        # '**': fonte nuvem com vários arquivos preserva subpastas
+        # (partição ano=2026/...); com '/*' o arquivo da subpasta era
+        # baixado e nunca lido — sumia da rodada em silêncio
+        return f"{t['fonte']}/**"
     return "*"
 
 
@@ -162,16 +221,209 @@ def _tem_planilha(pasta, tabelas):
     """Alguma tabela do projeto tem pelo menos um arquivo para ler na pasta do bronze?"""
     pasta = Path(pasta)
     return any(p.is_file() and p.suffix.lower() in EXTENSOES and not p.name.startswith("~$")
-               and not _fora_da_esteira(p, pasta)
-               for t in tabelas.values() for p in pasta.glob(padrao_da_tabela(t)))
+               and _dentro_da_pasta(p, pasta) and not _fora_da_esteira(p, pasta)
+               for t in tabelas.values()
+               for p in _glob_sem_caixa(pasta, padrao_da_tabela(t)))
+
+
+def _particoes_do_caminho(pasta_bronze, caminho) -> dict:
+    """Partições Hive do caminho (``ano=2024/regiao=Sul/part.parquet``).
+
+    Dataset particionado guarda a coluna SÓ no nome da pasta: sem isto a
+    coluna chegava ausente e a linha inteira ia para a quarentena (ou o
+    recorte sumia em silêncio)."""
+    import urllib.parse
+
+    particoes = {}
+    try:
+        relativo = Path(caminho).relative_to(pasta_bronze)
+    except ValueError:
+        return particoes
+    for parte in relativo.parts[:-1]:
+        nome, sep, valor = parte.partition("=")
+        if sep and nome and not nome.startswith("_"):
+            valor = urllib.parse.unquote(valor)
+            particoes[nome] = None if valor == "__HIVE_DEFAULT_PARTITION__" \
+                else valor
+    return particoes
+
+
+def _delta_ativos(pasta_bronze, arquivos):
+    """Log Delta (``_delta_log``) entre os arquivos casados.
+
+    Sem ler o log, arquivo removido pela origem (DELETE/UPDATE do Delta)
+    ressuscitava na rodada: linha apagada voltava ao relatório. Devolve
+    (arquivos_ativos, particoes_por_arquivo, problemas): dataset com log
+    ilegível/não suportado NÃO é lido pela metade — sai nomeado."""
+    import json as _json
+    import urllib.parse
+
+    pasta_bronze = Path(pasta_bronze)
+    raizes = {}
+    for caminho in arquivos:
+        for pai in caminho.parents:
+            if pai == pasta_bronze.parent:
+                break
+            if (pai / "_delta_log").is_dir():
+                raizes.setdefault(pai, []).append(caminho)
+                break
+            if pai == pasta_bronze:
+                break
+    if not raizes:
+        return arquivos, {}, []
+    fora, particoes, problemas = set(), {}, []
+    for raiz, do_dataset in raizes.items():
+        ativos: dict[str, dict] = {}
+        erro = None
+        log_dir = raiz / "_delta_log"
+        versoes = {}
+        for item in log_dir.iterdir():
+            m = re.match(r"(\d{20})(\..*)?\.json$", item.name)
+            if m:
+                versoes.setdefault(int(m.group(1)), []).append(("json", item))
+            elif item.name.endswith(".checkpoint.parquet"):
+                m = re.match(r"(\d{20})", item.name)
+                if m:
+                    versoes.setdefault(int(m.group(1)), []).append(
+                        ("checkpoint", item))
+        if not versoes:
+            erro = "pasta _delta_log sem log legível"
+        for versao in sorted(versoes):
+            if erro:
+                break
+            for tipo, item in sorted(versoes[versao]):
+                acoes = []
+                try:
+                    if tipo == "json":
+                        acoes = [_json.loads(linha) for linha in
+                                 item.read_text(encoding="utf-8").splitlines()
+                                 if linha.strip()]
+                    else:
+                        import pyarrow.parquet as pq
+                        tabela = pq.read_table(item).to_pylist()
+                        acoes = [{k: v for k, v in linha.items() if v}
+                                 for linha in tabela]
+                except Exception as e:  # noqa: BLE001 - vira problema nomeado
+                    erro = f"log {item.name} ilegível ({type(e).__name__})"
+                    break
+                for acao in acoes:
+                    if not isinstance(acao, dict):
+                        continue
+                    if isinstance(acao.get("protocol"), dict) and \
+                            int(acao["protocol"].get("minReaderVersion") or 1) > 1:
+                        erro = ("protocolo Delta minReaderVersion "
+                                f"{acao['protocol']['minReaderVersion']} não "
+                                "suportado (deletion vectors/column mapping)")
+                        break
+                    add = acao.get("add")
+                    if isinstance(add, dict) and add.get("path"):
+                        if add.get("deletionVector"):
+                            erro = "deletion vector no log Delta não suportado"
+                            break
+                        ativos[urllib.parse.unquote(str(add["path"]))] = \
+                            add.get("partitionValues") or {}
+                    remove = acao.get("remove")
+                    if isinstance(remove, dict) and remove.get("path"):
+                        ativos.pop(urllib.parse.unquote(str(remove["path"])),
+                                   None)
+        if erro:
+            problemas.append({"arquivo": f"{raiz.name}/_delta_log",
+                              "motivo": f"dataset Delta não lido: {erro}; "
+                                        "exporte como Parquet simples ou "
+                                        "atualize o leitor"})
+            fora.update(do_dataset)
+            continue
+        for caminho in do_dataset:
+            relativo = caminho.relative_to(raiz).as_posix()
+            if relativo in ativos:
+                particoes[caminho] = {k: v for k, v in
+                                      ativos[relativo].items()}
+            else:
+                fora.add(caminho)  # removido no log: não ressuscita
+    return [a for a in arquivos if a not in fora], particoes, problemas
 
 
 def ler_tabela(pasta_bronze, nome_tabela, t):
     """Lê todos os arquivos da tabela e devolve os valores BRUTOS das colunas configuradas."""
     arquivos, copias = listar_arquivos(pasta_bronze, padrao_da_tabela(t))
+    arquivos, particoes_delta, problemas_delta = _delta_ativos(
+        pasta_bronze, arquivos)
     colunas_cfg = t["colunas"]
-    blocos, avisos, ilegiveis, linhagem = [], [], [], []
-    for ordem, caminho in enumerate(arquivos):
+    blocos, avisos, linhagem = [], [], []
+    ilegiveis = list(problemas_delta)
+    # compaction declarada: muitos arquivos pequenos consolidados num
+    # Parquet em _compactado/ com manifesto e origem por linha; os
+    # originais nunca são apagados e os cobertos são pulados (sem
+    # duplicar). Consolidado inválido (origem sumiu/mudou) é ignorado
+    # inteiro e a leitura volta aos originais presentes.
+    arquivos_todos = list(arquivos)
+    entradas = []  # (ordem, nome, df, colunas, arquivo_linha, linha_linha, ausentes_linha)
+    resumo_compaction = None
+    from motor_lake.compaction import (ErroCompaction, compactar,
+                                       compaction_declarada,
+                                       minimo_arquivos, usar_compactado)
+    if compaction_declarada(t):
+        minimo = minimo_arquivos(t)
+        df_comp, manifesto_comp, cobertos = usar_compactado(
+            pasta_bronze, nome_tabela, arquivos)
+        restantes = [a for a in arquivos if a not in cobertos]
+        if len(restantes) >= minimo and len(arquivos) >= minimo:
+            particoes_todos = {
+                a: {**_particoes_do_caminho(pasta_bronze, a),
+                    **(particoes_delta.get(a) or {})} for a in arquivos}
+            try:
+                manifesto_comp = compactar(
+                    pasta_bronze, nome_tabela, arquivos, t,
+                    particoes_por_arquivo=particoes_todos)
+                df_comp, manifesto_comp, cobertos = usar_compactado(
+                    pasta_bronze, nome_tabela, arquivos)
+                restantes = [a for a in arquivos if a not in cobertos]
+            except ErroCompaction:
+                # ilegível no meio: nada consolidado; a leitura
+                # normal abaixo reporta o ilegível e bloqueia
+                df_comp, manifesto_comp, cobertos = None, None, set()
+                restantes = list(arquivos)
+        if df_comp is not None and manifesto_comp:
+            colunas_comp = [c for c in df_comp.columns
+                            if c not in ("_arquivo_origem",
+                                         "_linha_origem")]
+            # ausentes por linha: coluna obrigatória que o arquivo
+            # de origem daquela linha não tinha
+            ausentes_por_arquivo = {}
+            for registro in manifesto_comp["arquivos"]:
+                disponiveis_reg = {chave_texto(c)
+                                   for c in registro.get("colunas")
+                                   or []}
+                ausentes_por_arquivo[registro["nome"]] = ",".join(
+                    nome for nome, c in colunas_cfg.items()
+                    if (c or {}).get("obrigatoria") and not any(
+                        chave_texto(o) in disponiveis_reg
+                        for o in _origens(c, nome)))
+                linhagem.append(registro_de_leitura(
+                    {"arquivo": registro["nome"],
+                     "formato": "compactado",
+                     "sha256": registro.get("sha256"),
+                     "tamanho_bytes": registro.get("tamanho_bytes"),
+                     "linhas_lidas": registro.get("linhas"),
+                     "colunas": registro.get("colunas")},
+                    tabela=nome_tabela,
+                    regra=f"compaction minimo_arquivos={minimo} "
+                          f"arquivos={padrao_da_tabela(t)}"))
+            entradas.append((
+                0, f"_compactado/{nome_tabela}.parquet",
+                df_comp.drop(columns=["_arquivo_origem",
+                                      "_linha_origem"]),
+                colunas_comp, df_comp["_arquivo_origem"],
+                df_comp["_linha_origem"],
+                df_comp["_arquivo_origem"].map(
+                    ausentes_por_arquivo).fillna("")))
+            resumo_compaction = (
+                f"{len(manifesto_comp['arquivos'])} arquivos "
+                f"consolidados em _compactado/{nome_tabela}.parquet "
+                f"({manifesto_comp['linhas_total']} linhas; "
+                "originais mantidos, cobertos pulados sem duplicar)")
+            arquivos = restantes
+    for ordem, caminho in enumerate(arquivos, start=len(entradas)):
         try:
             lida = ler_planilha(caminho, aba=t.get("aba", 0),
                                 cabecalho_linha=t.get("cabecalho_linha", 1),
@@ -187,7 +439,18 @@ def ler_tabela(pasta_bronze, nome_tabela, t):
         if not lida.colunas:                      # arquivo vazio: não tem o que ler, só avisa
             avisos.append({"arquivo": caminho.name, "colunas_ausentes": "(arquivo vazio)", "colunas_ignoradas": ""})
             continue
-        disponiveis = {chave_texto(c): c for c in lida.colunas}
+        # partição Hive/Delta: a coluna mora no caminho/log, não no arquivo
+        particoes = {**_particoes_do_caminho(pasta_bronze, caminho),
+                     **(particoes_delta.get(caminho) or {})}
+        for nome_part, valor_part in particoes.items():
+            if nome_part not in lida.df.columns:
+                lida.df[nome_part] = valor_part
+                lida.colunas.append(nome_part)
+        entradas.append((ordem, caminho.name, lida.df, lida.colunas,
+                         None, None, None))
+    for ordem, nome_entrada, fonte, colunas_entrada, arquivo_linha, \
+            linha_linha, ausentes_linha in entradas:
+        disponiveis = {chave_texto(c): c for c in colunas_entrada}
         mapa, ausentes = {}, []
         for nome, c in colunas_cfg.items():
             achada = next((disponiveis[chave_texto(o)] for o in _origens(c, nome) if chave_texto(o) in disponiveis), None)
@@ -195,20 +458,34 @@ def ler_tabela(pasta_bronze, nome_tabela, t):
                 ausentes.append(nome)
             mapa[nome] = achada
         usadas = {v for v in mapa.values() if v}
-        extras = [c for c in lida.colunas if c not in usadas and not c.startswith("coluna_")]
-        if ausentes or extras:
-            avisos.append({"arquivo": caminho.name, "colunas_ausentes": ", ".join(ausentes),
+        extras = [c for c in colunas_entrada if c not in usadas and not c.startswith("coluna_")]
+        if ausentes_linha is None and (ausentes or extras):
+            avisos.append({"arquivo": nome_entrada, "colunas_ausentes": ", ".join(ausentes),
                            "colunas_ignoradas": ", ".join(extras)})
-        linhas = [{**{n: (l["dados"].get(o) if o else None) for n, o in mapa.items()},
-                   "_arquivo": caminho.name, "_linha": l["linha_origem"], "_ordem": ordem,
-                   "_ausentes": ",".join(a for a in ausentes if colunas_cfg[a].get("obrigatoria"))}
-                  for l in lida.linhas]
-        blocos.append(pd.DataFrame(linhas, columns=list(colunas_cfg) + ["_arquivo", "_linha", "_ordem", "_ausentes"]))
+        # bloco direto do DataFrame lido: dict por linha em arquivo de
+        # milhões estourava memória/tempo sem necessidade
+        bloco = pd.DataFrame(index=fonte.index)
+        for nome, origem in mapa.items():
+            bloco[nome] = fonte[origem] if origem else None
+        bloco["_arquivo"] = arquivo_linha.values \
+            if arquivo_linha is not None else nome_entrada
+        bloco["_linha"] = linha_linha.values \
+            if linha_linha is not None else \
+            (fonte.index + int(t.get("cabecalho_linha", 1)) + 1)
+        bloco["_ordem"] = ordem
+        bloco["_ausentes"] = ausentes_linha.values \
+            if ausentes_linha is not None else ",".join(
+                a for a in ausentes
+                if (colunas_cfg[a] or {}).get("obrigatoria"))
+        blocos.append(bloco)
     bruto = (pd.concat(blocos, ignore_index=True) if blocos
              else pd.DataFrame(columns=list(colunas_cfg) + ["_arquivo", "_linha", "_ordem", "_ausentes"]))
-    return bruto, {"arquivos": [a.name for a in arquivos], "copias": copias, "avisos": avisos,
-                   "ilegiveis": ilegiveis, "linhagem": linhagem}
-
+    leitura = {"arquivos": [a.name for a in arquivos_todos], "copias": copias,
+               "avisos": avisos, "ilegiveis": ilegiveis,
+               "linhagem": linhagem}
+    if resumo_compaction:
+        leitura["compaction"] = resumo_compaction
+    return bruto, leitura
 
 def _tipar(serie, tipo):
     if tipo == "inteiro":
@@ -222,29 +499,42 @@ def _tipar(serie, tipo):
     return serie.astype(object).where(serie.notna(), None)
 
 
-def tratar_tabela(bruto, t):
+def tratar_tabela(bruto, t, regional=None):
     """Converte, padroniza, valida, remove duplicadas e separa a quarentena."""
     colunas_cfg = t["colunas"]
     chave = cfg._lista(t.get("chave"))
-    limpo = pd.DataFrame(index=bruto.index)
-    motivos = pd.Series([[] for _ in range(len(bruto))], index=bruto.index, dtype=object)
+    colunas_limpo: dict = {}
+    # motivos só para quem tem motivo: lista vazia por linha custava caro
+    # em tabela de milhões (a maioria das linhas é válida)
+    motivos: dict = {}
     qualidade, de_paras, erros_detalhados = [], [], []
+    _linhas_origem = bruto["_linha"].to_numpy()
+    _arquivos_origem = bruto["_arquivo"].to_numpy()
+    _posicao = {idx: pos for pos, idx in enumerate(bruto.index)}
 
     def anotar(mascara, texto):
         campo = texto.split(":", 1)[0].strip()
-        for i in bruto.index[mascara]:
-            motivos[i].append(texto)
-            valor = bruto.at[i, campo] if campo in bruto.columns else None
+        indices = bruto.index[mascara]
+        if not len(indices):
+            return
+        valores = (bruto.loc[mascara, campo].tolist()
+                   if campo in bruto.columns else [None] * len(indices))
+        for i, valor in zip(indices, valores):
+            motivos.setdefault(i, []).append(texto)
+            pos = _posicao[i]
             erros_detalhados.append({
-                "linha": bruto.at[i, "_linha"],
-                "arquivo": bruto.at[i, "_arquivo"],
+                "linha": _linhas_origem[pos],
+                "arquivo": _arquivos_origem[pos],
                 "campo": campo,
                 "valor_recebido": valor,
                 "problema": texto,
             })
 
-    for i in bruto.index[bruto["_ausentes"] != ""]:
-        motivos[i].append(f"coluna obrigatória ausente no arquivo: {bruto.at[i, '_ausentes']}")
+    ausentes_mask = bruto["_ausentes"] != ""
+    for i, quais in zip(bruto.index[ausentes_mask],
+                        bruto.loc[ausentes_mask, "_ausentes"]):
+        motivos.setdefault(i, []).append(
+            f"coluna obrigatória ausente no arquivo: {quais}")
 
     for nome, c in colunas_cfg.items():
         c = c or {}
@@ -254,52 +544,99 @@ def tratar_tabela(bruto, t):
         # converte uma vez só (1M de linhas: ~85s -> poucos segundos)
         cache: dict = {}
 
-        def converter(v, tipo=tipo, milhar=None):
-            chave = (type(v).__name__, v) if not isinstance(v, (list, dict)) else None
+        def converter(v, tipo=tipo, milhar=None, virgula_milhar=False):
+            # lista Parquet chega como ndarray (não-hasheável): a chave do
+            # cache derrubava a rodada com TypeError cru
+            try:
+                hash(v)
+                chave = (type(v).__name__, v)
+            except TypeError:
+                chave = None
             if chave is not None and chave in cache:
                 return cache[chave]
-            resultado = (CONVERSORES[tipo](v, milhar) if tipo in ("numero", "inteiro")
-                         else CONVERSORES[tipo](v))
-            if chave is not None:
+            resultado = (CONVERSORES[tipo](v, milhar, virgula_milhar)
+                         if tipo in ("numero", "inteiro")
+                         else CONVERSORES[tipo](
+                             v, c.get("fuso"),
+                             c.get("formato_data")
+                             or (regional or {}).get("formato_data"))
+                         if tipo == "data" else CONVERSORES[tipo](v))
+            # teto do cache: coluna de valor único (id, valor) enchia a
+            # memória com milhões de entradas que nunca repetem
+            if chave is not None and len(cache) < 100_000:
                 try:
                     cache[chave] = resultado
                 except TypeError:
                     pass
             return resultado
 
-        if tipo in ("numero", "inteiro"):
-            milhar = ponto_e_milhar(bruto[nome])          # '1.500' = mil e quinhentos, salvo coluna de sistema
-            convertidos = [converter(v, milhar=milhar) for v in bruto[nome]]
-        else:
-            convertidos = [converter(v) for v in bruto[nome]]
-        valores = pd.Series([v for v, _ in convertidos], index=bruto.index, dtype=object)
-        invalido = pd.Series([not ok for _, ok in convertidos], index=bruto.index)
+        milhar = ponto_e_milhar(bruto[nome]) if tipo in ("numero", "inteiro") else None
+        virgula_milhar = virgula_e_milhar(bruto[nome]) \
+            if tipo in ("numero", "inteiro") else False
+        valores = invalido = None
+        # via rápida: coluna só de texto converte cada valor ÚNICO uma vez e
+        # mapeia de volta (tabela larga de milhões: célula a célula em
+        # Python dominava o tempo). Tipo misto cai no caminho célula a célula.
+        if pd.api.types.infer_dtype(bruto[nome]) in ("string", "unicode", "empty"):
+            try:
+                unicos = [u for u in bruto[nome].unique() if u is not None
+                          and not (isinstance(u, float) and pd.isna(u))]
+                if len(unicos) < max(len(bruto), 1):
+                    conv = {u: converter(u, milhar=milhar, virgula_milhar=virgula_milhar) for u in unicos}
+                    valores = bruto[nome].map(
+                        {u: v for u, (v, _) in conv.items()}).astype(object)
+                    valores = valores.where(valores.notna(), None)
+                    invalido = bruto[nome].map(
+                        {u: not ok for u, (_, ok) in conv.items()}
+                    ).fillna(False).astype(bool)
+            except TypeError:
+                valores = invalido = None
+        if valores is None:
+            if tipo in ("numero", "inteiro"):
+                convertidos = [converter(v, milhar=milhar, virgula_milhar=virgula_milhar) for v in bruto[nome]]
+            else:
+                convertidos = [converter(v) for v in bruto[nome]]
+            valores = pd.Series([v for v, _ in convertidos],
+                                index=bruto.index, dtype=object)
+            invalido = pd.Series([not ok for _, ok in convertidos],
+                                 index=bruto.index)
         info = {"coluna": nome, "tipo": tipo, "invalidos": int(invalido.sum())}
 
         if tipo == "texto":
             if c.get("mapa"):
                 # de-para manual: {'Feminino': 'F'} (a comparação ignora acento, espaço e maiúscula)
                 manual = {chave_texto(k): v for k, v in c["mapa"].items()}
-                valores = valores.map(lambda v, manual=manual: manual.get(chave_texto(v), v) if v is not None else None)
+                por_unico = {v: manual.get(chave_texto(v), v)
+                             for v in valores.dropna().unique()}
+                valores = valores.map(por_unico).where(valores.notna(), None)
             if c.get("padronizar"):
                 mapa = de_para_por_frequencia(valores)
                 antes = valores.dropna().nunique()
-                valores = valores.map(lambda v, mapa=mapa: mapa.get(v, v) if v is not None else None)
+                # map por valor único (replace com dict grande é O(n x mapa))
+                por_unico = {v: mapa.get(v, v) for v in valores.dropna().unique()}
+                valores = valores.map(por_unico).where(valores.notna(), None)
                 info["variacoes_unificadas"] = int(antes - valores.dropna().nunique())
                 de_paras += [{"coluna": nome, "como_chegou": k, "padronizado": v}
                              for k, v in sorted(mapa.items(), key=lambda kv: (kv[1], kv[0])) if k != v]
             if c.get("maiusculas"):
-                valores = valores.map(lambda v: v.upper() if v is not None else None)
+                por_unico = {v: str(v).upper() for v in valores.dropna().unique()}
+                valores = valores.map(por_unico).where(valores.notna(), None)
             if c.get("valores"):
                 oficiais = {chave_texto(v): v for v in c["valores"]}
-                fora = valores.map(lambda v, oficiais=oficiais: v is not None and chave_texto(v) not in oficiais).astype(bool)
-                valores = valores.map(lambda v, oficiais=oficiais: oficiais.get(chave_texto(v), v) if v is not None else None)
+                por_unico = {v: oficiais.get(chave_texto(v), v)
+                             for v in valores.dropna().unique()}
+                fora_por_unico = {v: chave_texto(v) not in oficiais
+                                  for v in por_unico}
+                fora = valores.map(fora_por_unico).fillna(False).astype(bool)
+                valores = valores.map(por_unico).where(valores.notna(), None)
                 anotar(fora, f"{nome}: valor fora da lista permitida")
                 info["fora_da_lista"] = int(fora.sum())
         elif c.get("valores"):
             # número, data, sim/não: compara depois de converter (a lista [1, 2, 3] aceita '2' e '2,0')
             permitidos = {CONVERSORES[tipo](x)[0] for x in c["valores"]}
-            fora = valores.map(lambda v, permitidos=permitidos: v is not None and v not in permitidos).astype(bool)
+            fora_por_unico = {v: v not in permitidos
+                              for v in valores.dropna().unique()}
+            fora = valores.map(fora_por_unico).fillna(False).astype(bool)
             anotar(fora, f"{nome}: valor fora da lista permitida")
             info["fora_da_lista"] = int(fora.sum())
 
@@ -317,10 +654,11 @@ def tratar_tabela(bruto, t):
         anotar(invalido, f"{nome}: valor ilegível")
         if obrigatoria:
             anotar(vazio & ~invalido, f"{nome}: obrigatória vazia")
-        limpo[nome] = valores
+        colunas_limpo[nome] = valores
         info["preenchido_%"] = round(100 * (1 - vazio.mean()), 2) if len(vazio) else 0
         qualidade.append(info)
 
+    limpo = pd.DataFrame(colunas_limpo, index=bruto.index)
     # colunas derivadas por faixas (ex.: nota 0-6 Detrator, 7-8 Neutro, 9-10 Promotor)
     for nome, d in (t.get("derivadas") or {}).items():
         base = pd.to_numeric(limpo[d["coluna"]], errors="coerce")
@@ -333,14 +671,19 @@ def tratar_tabela(bruto, t):
         limpo[nome] = base.map(rotular)
 
     limpo["_arquivo"], limpo["_linha"], limpo["_ordem"] = bruto["_arquivo"], bruto["_linha"], bruto["_ordem"]
-    limpo["_motivos"] = motivos.map("; ".join)
+    limpo["_motivos"] = pd.Series(
+        {i: "; ".join(m) for i, m in motivos.items()},
+        index=bruto.index, dtype=object).fillna("")
 
     # duplicadas: para cada chave, fica a melhor cópia (válida e mais completa)
     limpo["_valida"] = limpo["_motivos"] == ""
     limpo["_preenchidos"] = limpo[list(colunas_cfg)].notna().sum(axis=1)
     limpo = limpo.sort_values(["_valida", "_preenchidos", "_ordem", "_linha"], ascending=[False, False, True, True])
-    tem_chave = limpo[chave].notna().all(axis=1)
-    primeira = ~limpo.duplicated(subset=chave, keep="first") | ~tem_chave
+    if chave:
+        tem_chave = limpo[chave].notna().all(axis=1)
+        primeira = ~limpo.duplicated(subset=chave, keep="first") | ~tem_chave
+    else:
+        primeira = pd.Series(True, index=limpo.index)
     duplicadas = limpo[~primeira]
     if len(duplicadas):
         originais = bruto.loc[duplicadas.index, list(colunas_cfg)].add_prefix("original_")
@@ -374,7 +717,12 @@ def _nome_sk(dim):
 
 
 def construir_dimensao(nome, d, silver):
-    chave, atributos = cfg._lista(d["chave"]), cfg._lista(d.get("atributos"))
+    chave = cfg._lista(d["chave"])
+    # atributo igual à chave é declaração natural (dim_regiao: chave
+    # regiao, atributos [regiao]): coluna duplicada derrubava o groupby
+    # com ValueError cru
+    atributos = [a for a in dict.fromkeys(cfg._lista(d.get("atributos")))
+                 if a not in chave]
     base = silver[d["tabela"]][chave + atributos].dropna(subset=chave)
     grupos = base.groupby(chave, dropna=False, sort=True)
     dim = grupos.size().reset_index()[chave]
@@ -434,9 +782,16 @@ def construir_fato(nome, f, silver, dims_cfg, dims):
     data_col = f.get("data")
     if data_col:
         tabela[data_col] = pd.to_datetime(tabela[data_col]).dt.normalize()
+    # datas de papel (entrega/pagamento): entram no fato publicadas para a
+    # relação inativa com o calendário (USERELATIONSHIP no DAX); sem isto
+    # a coluna nem chegava ao Gold e a análise por essa data era impossível
+    papeis = [p for p in cfg._lista(f.get("datas_papel")) if p in tabela.columns]
+    for papel in papeis:
+        tabela[papel] = pd.to_datetime(tabela[papel], errors="coerce").dt.normalize()
 
     chaves_dim = [c for nd in cfg._lista(f.get("dimensoes")) for c in cfg._lista(dims_cfg[nd]["chave"])]
-    atributos = list(dict.fromkeys(chaves_dim + cfg._lista(f.get("degeneradas")) + ([data_col] if data_col else [])))
+    atributos = list(dict.fromkeys(chaves_dim + cfg._lista(f.get("degeneradas"))
+                                   + ([data_col] if data_col else []) + papeis))
     atributos = [a for a in atributos if a not in grao]
     conflitos = 0
     chave_tabela = None
@@ -478,7 +833,7 @@ def construir_fato(nome, f, silver, dims_cfg, dims):
         fato[sk] = fato[sk].fillna(-1).astype("int64")
         chaves_usadas += chave
     # a chave natural sai só DEPOIS de ligar todas as dimensões: duas dimensões podem usar a mesma coluna
-    fica = set(grao) | set(cfg._lista(f.get("degeneradas")))
+    fica = set(grao) | set(cfg._lista(f.get("degeneradas"))) | set(papeis)
     fato = fato.drop(columns=[c for c in dict.fromkeys(chaves_usadas) if c not in fica])
 
     if data_col and data_col in grao:
@@ -495,10 +850,26 @@ def construir_fato(nome, f, silver, dims_cfg, dims):
 NOMES_MES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto",
              "Setembro", "Outubro", "Novembro", "Dezembro"]
 NOMES_DIA = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"]
+NOMES_MES_IDIOMA = {
+    "en": ["January", "February", "March", "April", "May", "June", "July",
+           "August", "September", "October", "November", "December"],
+    "es": ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio",
+           "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"],
+}
+NOMES_DIA_IDIOMA = {
+    "en": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+    "es": ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"],
+}
 
 
-def construir_calendario(datas, eventos):
+def construir_calendario(datas, eventos, idioma=None, fiscal=None,
+                         regionais=None, turnos=None,
+                         operacional=None, semana_trabalho=None,
+                         semanas_regionais=None, equipes=None, compostas=None):
     datas = pd.to_datetime(pd.Series(datas)).dropna()
+    if getattr(datas.dtype, "tz", None) is not None:
+        datas = datas.dt.tz_localize(None)
+    datas = datas.dt.normalize()
     if datas.empty:
         return pd.DataFrame(columns=["data"]), pd.DataFrame()
     ano_ini, ano_fim = int(datas.min().year), int(datas.max().year)
@@ -515,17 +886,69 @@ def construir_calendario(datas, eventos):
         dias = pd.date_range(f"{ano_ini}-01-01", f"{ano_fim}-12-31", freq="D")
     cal = pd.DataFrame({"data": dias})
     cal["ano"] = cal["data"].dt.year
+    # semestre/bimestre civis (rodada 119): sem coluna, o
+    # acumulado do semestre era montado na mão somando trimestres
+    # e a madrugada do turno na virada 30/06 -> 01/07 abria o
+    # semestre novo sem variante operacional no dicionário
+    cal["semestre"] = (cal["data"].dt.month - 1) // 6 + 1
+    cal["bimestre"] = (cal["data"].dt.month - 1) // 2 + 1
+    # quadrimestre/quinzena civis (rodada 124): sem coluna, o
+    # acumulado do quadrimestre (jan-abr/mai-ago/set-dez, régua de
+    # meta e de relatório quadrimestral) era somado na mão dos
+    # meses e a quinzena (1-15/16-fim, régua de folha/pagamento)
+    # era recortada na mão — a madrugada do turno na virada
+    # 30/04 -> 01/05 abria o quadrimestre novo e a de 15 -> 16
+    # (ou fim do mês -> 01) abria a quinzena nova, sem variante
+    # operacional no dicionário
+    cal["quadrimestre"] = (cal["data"].dt.month - 1) // 4 + 1
     cal["trimestre"] = cal["data"].dt.quarter
     cal["mes"] = cal["data"].dt.month
-    cal["nome_mes"] = cal["mes"].map(lambda m: NOMES_MES[m - 1])
+    cal["quinzena"] = (cal["data"].dt.day > 15).astype(int) + 1
+    cal["ano_quinzena_numero"] = (
+        cal["ano"] * 100 + (cal["mes"] - 1) * 2 + cal["quinzena"])
+    # década/ano bissexto (rodada 129): sem coluna, o acumulado
+    # da década era somado na mão dos anos e fevereiro bissexto
+    # (29/02) distorcia comparativo sem marca no calendário — a
+    # madrugada do turno na virada 31/12/2029 -> 01/01/2030
+    # abria a década nova sem variante operacional
+    cal["decada"] = cal["ano"] // 10 * 10
+    cal["ano_bissexto"] = cal["data"].dt.is_leap_year
+    meses = NOMES_MES_IDIOMA.get(str(idioma or "").lower(), NOMES_MES)
+    cal["nome_mes"] = cal["mes"].map(lambda m: meses[m - 1])
     cal["ano_mes"] = cal["data"].dt.strftime("%Y-%m")
     cal["ano_mes_numero"] = cal["ano"] * 100 + cal["mes"]
     cal["dia"] = cal["data"].dt.day
     cal["dia_semana_numero"] = cal["data"].dt.day_of_week + 1
-    cal["nome_dia_semana"] = cal["dia_semana_numero"].map(lambda d: NOMES_DIA[d - 1])
+    dias_semana = NOMES_DIA_IDIOMA.get(str(idioma or "").lower(), NOMES_DIA)
+    cal["nome_dia_semana"] = cal["dia_semana_numero"].map(lambda d: dias_semana[d - 1])
     cal["fim_de_semana"] = cal["dia_semana_numero"] >= 6
+    # semana ISO sempre (regra ISO 8601, não declaração): na virada do
+    # ano 29/12 pode ser semana 1 do ano ISO seguinte
+    from motor_lake.calendario_fiscal import colunas_fiscais, colunas_iso
+    for coluna, valores in colunas_iso(cal["data"]).items():
+        cal[coluna] = valores.values
+    # calendário fiscal 4-4-5 declarado: período de 4/5 semanas
+    # inteiras ao lado do mês civil, nunca no lugar dele em silêncio
+    if fiscal:
+        for coluna, valores in colunas_fiscais(cal["data"], fiscal).items():
+            cal[coluna] = valores.values
+    # ano letivo/safra/calendário operacional declarado: período
+    # próprio ao lado do mês civil, nunca no lugar dele em silêncio
+    if operacional:
+        from motor_lake.calendario_operacional import \
+            colunas_operacionais
+        for coluna, valores in colunas_operacionais(
+                cal["data"], operacional).items():
+            cal[coluna] = valores.values
 
-    ocorrencias = (pd.concat([ev.tabela_de_ocorrencias(eventos, ano, ano) for ano in anos],
+    # Ocorrências também dos anos vizinhos: intervalo que cruza o ano
+    # (recesso 20/12-05/01) e janela antes/depois começam no ano anterior
+    # ou terminam no seguinte — sem isto, o janeiro do primeiro ano dos
+    # dados saía "Sem evento". A ponte é filtrada para os dias do
+    # calendário logo abaixo.
+    anos_ocorrencias = sorted({a for ano in anos for a in (ano - 1, ano, ano + 1)})
+    ocorrencias = (pd.concat([ev.tabela_de_ocorrencias(eventos, ano, ano)
+                              for ano in anos_ocorrencias],
                              ignore_index=True) if eventos and anos else pd.DataFrame())
     ponte = []
     for _, o in ocorrencias.iterrows():
@@ -539,6 +962,105 @@ def construir_calendario(datas, eventos):
     cal["em_evento"] = cal["evento"].notna()
     cal["evento_principal"] = cal.pop("evento").fillna("Sem evento")
     cal["tipo_evento"] = cal["tipo_evento"].fillna("sem evento")
+    # dia útil de verdade: segunda a sexta fora de feriado — antes só
+    # existia fim_de_semana, e "por dia útil" contava feriado como dia
+    # de trabalho (mês com feriado parecia pior sem ser). Feriado é o
+    # evento tipo feriado da ponte inteira, não só o principal do dia
+    # (evento promocional de prioridade maior não apaga o feriado)
+    # semana de trabalho customizada declarada: dia útil é dia de
+    # trabalho declarado fora de feriado (operação de 4 dias, varejo
+    # de sábado); fim_de_semana continua o civil (sábado/domingo)
+    from motor_lake.semana_trabalho import dias_declarados as _dias_st
+    dias_trabalho = _dias_st(semana_trabalho)
+    if dias_trabalho:
+        cal["dia_trabalho"] = cal["dia_semana_numero"].isin(
+            dias_trabalho)
+    def _colunas_dia_util(ponte_regiao, sufixo="", dias_regua=None):
+        feriados = ponte_regiao[ponte_regiao["tipo_evento"] == "feriado"] \
+            if len(ponte_regiao) else ponte_regiao
+        datas_feriado = set(feriados["data"]) if len(feriados) else set()
+        cal[f"eh_feriado{sufixo}"] = cal["data"].isin(datas_feriado)
+        if dias_regua:
+            # régua própria da região: dia de trabalho dela, não o
+            # global — SP de sábado com escritório seg-qui
+            cal[f"dia_trabalho{sufixo}"] = \
+                cal["dia_semana_numero"].isin(dias_regua)
+            base_trabalho = cal[f"dia_trabalho{sufixo}"]
+        else:
+            base_trabalho = cal["dia_trabalho"] if dias_trabalho \
+                else ~cal["fim_de_semana"]
+        cal[f"dia_util{sufixo}"] = (base_trabalho
+                                    & ~cal[f"eh_feriado{sufixo}"])
+        if sufixo:
+            nomes = (feriados.sort_values(["data", "prioridade",
+                                           "evento"])
+                     .drop_duplicates("data")
+                     .set_index("data")["evento"]
+                     if len(feriados) else {})
+            cal[f"feriado{sufixo}"] = cal["data"].map(nomes) \
+                .fillna("Sem feriado local")
+    _colunas_dia_util(ponte)
+    # calendários regionais/municipais declarados: feriado local soma
+    # sobre a base e ganha coluna própria — dia útil local não é o
+    # dia útil nacional quando a cidade para e o país não
+    for slug, eventos_regiao in (regionais or {}).items():
+        ocorrencias_r = (pd.concat(
+            [ev.tabela_de_ocorrencias(eventos_regiao, ano, ano)
+             for ano in anos_ocorrencias], ignore_index=True)
+            if eventos_regiao and anos else pd.DataFrame())
+        ponte_r = []
+        for _, o in ocorrencias_r.iterrows():
+            for d in pd.date_range(o["data_inicio"], o["data_fim"],
+                                   freq="D"):
+                ponte_r.append({"data": d, "evento": o["evento"],
+                                "tipo_evento": o["tipo_evento"],
+                                "prioridade": o["prioridade"]})
+        ponte_r = pd.DataFrame(
+            ponte_r, columns=["data", "evento", "tipo_evento",
+                              "prioridade"])
+        ponte_r = ponte_r[ponte_r["data"].isin(cal["data"])] \
+            .drop_duplicates(["data", "evento"])
+        _colunas_dia_util(
+            ponte_r, sufixo=f"_{slug}",
+            dias_regua=(semanas_regionais or {}).get(slug))
+    # semana por equipe declarada: varejo de sábado × escritório
+    # seg-sex no mesmo calendário, fora do feriado nacional
+    for slug_equipe, dias_equipe in (equipes or {}).items():
+        if not dias_equipe:
+            continue
+        cal[f"dia_trabalho_equipe_{slug_equipe}"] = \
+            cal["dia_semana_numero"].isin(dias_equipe)
+        cal[f"dia_util_equipe_{slug_equipe}"] = (
+            cal[f"dia_trabalho_equipe_{slug_equipe}"]
+            & ~cal["eh_feriado"])
+    # escala declarada (12x36/6x1/5x2): trabalha/folga por equipe —
+    # régua declarada, não o ponto real (troca de plantão não entra)
+    if turnos:
+        from motor_lake.turnos import colunas_escala
+        for coluna, valores in colunas_escala(cal["data"],
+                                              turnos).items():
+            cal[coluna] = valores.values
+    # régua composta região+equipe+escala: dia de trabalho da equipe
+    # (ou da região, ou o global), fora do feriado local (que já soma
+    # o nacional) e só no dia de trabalho da escala de turno
+    for slug_cp, componentes in (compostas or {}).items():
+        equipe_cp = componentes.get("equipe")
+        regiao_cp = componentes.get("regiao")
+        escala_cp = componentes.get("escala")
+        if equipe_cp and f"dia_trabalho_equipe_{equipe_cp}" in cal:
+            base_cp = cal[f"dia_trabalho_equipe_{equipe_cp}"]
+        elif regiao_cp and f"dia_trabalho_{regiao_cp}" in cal:
+            base_cp = cal[f"dia_trabalho_{regiao_cp}"]
+        elif dias_trabalho:
+            base_cp = cal["dia_trabalho"]
+        else:
+            base_cp = ~cal["fim_de_semana"]
+        util_cp = base_cp & ~cal[f"eh_feriado_{regiao_cp}"] \
+            if regiao_cp and f"eh_feriado_{regiao_cp}" in cal \
+            else base_cp & ~cal["eh_feriado"]
+        if escala_cp and f"escala_{escala_cp}" in cal:
+            util_cp = util_cp & cal[f"escala_{escala_cp}"]
+        cal[f"dia_util_composto_{slug_cp}"] = util_cp
     return cal, ponte.drop(columns=["tipo_evento", "prioridade"]).reset_index(drop=True)
 
 
@@ -604,9 +1126,34 @@ def escrever_excel(abas, caminho, formatos=None, legivel=False):
                                       "align": "center", "valign": "vcenter", "text_wrap": True})
         estilos = {nome: livro.add_format({"num_format": f}) for nome, f in FORMATO_EXCEL.items()}
         zebra = livro.add_format({"bg_color": "#F2F2F2"})
+        usados = set()
+        # limite físico do Excel (1.048.576 linhas/aba): tabela maior
+        # continua em aba seguinte em vez de quebrar a escrita inteira
+        expandido = []
         for nome, df in abas.items():
-            aba = nome[:31]
+            partes = [df.iloc[i:i + 1_048_575]
+                      for i in range(0, max(len(df), 1), 1_048_575)]
+            expandido += [(nome if k == 0 else f"{nome} ({k + 1})", parte)
+                          for k, parte in enumerate(partes)]
+        for nome, df in expandido:
+            # nome de aba: sem caracteres proibidos, até 31, e SEM colisão —
+            # truncar dois nomes longos iguais fazia a 2ª aba apagar a 1ª
+            aba = re.sub(r"[\[\]:*?/\\]", " ", str(nome)).strip()[:31] or "dados"
+            base, n = aba, 2
+            while aba.lower() in usados:
+                sufixo = f" ({n})"
+                aba, n = base[:31 - len(sufixo)] + sufixo, n + 1
+            usados.add(aba.lower())
             mostrar = df.copy()
+            for col in mostrar.columns:
+                if not (pd.api.types.is_numeric_dtype(mostrar[col])
+                        or pd.api.types.is_datetime64_any_dtype(mostrar[col])
+                        or pd.api.types.is_bool_dtype(mostrar[col])):
+                    # limite da célula do Excel: corta com marcador visível
+                    # em vez de truncar em silêncio (o Parquet guarda o inteiro)
+                    mostrar[col] = mostrar[col].map(
+                        lambda v: v[:32_748] + "…[cortado no Excel]"
+                        if isinstance(v, str) and len(v) > 32_767 else v)
             if legivel:
                 for col in mostrar.columns:
                     if mostrar[col].dtype == bool:
@@ -620,8 +1167,9 @@ def escrever_excel(abas, caminho, formatos=None, legivel=False):
             ws.freeze_panes(1, 0)
             if len(df):
                 ws.autofilter(0, 0, len(df), max(len(df.columns) - 1, 0))
-                for i in range(2, len(df) + 1, 2):
-                    ws.set_row(i, None, zebra)
+                if len(df) <= 100_000:  # zebra linha a linha não escala p/ 1M
+                    for i in range(2, len(df) + 1, 2):
+                        ws.set_row(i, None, zebra)
             for j, col in enumerate(df.columns):
                 ws.write(0, j, _legivel(str(col)) if legivel else str(col), cabecalho)
                 amostra = df[col].dropna().astype(str).head(500)
@@ -645,15 +1193,45 @@ def gravar_json_relatorio(df, formatos, r, caminho):
     caminho.write_text(json.dumps(conteudo, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def gravar_parquet(df, pasta, nome):
-    """Parquet: um arquivo por tabela (rápido, tipado, é o que o Power BI e o PySpark leem)."""
+def gravar_parquet(df, pasta, nome, particoes=None):
+    """Parquet: um arquivo por tabela — ou dataset particionado Hive
+    (``nome/coluna=valor/dados.parquet``) quando a chave de partição
+    é declarada em modelo.particoes, para leitura com poda."""
+    if Path(str(nome)).name != str(nome) or ".." in str(nome):
+        raise ValueError(f"nome de tabela inválido para arquivo: {nome!r}")
     pasta.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(pasta / f"{nome}.parquet", index=False)
+    if particoes:
+        from motor_lake.particoes import gravar_particionado
+        return gravar_particionado(df, pasta, nome, particoes)
+    try:
+        df.to_parquet(pasta / f"{nome}.parquet", index=False)
+    except Exception:  # noqa: BLE001 - tipo misto vira texto, não erro cru
+        # coluna object com int+texto (schema evolution da origem) fazia o
+        # pyarrow derrubar a publicação com ArrowInvalid cru; a coluna
+        # problemática sai como texto JSON-estável e o resto tipado
+        seguro = df.copy()
+        for coluna in seguro.columns:
+            if seguro[coluna].dtype == object:
+                seguro[coluna] = seguro[coluna].map(
+                    lambda v: v if v is None or isinstance(v, str) else
+                    __import__("json").dumps(v, ensure_ascii=False,
+                                              default=str)
+                    if isinstance(v, (dict, list, tuple, set)) else str(v))
+        seguro.to_parquet(pasta / f"{nome}.parquet", index=False)
 
 
 def abas_que_cabem(tabelas):
-    """Excel tem limite de ~1 milhão de linhas por aba: o que não cabe fica só no Parquet."""
-    return {n: df for n, df in tabelas.items() if len(df) <= LIMITE_LINHAS_EXCEL}
+    """Excel tem limite de ~1 milhão de linhas por aba: o que não cabe fica
+    só no Parquet — e a aba leia_me avisa, para a tabela não sumir em
+    silêncio de quem abre o arquivo."""
+    cabem = {n: df for n, df in tabelas.items() if len(df) <= LIMITE_LINHAS_EXCEL}
+    fora = [n for n, df in tabelas.items() if len(df) > LIMITE_LINHAS_EXCEL]
+    if fora:
+        cabem = {"leia_me": pd.DataFrame({"aviso": [
+            f"A tabela '{n}' tem {len(tabelas[n]):,} linhas e passa do limite "
+            "do Excel: ela está completa no arquivo .parquet de mesmo nome, "
+            "nesta pasta.".replace(",", ".") for n in fora]}), **cabem}
+    return cabem
 
 
 def ordenar_relatorio(df, r, formatos):
@@ -727,11 +1305,15 @@ def _tentar(acao, tentativas=6, espera=0.5):
     No Windows, o OneDrive, o antivírus e o próprio Explorador seguram arquivos por instantes.
     Em vez de falhar na 1ª tentativa, espera um pouco e tenta de novo (até ~3 segundos).
     """
+    # além de PermissionError (arquivo travado no Windows), rede/latência
+    # devolve ESTALE/EBUSY/EAGAIN/ETIMEDOUT por instantes
+    transitorios = {errno.EACCES, errno.EPERM, errno.EBUSY, errno.EAGAIN,
+                    getattr(errno, "ESTALE", 116), errno.ETIMEDOUT}
     for n in range(tentativas):
         try:
             return acao()
-        except PermissionError:
-            if n == tentativas - 1:
+        except OSError as erro:
+            if erro.errno not in transitorios or n == tentativas - 1:
                 raise
             time.sleep(espera)
 
@@ -759,7 +1341,9 @@ def _arquivos_abertos(pasta):
     """Arquivos que outro programa está usando (ex.: o Excel com o relatório aberto)."""
     abertos = []
     for arquivo in Path(pasta).rglob("*"):
-        if arquivo.is_file():
+        if arquivo.is_symlink():
+            continue  # renomear a pasta não toca o alvo; abrir criaria arquivo fora
+        if arquivo.is_file() and arquivo.stat().st_mode & stat.S_IWRITE:
             try:
                 with open(arquivo, "a"):
                     pass
@@ -780,13 +1364,21 @@ def publicar(temporaria, destino):
     4. Apaga o <pasta>.antigo; se algo ainda o segurar, ele fica e é apagado na próxima vez.
     """
     temporaria, destino = Path(temporaria), Path(destino)
-    destino.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        destino.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as erro:
+        raise PastaEmUso(f"não consegui criar/acessar {destino.parent} ({erro}). "
+                         "Confira a permissão da pasta do lake e rode de novo.") from erro
     antigo = destino.with_name(destino.name + ".antigo")
     if antigo.exists() and not destino.exists():
         # Rodada anterior morreu no meio da troca: o .antigo é a ÚNICA cópia
         # publicada. Restaura antes de qualquer coisa — nunca apaga.
         os.replace(antigo, destino)
-    elif antigo.exists() and not apagar_pasta(antigo):
+    if not temporaria.is_dir():
+        raise PastaEmUso(f"não publiquei: a pasta nova {temporaria} não existe "
+                         "(a rodada morreu antes de montar a versão). "
+                         "A versão anterior continua no lugar; rode de novo.")
+    if antigo.exists() and not apagar_pasta(antigo):
         raise PastaEmUso(f"não consegui limpar a versão antiga {antigo}; feche o que estiver usando a pasta e rode de novo.")
     if destino.exists():
         abertos = _arquivos_abertos(destino)
@@ -799,9 +1391,22 @@ def publicar(temporaria, destino):
         except PermissionError:
             _trocar_conteudo(temporaria, destino)
             return
+    # Temporária em outro disco/filesystem (lake em rede, temporário local):
+    # shutil.move copiaria arquivo a arquivo direto para o destino e uma
+    # queda no meio deixaria o destino parcial — e a rodada seguinte
+    # apagaria o .antigo, a única cópia boa. Copia primeiro para uma pasta
+    # irmã do destino (mesmo filesystem) e só então troca com rename.
+    entrada = temporaria
+    staging = None
     try:
-        _tentar(lambda: shutil.move(str(temporaria), str(destino)))
+        if temporaria.stat().st_dev != destino.parent.stat().st_dev:
+            staging = destino.parent / f".tmp_publicar_{destino.name}_{uuid.uuid4().hex[:8]}"
+            shutil.copytree(temporaria, staging)
+            entrada = staging
+        _tentar(lambda: os.replace(entrada, destino))
     except OSError as erro:
+        if staging is not None and staging.exists():
+            apagar_pasta(staging)
         # a nova não entrou: a anterior volta para o lugar (nunca fica sem nenhuma versão publicada)
         if antigo.exists() and not destino.exists():
             os.replace(antigo, destino)
@@ -940,30 +1545,129 @@ def _duplicadas_df(duplicadas, projeto, sensiveis):
     return pd.concat(partes, ignore_index=True) if partes else pd.DataFrame()
 
 
+def _inicio_do_processo(pid):
+    """Instante de nascimento do processo (Linux /proc), p/ distinguir o
+    dono da trava de um pid reciclado por outro programa qualquer."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        return stat.rsplit(")", 1)[1].split()[19]  # campo 22: starttime
+    except (OSError, IndexError):
+        return None
+
+
+def _trava_abandonada(trava):
+    """Trava de rodada morta: mesmo computador e pid que não existe mais
+    (ou pid reciclado: o processo vivo nasceu depois da trava), ou
+    esquecida há mais de 6h (outro computador/rede: só o tempo decide)."""
+    try:
+        conteudo = trava.read_text(encoding="utf-8", errors="replace")
+        idade_h = (time.time() - trava.stat().st_mtime) / 3600
+    except OSError:
+        return True
+    if not conteudo.strip():
+        return True  # arquivo de trava livre (rodada anterior terminou)
+    campos = dict(parte.split("=", 1) for parte in conteudo.split() if "=" in parte)
+    if campos.get("host") == socket.gethostname() and campos.get("pid", "").isdigit():
+        pid = int(campos["pid"])
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True   # processo morreu (kill/queda): não esperar 6h
+        except PermissionError:
+            return False  # existe, é de outro usuário
+        except OSError:
+            pass
+        else:
+            # pid vivo, mas é OUTRO processo (reciclado): a trava é órfã
+            gravado = campos.get("inicio_proc")
+            atual = _inicio_do_processo(pid)
+            if gravado and atual and gravado != atual:
+                return True
+            return idade_h >= 6
+    return idade_h >= 6
+
+
+def _travar_fd(fd) -> bool:
+    """Trava exclusiva não-bloqueante do sistema operacional (flock no
+    Linux/macOS, msvcrt no Windows). O kernel solta sozinho quando o
+    processo morre — sem corrida de recuperação nem espera de 6h.
+    Sem mecanismo disponível: devolve True e vale a checagem de conteúdo."""
+    try:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except ImportError:
+        pass
+    except OSError:
+        return False
+    try:
+        import msvcrt
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        return True
+    except ImportError:
+        return True
+    except OSError:
+        return False
+
+
+def _destravar_fd(fd):
+    try:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return
+    except (ImportError, OSError):
+        pass
+    try:
+        import msvcrt
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    except (ImportError, OSError):
+        pass
+
+
 def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, raiz_projeto=RAIZ_PROJETO):
     """Rodada com trava por projeto: duas rodadas do mesmo projeto ao mesmo
     tempo se atropelariam (temporário, publicação, diário). A segunda para
     com mensagem clara; projetos diferentes rodam em paralelo sem problema.
-    Trava esquecida por rodada morta há mais de 6h é considerada abandonada."""
+    Trava de processo morto (mesmo computador) é recuperada na hora; trava
+    esquecida há mais de 6h também."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", str(nome)) or ".." in str(nome):
         raise ValueError(f"nome de projeto inválido: {nome!r} (sem '/' nem '..')")
     raiz = Path(raiz_lake)
+    # Migra o lake antigo ANTES de criar 5_controle para a trava: criar a
+    # pasta nova primeiro fazia _controle (com o diário antigo) ficar
+    # órfão e o histórico sumir no upgrade.
+    migrar_pastas_antigas(raiz)
     pasta_controle = raiz / CONTROLE
     pasta_controle.mkdir(parents=True, exist_ok=True)
     trava = pasta_controle / f".trava_{nome}.lock"
+    token = uuid.uuid4().hex
+    # A trava é do sistema operacional (flock), segurada o tempo todo: quem
+    # morre solta sozinho e não há corrida de recuperação (a recuperação
+    # antiga por renomeação podia mover a trava NOVA de outra rodada e
+    # deixar duas rodadas do mesmo projeto ao mesmo tempo). O arquivo fica
+    # no lugar entre rodadas — apagá-lo reabriria a corrida do inode.
+    fd = os.open(trava, os.O_CREAT | os.O_RDWR)
+    if not _travar_fd(fd):
+        os.close(fd)
+        raise PastaEmUso(
+            f"já existe uma rodada de '{nome}' em andamento (trava em {trava}). "
+            "Espere terminar e rode de novo; nada foi mexido.")
     try:
-        fd = os.open(trava, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        idade_h = (time.time() - trava.stat().st_mtime) / 3600
-        if idade_h < 6:
+        if not _trava_abandonada(trava):
+            # trava legada (versão antiga, sem flock) de processo vivo
             raise PastaEmUso(
                 f"já existe uma rodada de '{nome}' em andamento (trava em {trava}). "
-                "Espere terminar e rode de novo; nada foi mexido.") from None
-        trava.unlink(missing_ok=True)  # rodada morta há muito tempo: destrava
-        fd = os.open(trava, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    try:
-        os.write(fd, f"pid={os.getpid()} inicio={datetime.now().isoformat()}".encode())
-        os.close(fd)
+                "Espere terminar e rode de novo; nada foi mexido.")
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, f"pid={os.getpid()} host={socket.gethostname()} token={token} "
+                     f"inicio_proc={_inicio_do_processo(os.getpid()) or ''} "
+                     f"inicio={datetime.now().isoformat()}".encode())
+        # temporários de rodadas mortas do MESMO projeto (sob a trava, seguro)
+        for resto in raiz.glob(f".tmp_{nome}_*"):
+            if resto.is_dir() and not resto.is_symlink():
+                apagar_pasta(resto)
         return _processar_sem_trava(nome, raiz_lake, arquivo_config, raiz_projeto)
     except OSError as erro:
         if erro.errno == errno.ENOSPC:
@@ -972,41 +1676,70 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
                 "a versão publicada anterior continua no lugar.") from erro
         raise
     finally:
-        trava.unlink(missing_ok=True)
-
+        # limpa o conteúdo ainda sob a trava (arquivo vazio = livre) e solta;
+        # só a própria: se o conteúdo não é o nosso token, não mexe
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            if f"token={token}".encode() in os.read(fd, 4096):
+                os.ftruncate(fd, 0)
+        except OSError:
+            pass
+        _destravar_fd(fd)
+        os.close(fd)
+        for velha in pasta_controle.glob(f".trava_{nome}.*.velha"):
+            velha.unlink(missing_ok=True)
 
 def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, raiz_projeto=RAIZ_PROJETO):
     inicio = time.time()
     raiz = Path(raiz_lake)
     # lake de antes da numeração: bronze -> 1_bronze... Se não deu para renomear, PARA: gravar agora
     # espalharia a mesma camada em duas pastas (ex.: gold antigo e 3_gold novo)
-    erros_migracao = [m for m in migrar_pastas_antigas(raiz) if m.startswith("[ERRO]")]
+    mensagens_migracao = migrar_pastas_antigas(raiz)
+    erros_migracao = [m for m in mensagens_migracao if m.startswith("[ERRO]")]
     if erros_migracao:
         raise PastaEmUso(erros_migracao[0])
+    avisos_migracao = [m for m in mensagens_migracao if m.startswith("[AVISO]")]
     projetos = cfg.carregar(arquivo_config)
     if nome not in projetos:
         raise KeyError(f"Projeto '{nome}' não existe em {arquivo_config}. Projetos: {', '.join(projetos)}")
     projeto = projetos[nome]
+    cfg.definir_moeda_atual(projeto)  # regional.moeda vale para toda a rodada
     linhas, repetidas = cfg.linhas_do_arquivo(arquivo_config)     # para cada erro dizer a linha do YAML
     problemas = cfg.verificar(nome, projeto, raiz_projeto, linhas, repetidas)
     if problemas:
         return _registrar_execucao(raiz, {"projeto": nome, "publicado": False, "erros_de_configuracao": problemas,
+                                          "avisos_migracao": avisos_migracao,
                                           "segundos": round(time.time() - inicio, 1)})
 
     pasta_bronze = raiz / BRONZE / nome
+    pasta_bronze.mkdir(parents=True, exist_ok=True)
+    # Fontes de sistema (API/banco): a esteira busca sozinha e grava a foto
+    # no Bronze antes de ler. Sem isto, projeto só de fonte caía em "sem
+    # planilhas" e projeto misto lia foto velha em silêncio. Fonte fora do
+    # ar NÃO publica com dado velho: para aqui, nomeando a fonte, e a foto
+    # anterior continua no Bronze para a próxima rodada.
+    from motor_lake.fontes_sistema import ErroFonteSistema, extrair_fontes
+    try:
+        registros_fontes = extrair_fontes(projeto, pasta_bronze, raiz_projeto)
+    except ErroFonteSistema as erro:
+        return _registrar_execucao(raiz, {"projeto": nome, "publicado": False,
+                                          "erros_de_execucao": [str(erro)],
+                                          "avisos_migracao": avisos_migracao,
+                                          "segundos": round(time.time() - inicio, 1)})
     # pasta que não existe OU que existe sem nenhuma planilha que as tabelas leiam (ex.: recém-criada
     # pelo 'criar'): é "ainda não chegou nada", não um erro de validação
-    if not pasta_bronze.exists() or not _tem_planilha(pasta_bronze, projeto["tabelas"]):
-        pasta_bronze.mkdir(parents=True, exist_ok=True)
+    if not _tem_planilha(pasta_bronze, projeto["tabelas"]):
         return _registrar_execucao(raiz, {"projeto": nome, "publicado": False, "sem_planilhas": str(pasta_bronze),
+                                          "avisos_migracao": avisos_migracao,
                                           "segundos": round(time.time() - inicio, 1)})
 
     resultado = {"projeto": nome, "tabelas": {}, "validacoes": [],
+                 "avisos_migracao": avisos_migracao, "fontes": registros_fontes,
                  "bronze": conferir_bronze(pasta_bronze, projeto["tabelas"])}
     silver, quarentenas, duplicadas, qualidade, de_paras, erros_detalhados = {}, {}, {}, [], [], []
     for nt, t in projeto["tabelas"].items():
         bruto, leitura = ler_tabela(pasta_bronze, nt, t)
-        s, q, dup, resumo, qual, dp, erros = tratar_tabela(bruto, t)
+        s, q, dup, resumo, qual, dp, erros = tratar_tabela(bruto, t, cfg.regional(projeto))
         silver[nt], quarentenas[nt], duplicadas[nt] = s, q, dup
         qualidade += [{"tabela": nt, **x} for x in qual]
         de_paras += [{"tabela": nt, **x} for x in dp]
@@ -1092,6 +1825,12 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
                   f"limite {limite:g}%; achado {pct:g}%)"), faltam, pct <= limite))
     for nf, f in fatos_cfg.items():
         fatos[nf], info = construir_fato(nf, f, silver, dims_cfg, dims)
+        # turnos declarados: turno + data operacional (madrugada do
+        # turno da noite pertence ao dia em que o turno começou)
+        from motor_lake.turnos import aplicar_no_fato, turnos_declarados
+        cfg_turnos = turnos_declarados(projeto)
+        if cfg_turnos:
+            fatos[nf] = aplicar_no_fato(fatos[nf], cfg_turnos)
         grao = cfg._lista(f["grao"])
         repetidos = int(fatos[nf].duplicated(subset=grao).sum())
         resultado["validacoes"] += [
@@ -1117,9 +1856,35 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
                 resultado["validacoes"].append((f"gold: soma de {nf}.{m} igual à do silver", round(diferenca, 2),
                                                 diferenca < 0.01))
 
+    # calendário cobre também as datas de papel: entrega em janeiro do ano
+    # seguinte com pedidos até dezembro cairia no membro vazio do calendário
     series_de_datas = [fatos[nf]["data"] for nf in fatos if "data" in fatos[nf]]
+    for nf, f in fatos_cfg.items():
+        for papel in cfg._lista(f.get("datas_papel")):
+            if nf in fatos and papel in fatos[nf]:
+                series_de_datas.append(fatos[nf][papel])
     datas = pd.concat(series_de_datas, ignore_index=True) if series_de_datas else []  # projeto sem data: sem calendário
-    calendario, _ponte = construir_calendario(datas, cfg.carregar_eventos(projeto, raiz_projeto))
+    from motor_lake.calendario_fiscal import declarado as _fiscal_declarado
+    from motor_lake.calendario_operacional import \
+        declarado as _operacional_declarado
+    from motor_lake.turnos import turnos_declarados as _turnos_decl
+    from motor_lake.semana_trabalho import (
+        compostas_declaradas as _compostas_decl,
+        declarado as _semana_decl,
+        equipes_declaradas as _equipes_decl,
+        semanas_regionais_declaradas as _semanas_reg_decl)
+    calendario, _ponte = construir_calendario(
+        datas, cfg.carregar_eventos(projeto, raiz_projeto),
+        cfg.regional(projeto).get("idioma"),
+        fiscal=_fiscal_declarado(projeto),
+        regionais=cfg.carregar_eventos_regionais(projeto,
+                                                 raiz_projeto),
+        turnos=_turnos_decl(projeto),
+        operacional=_operacional_declarado(projeto),
+        semana_trabalho=_semana_decl(projeto),
+        semanas_regionais=_semanas_reg_decl(projeto),
+        equipes=_equipes_decl(projeto),
+        compostas=_compostas_decl(projeto))
 
     relatorios = {}
     for nr, r in (projeto.get("relatorios") or {}).items():
@@ -1139,6 +1904,11 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
         # LGPD: mascaramento opcional declarado no projeto, só nas cópias
         # publicadas (fatos/relatórios já foram calculados com o dado íntegro).
         sensiveis = colunas_sensiveis(projeto)
+        # de-para de padronização de coluna sensível mostraria o nome inteiro
+        de_paras = [{**x,
+                     "como_chegou": mascarar_valor(x["como_chegou"], sensiveis.get(x["coluna"])),
+                     "padronizado": mascarar_valor(x["padronizado"], sensiveis.get(x["coluna"]))}
+                    if x.get("coluna") in sensiveis else x for x in de_paras]
         silver_pub = mascarar_tabelas(silver, sensiveis)
         quarentenas_pub = mascarar_tabelas(quarentenas, sensiveis)
         dims_pub = mascarar_tabelas(dims, sensiveis)
@@ -1173,8 +1943,16 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
         # GOLD: star schema em Parquet (uma tabela por arquivo) + UM Excel com uma aba por tabela
         (tmp / "gold").mkdir(parents=True, exist_ok=True)   # projeto só com tabelas (sem modelo) também tem gold
         modelo = {**dims_pub, **({"dim_calendario": calendario} if len(calendario) else {}), **fatos_pub}
+        from motor_lake.particoes import particoes_declaradas
+        particoes_modelo = particoes_declaradas(projeto)
+        info_particoes = {}
         for nm, df in modelo.items():
-            gravar_parquet(df, tmp / "gold" / "modelo", nm)
+            info = gravar_parquet(df, tmp / "gold" / "modelo", nm,
+                                  particoes=particoes_modelo.get(nm))
+            if info:
+                info_particoes[nm] = info
+        if info_particoes:
+            resultado["particoes"] = info_particoes
         escrever_livro_modelo(dims_pub, fatos_pub, calendario, projeto, tmp / "gold" / f"{nome}_modelo.xlsx")
         # relatórios: UM Excel (índice + uma aba cada) e os JSON que o painel web lê
         relatorios = {nr: (ordenar_relatorio(df, projeto["relatorios"][nr], f), f) for nr, (df, f) in relatorios.items()}
@@ -1254,6 +2032,253 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
                                    qualidade_ctx)
         except OSError as erro_auditoria:
             resultado["aviso_auditoria"] = str(erro_auditoria)
+        # espelho na nuvem declarado (DATALAKE_NUVEM): sobe silver+gold
+        # publicados como versão nova; falha não desfaz a publicação local,
+        # mas aparece nomeada (nunca "achei que estava na nuvem")
+        try:
+            from motor_lake.nuvem import (destino_do_projeto, destino_nuvem,
+                                          destino_replica,
+                                          destinos_regioes,
+                                          publicar_com_regioes,
+                                          publicar_com_replica,
+                                          publicar_com_replicacao_objetos,
+                                          destino_replicacao_objetos,
+                                          replicacao_objetos_declarada,
+                                          publicar_com_bidirecional,
+                                          publicar_com_bidirecional_regioes,
+                                          destinos_bidirecional_regioes,
+                                          destino_replicacao_bidirecional,
+                                          replicacao_bidirecional_declarada,
+                                          publicar_na_nuvem,
+                                          regiao_primaria,
+                                          regioes_declaradas,
+                                          replicacao_declarada)
+            destino = destino_nuvem()
+            from motor_lake.criptografia import criptografia_do_espelho
+            cripto_espelho = criptografia_do_espelho(projeto)
+            from motor_lake.retencao_legal import \
+                retencao_legal_do_espelho
+            trava_espelho = retencao_legal_do_espelho(projeto)
+            from motor_lake.arquivamento import \
+                arquivamento_do_espelho
+            frio_espelho = arquivamento_do_espelho(projeto)
+            from motor_lake.assinatura import assinatura_do_espelho
+            assinatura_espelho = assinatura_do_espelho(projeto)
+            if destino is None and assinatura_espelho:
+                resultado["aviso_nuvem"] = (
+                    "assinatura do manifesto declarada, mas "
+                    "DATALAKE_NUVEM não está definido no .env: nada "
+                    "foi espelhado nem assinado na nuvem nesta "
+                    "rodada")
+            if destino is None and trava_espelho:
+                resultado["aviso_nuvem"] = (
+                    "retenção legal do espelho declarada "
+                    f"({trava_espelho.get('modo') or 'legal_hold'}), "
+                    "mas DATALAKE_NUVEM não está definido no .env: "
+                    "nada foi espelhado nem travado na nuvem nesta "
+                    "rodada")
+            if destino is None and cripto_espelho:
+                # declarado mas espelho desligado: não finge que protege
+                resultado["aviso_nuvem"] = (
+                    "criptografia do espelho declarada "
+                    f"({cripto_espelho.get('modo')}), mas DATALAKE_NUVEM "
+                    "não está definido no .env: nada foi espelhado nem "
+                    "criptografado na nuvem nesta rodada")
+            if destino is None and frio_espelho:
+                resultado["aviso_nuvem"] = (
+                    "arquivamento do espelho declarado (classe "
+                    f"{frio_espelho.get('classe')}), mas "
+                    "DATALAKE_NUVEM não está definido no .env: nada "
+                    "foi espelhado nem arquivado na nuvem nesta "
+                    "rodada")
+            from motor_lake.compaction import \
+                compaction_espelho_declarada as _comp_esp
+            if destino is None and _comp_esp(projeto):
+                resultado["aviso_nuvem"] = (
+                    "compaction do espelho declarada, mas "
+                    "DATALAKE_NUVEM não está definido no .env: "
+                    "nenhum arquivo pequeno foi consolidado "
+                    "nesta rodada")
+            from motor_lake.vacuum import vacuum_declarado as _vac
+            if destino is None and _vac(projeto):
+                resultado["aviso_nuvem"] = (
+                    "vacuum de versões antigas declarado, mas "
+                    "DATALAKE_NUVEM não está definido no .env: "
+                    "nenhuma versão antiga foi limpa nesta rodada")
+            replicacao = replicacao_declarada(projeto)
+            regioes = regioes_declaradas(projeto)
+            replicacao_obj = replicacao_objetos_declarada(projeto)
+            replicacao_bi = replicacao_bidirecional_declarada(projeto)
+            if destino is None and replicacao_obj:
+                resultado["aviso_nuvem"] = (
+                    "replicação de objetos entre buckets declarada, "
+                    "mas DATALAKE_NUVEM não está definido no .env: "
+                    "sem espelho primário não há objetos para copiar "
+                    "nesta rodada")
+            if destino is None and replicacao_bi:
+                resultado["aviso_nuvem"] = (
+                    "replicação bidirecional declarada, mas "
+                    "DATALAKE_NUVEM não está definido no .env: "
+                    "sem espelho primário não há lado para "
+                    "sincronizar nesta rodada")
+            if destino is None and regioes:
+                resultado["aviso_nuvem"] = (
+                    "replicação entre regiões declarada, mas "
+                    "DATALAKE_NUVEM não está definido no .env: "
+                    "sem espelho primário não há foto para "
+                    "replicar nesta rodada")
+            if destino is None and replicacao:
+                resultado["aviso_nuvem"] = (
+                    "replicação entre buckets declarada, mas "
+                    "DATALAKE_NUVEM não está definido no .env: "
+                    "sem espelho primário não há foto para "
+                    "replicar nesta rodada")
+            if destino is not None:
+                # subprefixo por projeto: dois projetos no mesmo
+                # DATALAKE_NUVEM dividiam manifesto e um apagava o
+                # espelho do outro na limpeza
+                destino = destino_do_projeto(destino, nome)
+                if regiao_primaria(projeto):
+                    destino["regiao"] = regiao_primaria(projeto)
+                from motor_lake.retencao import retencao_declarada
+                from motor_lake.compaction import \
+                    compaction_espelho_declarada
+                from motor_lake.vacuum import vacuum_declarado
+                vacuum_espelho = vacuum_declarado(projeto)
+                opcoes_nuvem = dict(
+                    manter_versoes=max(
+                        retencao_declarada(projeto).get(
+                            "versoes_nuvem", 2),
+                        (vacuum_espelho or {}).get(
+                            "manter_versoes", 2)),
+                    vacuum=vacuum_espelho,
+                    compaction=compaction_espelho_declarada(
+                        projeto),
+                    criptografia=cripto_espelho,
+                    retencao_legal=trava_espelho,
+                    arquivamento=frio_espelho,
+                    assinatura=assinatura_espelho)
+                if regioes:
+                    # regiões declaradas: mesma foto em cada uma,
+                    # falha parcial e atraso nomeados por região,
+                    # origem nunca apagada para compensar
+                    resultado["nuvem"] = publicar_com_regioes(
+                        {SILVER: raiz / SILVER / nome,
+                         GOLD: raiz / GOLD / nome},
+                        destino,
+                        destinos_regioes(projeto, nome),
+                        **opcoes_nuvem)
+                elif replicacao_obj:
+                    # cópia objeto a objeto para o outro bucket,
+                    # preservando retenção legal; falha parcial
+                    # nomeada, origem nunca apagada
+                    destino_obj = destino_replicacao_objetos(
+                        projeto, nome)
+                    resultado["nuvem"] = \
+                        publicar_com_replicacao_objetos(
+                            {SILVER: raiz / SILVER / nome,
+                             GOLD: raiz / GOLD / nome},
+                            destino, destino_obj, **opcoes_nuvem)
+                    if destino_obj is None:
+                        variavel = replicacao_obj.get(
+                            "destino_env") or "DATALAKE_NUVEM_OBJETOS"
+                        resultado["nuvem"]["replicacao_objetos"] = {
+                            "estado": "nao_configurada",
+                            "aviso": (
+                                "replicação de objetos declarada, "
+                                f"mas a variável {variavel} não está "
+                                "no .env: a foto subiu só no espelho "
+                                "primário, sem cópia no bucket de "
+                                "destino")}
+                elif replicacao_bi and replicacao_bi.get("regioes"):
+                    # bidirecional entre regiões: publica no
+                    # primário e sincroniza com cada região pela
+                    # resolução declarada, com conflito/atraso/
+                    # falha nomeados por região
+                    resultado["nuvem"] = \
+                        publicar_com_bidirecional_regioes(
+                            {SILVER: raiz / SILVER / nome,
+                             GOLD: raiz / GOLD / nome},
+                            destino,
+                            destinos_bidirecional_regioes(
+                                projeto, nome),
+                            resolucao=replicacao_bi.get("resolucao")
+                            or "manual", **opcoes_nuvem)
+                elif replicacao_bi:
+                    # sincroniza os dois lados com a resolução de
+                    # conflito declarada; perdedor preservado,
+                    # nada apagado de nenhum lado
+                    outro_bi = destino_replicacao_bidirecional(
+                        projeto, nome)
+                    resultado["nuvem"] = publicar_com_bidirecional(
+                        {SILVER: raiz / SILVER / nome,
+                         GOLD: raiz / GOLD / nome},
+                        destino, outro_bi,
+                        resolucao=replicacao_bi.get("resolucao")
+                        or "manual",
+                        criptografia_outro=replicacao_bi.get(
+                            "criptografia"),
+                        arquivamento_outro=replicacao_bi.get(
+                            "arquivamento"),
+                        vacuum_outro=replicacao_bi.get(
+                            "vacuum"),
+                        compaction_outro=replicacao_bi.get(
+                            "compaction"),
+                        assinatura_outro=replicacao_bi.get(
+                            "assinatura"), **opcoes_nuvem)
+                    if outro_bi is None:
+                        variavel = replicacao_bi.get(
+                            "destino_env") \
+                            or "DATALAKE_NUVEM_BIDIRECIONAL"
+                        resultado["nuvem"][
+                            "replicacao_bidirecional"] = {
+                            "estado": "nao_configurada",
+                            "aviso": (
+                                "replicação bidirecional "
+                                "declarada, mas a variável "
+                                f"{variavel} não está no .env: a "
+                                "foto subiu só no espelho "
+                                "primário, sem sincronizar o "
+                                "outro lado")}
+                elif replicacao:
+                    # destino secundário declarado: mesma foto nos
+                    # dois buckets, falha parcial nomeada, origem
+                    # nunca apagada para compensar a réplica
+                    secundaria = destino_replica(projeto, nome)
+                    resultado["nuvem"] = publicar_com_replica(
+                        {SILVER: raiz / SILVER / nome,
+                         GOLD: raiz / GOLD / nome},
+                        destino, secundaria, **opcoes_nuvem)
+                    if secundaria is None:
+                        variavel = replicacao.get("destino_env") or \
+                            "DATALAKE_NUVEM_REPLICA"
+                        resultado["nuvem"]["replicacao"] = {
+                            "estado": "nao_configurada",
+                            "aviso": (
+                                "replicação declarada, mas a "
+                                f"variável {variavel} não está no "
+                                ".env: a foto subiu só no espelho "
+                                "primário, sem cópia no bucket "
+                                "secundário")}
+                else:
+                    resultado["nuvem"] = publicar_na_nuvem(
+                        {SILVER: raiz / SILVER / nome,
+                         GOLD: raiz / GOLD / nome},
+                        destino, **opcoes_nuvem)
+        except Exception as erro_nuvem:  # noqa: BLE001 - vira aviso nomeado
+            resultado["aviso_nuvem"] = str(erro_nuvem)
+        # retenção/limpeza declarada: só apaga o declarado (foto
+        # acumulada vencida, versão do espelho além da retenção),
+        # nunca o rollback, e audita em 5_controle/limpeza.jsonl
+        try:
+            from motor_lake.retencao import aplicar_retencao
+            registro_retencao = aplicar_retencao(
+                nome, projeto, pasta_bronze, raiz / CONTROLE,
+                resultado_nuvem=resultado.get("nuvem"))
+            if registro_retencao:
+                resultado["retencao"] = registro_retencao
+        except Exception as erro_retencao:  # noqa: BLE001 - aviso nomeado
+            resultado["aviso_retencao"] = str(erro_retencao)
     else:
         # Não publicou: erros e governança vão para a pasta de controle, para a
         # linha rejeitada continuar contada e rastreável mesmo sem publicação.
@@ -1336,11 +2361,20 @@ def _registrar_execucao(raiz, r):
                 cabecalho = f.readline().strip().split(";")
             if cabecalho != COLUNAS_CONTROLE:      # diário do formato antigo (sem 'motivo'): guarda e começa outro
                 arquivo.rename(pasta / f"execucoes_ate_{datetime.now():%Y%m%d_%H%M%S}.csv")
-        linha.to_csv(arquivo, mode="a", header=not arquivo.exists(), index=False, sep=";", encoding="utf-8-sig")
+        prefixo = ""
+        if arquivo.exists() and arquivo.stat().st_size:
+            with open(arquivo, "rb") as f:
+                f.seek(-1, 2)
+                prefixo = "" if f.read() == b"\n" else "\n"  # não cola na linha truncada
+        with open(arquivo, "a", encoding="utf-8-sig", newline="") as f:
+            if prefixo:
+                f.write(prefixo)
+            linha.to_csv(f, header=not arquivo.exists() or arquivo.stat().st_size == 0,
+                         index=False, sep=";")
 
     try:
         _tentar(gravar)
-    except PermissionError:
+    except OSError:  # aberto no Excel, disco cheio...: avisa, não desfaz a publicação
         # o diário aberto no Excel não pode desfazer nem esconder uma publicação que já aconteceu: só avisa
         r["aviso_controle"] = (f"o diário {arquivo} está aberto em outro programa (Excel?): esta rodada não "
                                "foi anotada nele. Feche o arquivo; as próximas rodadas são anotadas normalmente.")

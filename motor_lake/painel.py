@@ -1,10 +1,10 @@
 """Gerador do painel web (copia painel.html/indice.html e monta manifesto.json + paineis.json)."""
+import html
 import json
-import shutil
 from datetime import datetime
 from pathlib import Path
 
-from motor_lake.caminhos import GOLD, PAINEL
+from motor_lake.caminhos import GOLD, PAINEL, copiar_atomico, escrever_texto_atomico
 
 TEMPLATES = Path(__file__).resolve().parent / "templates"
 
@@ -49,22 +49,22 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
     pasta_dados = pasta_dest / "dados"
     pasta_dados.mkdir(parents=True, exist_ok=True)
 
-    shutil.copy2(TEMPLATES / "painel.html", pasta_dest / "index.html")
+    copiar_atomico(TEMPLATES / "painel.html", pasta_dest / "index.html")
 
     star_src = pasta_gold / f"{nome}_star_schema.html"
     guia_src = pasta_gold / f"{nome}_guia_modelagem.html"
     star_rel = None
     if star_src.exists():
-        shutil.copy2(star_src, pasta_dest / star_src.name)
+        copiar_atomico(star_src, pasta_dest / star_src.name)
         star_rel = star_src.name
     elif guia_src.exists():
-        shutil.copy2(guia_src, pasta_dest / guia_src.name)
+        copiar_atomico(guia_src, pasta_dest / guia_src.name)
         star_rel = guia_src.name
 
     fluxo_src = pasta_p_gold / "_fluxo.json"
     fluxo_rel = None
     if fluxo_src.exists():
-        shutil.copy2(fluxo_src, pasta_dados / "_fluxo.json")
+        copiar_atomico(fluxo_src, pasta_dados / "_fluxo.json")
         fluxo_rel = "dados/_fluxo.json"
 
     kpis = []
@@ -76,7 +76,7 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
         arq_src = pasta_p_gold / f"{nr}.json"
         if not arq_src.exists():
             continue
-        shutil.copy2(arq_src, pasta_dados / f"{nr}.json")
+        copiar_atomico(arq_src, pasta_dados / f"{nr}.json")
         raw = json.loads(arq_src.read_text(encoding="utf-8"))
         por = raw.get("agrupar_por") or []
 
@@ -110,7 +110,7 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
                 "titulo": r_cfg.get("titulo") or titulo_legivel(nr),
                 "descricao": r_cfg.get("descricao") or "",
                 "arquivo": f"dados/{nr}.json",
-                "cor": r_cfg.get("cor") or ("#1F6FB2" if not camadas_mapa else "#E07B39"),
+                "cor": r_cfg.get("cor") or ("#1F6FB2" if not camadas_mapa else "#B85518"),
                 "estilo": "bolha" if not camadas_mapa else "anel",
                 "lat": "latitude",
                 "lon": "longitude",
@@ -140,8 +140,9 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
         })
 
     manifesto = {
+        "versao_formato": 1,
         "projeto": nome,
-        "titulo": titulo_legivel(nome),
+        "titulo": projeto.get("nome_exibicao") or titulo_legivel(nome),
         "descricao": projeto.get("descricao") or "",
         "gerado_em": datetime.now().strftime("%d/%m/%Y %H:%M"),
         "zonas": projeto.get("zonas"),
@@ -154,7 +155,23 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
         "titulo_modelagem": projeto.get("titulo_modelagem"),
         "descricao_modelagem": projeto.get("descricao_modelagem"),
     }
-    (pasta_dest / "manifesto.json").write_text(json.dumps(manifesto, ensure_ascii=False, indent=2), encoding="utf-8")
+    escrever_texto_atomico(pasta_dest / "manifesto.json", json.dumps(manifesto, ensure_ascii=False, indent=2))
+    # título da aba/leitor de tela diz DE QUAL projeto é o painel
+    indice = pasta_dest / "index.html"
+    escrever_texto_atomico(indice, indice.read_text(encoding="utf-8").replace(
+        "<title>Painel</title>",
+        f"<title>Painel — {html.escape(str(manifesto['titulo']))}</title>", 1))
+    # Relatório removido da configuração não deixa JSON órfão em dados/
+    # (o painel antigo continuaria servindo número que não existe mais)
+    referenciados = {Path(rel["arquivo"]).name
+                     for rel in manifesto["relatorios"]}
+    referenciados |= {Path(c["arquivo"]).name
+                      for c in (manifesto["mapa"] or {}).get("camadas", [])}
+    if fluxo_rel:
+        referenciados.add("_fluxo.json")
+    for orfao in pasta_dados.glob("*.json"):
+        if orfao.name not in referenciados:
+            orfao.unlink(missing_ok=True)
     _embutir_dados(pasta_dest, manifesto)
     return pasta_dest / "index.html"
 
@@ -183,23 +200,43 @@ def _embutir_dados(pasta_dest: Path, manifesto: dict) -> None:
         html = html.replace(marcador, bloco)
     else:
         html = html.replace("</body>", bloco + "\n</body>")
-    (pasta_dest / "index.html").write_text(html, encoding="utf-8")
+    escrever_texto_atomico(pasta_dest / "index.html", html)
 
 
-def gerar_indice_paineis(raiz_lake: Path) -> Path:
+def gerar_indice_paineis(raiz_lake: Path, projetos_conhecidos=None) -> Path:
     pasta_p = Path(raiz_lake) / PAINEL
     pasta_p.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(TEMPLATES / "indice.html", pasta_p / "index.html")
+    copiar_atomico(TEMPLATES / "indice.html", pasta_p / "index.html")
     lista = []
     for man_p in sorted(pasta_p.glob("*/manifesto.json")):
-        m = json.loads(man_p.read_text(encoding="utf-8"))
+        try:
+            m = json.loads(man_p.read_text(encoding="utf-8"))
+            if not isinstance(m, dict):
+                raise ValueError("manifesto não é um mapa")
+        except Exception:  # manifesto ilegível não derruba o índice de todos
+            lista.append({"projeto": man_p.parent.name, "titulo": man_p.parent.name,
+                          "descricao": "⚠️ manifesto do painel ilegível — rode o projeto de novo",
+                          "graficos": 0, "gerado_em": ""})
+            continue
+        # manifesto de formato antigo (sem titulo/descricao/gerado_em):
+        # completa com o nome da pasta em vez de marcar ilegível um
+        # painel que só é velho — upgrade não perde o painel do índice
+        m = {"projeto": man_p.parent.name, "titulo": man_p.parent.name,
+             "descricao": "", "gerado_em": "", **m}
+        descricao = m["descricao"]
+        if (projetos_conhecidos is not None
+                and man_p.parent.name not in projetos_conhecidos):
+            # projeto saiu da configuração: painel antigo continua no
+            # disco (não apagamos dado do usuário), mas marcado como tal
+            descricao = ("⚠️ projeto não está mais na configuração — "
+                         "painel antigo, números podem estar velhos")
         lista.append({
             "projeto": m["projeto"],
             "titulo": m["titulo"],
-            "descricao": m["descricao"],
+            "descricao": descricao,
             "graficos": len(m.get("relatorios") or []) + (1 if m.get("mapa") else 0)
                         + (1 if m.get("star_schema") else 0),
             "gerado_em": m["gerado_em"],
         })
-    (pasta_p / "paineis.json").write_text(json.dumps(lista, ensure_ascii=False, indent=2), encoding="utf-8")
+    escrever_texto_atomico(pasta_p / "paineis.json", json.dumps(lista, ensure_ascii=False, indent=2))
     return pasta_p / "index.html"

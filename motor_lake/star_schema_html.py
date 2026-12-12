@@ -143,7 +143,6 @@ def escrever_star_schema_html(contexto, caminho):
     dados.update({
         "projeto": nome,
         "descricao": (contexto["projeto"].get("descricao") or "").strip(),
-        "gerado_em": datetime.now().strftime("%d/%m/%Y %H:%M"),
         "pasta_modelo": str(contexto.get("_pasta_modelo") or _pasta_modelo(caminho, nome)),
     })
     corpo = json.dumps(dados, ensure_ascii=False).replace("</", "<\\/")
@@ -182,7 +181,7 @@ def escrever_guia_modelagem_relacional(contexto, caminho):
 <section><h2>Como interpretar</h2><p>Este projeto mantém as entidades e relações do banco. Critério desta execução: {html.escape(str(gold.get('motivo_modelagem') or 'modelo relacional selecionado na configuração'))} Use este guia para decidir a modelagem necessária para cada análise.</p></section>
 <section><h2>Tabelas Gold</h2><label for="filtro">Filtrar tabela ou coluna:</label><br><input id="filtro" type="search" placeholder="Ex.: categoria, unidade, data"></section>
 <div class="grid">{''.join(cards)}</div>
-<section><h2>Relações encontradas</h2><p>As ligações abaixo vieram das chaves estrangeiras entre as tabelas selecionadas.</p><table><thead><tr><th>Tabela de origem</th><th>Coluna</th><th>Tabela relacionada</th><th>Chave</th></tr></thead><tbody>{linhas_rel}</tbody></table></section>
+<section><h2>Relações encontradas</h2><p>As ligações abaixo vieram das chaves estrangeiras entre as tabelas selecionadas.</p><table><caption>Relações entre as tabelas</caption><thead><tr><th scope="col">Tabela de origem</th><th scope="col">Coluna</th><th scope="col">Tabela relacionada</th><th scope="col">Chave</th></tr></thead><tbody>{linhas_rel}</tbody></table></section>
 <section><h2>Como levar os dados ao Power BI</h2><p><b>Local dos Parquets publicados:</b> <code id="caminho-modelo">{pasta_modelo}</code> <button id="copiar-caminho" type="button">Copiar caminho</button></p><ol><li>No Power BI Desktop, escolha <b>Obter dados</b> e conecte ao PostgreSQL analítico para selecionar as tabelas do schema Gold; se usar Parquet, importe os arquivos da pasta correspondente a cada tabela acima.</li><li>Carregue as tabelas necessárias para responder às perguntas do relatório. Não precisa carregar tabelas que não serão usadas.</li><li>Na <b>Exibição de modelo</b>, revise as chaves e crie as relações indicadas nesta página. Confirme se a chave do lado relacionado é única antes de escolher cardinalidade 1 para muitos; não force essa cardinalidade se os dados não confirmarem.</li><li>Use a direção de filtro mais simples que atenda às análises. Relações muitos para muitos e filtros bidirecionais precisam de regra explícita para evitar totais ambíguos.</li><li>Crie medidas para os indicadores, confira totais com a planilha executiva e publique o modelo depois das validações.</li></ol></section>
 <section><h2>Quando criar uma camada dimensional</h2><p>Para relatórios recorrentes com eventos mensuráveis (acontecimentos com números) e atributos de contexto estáveis (categoria, unidade, calendário), modele fatos e dimensões explicitamente e documente o grão. Para exploração operacional ou entidades com relações específicas, mantenha o modelo relacional. A decisão depende das perguntas e das regras de negócio; este guia não transforma tabelas em fatos ou dimensões por nome.</p></section>
 <section><h2>Origem e rastreabilidade</h2><p>As tabelas foram derivadas da Silver analítica. A conexão de origem continua somente leitura. Consulte a planilha de governança desta execução para regras, validações e reconciliação.</p></section>
@@ -201,7 +200,7 @@ MODELO_HTML = r"""<!doctype html>
 <style>
   :root {
     --navy: #1F3864; --azul: #4472C4; --azul-claro: #D9E1F2; --teal: #2E7D7A;
-    --verde: #2E7D32; --ambar: #B7791F; --vermelho: #C00000;
+    --verde: #2E7D32; --ambar: #8A5A00; --vermelho: #C00000;
     --fundo: #F5F7FA; --cartao: #FFFFFF; --texto: #1F2937; --suave: #5F6B7A; --borda: #D9DEE5;
   }
   * { box-sizing: border-box; }
@@ -281,6 +280,12 @@ MODELO_HTML = r"""<!doctype html>
   .dax-card.sugestao { border-left: 5px solid #F0B429; }
   .rel:hover path.linha { stroke-width: 4.5; }
   .card:focus { outline: none; } .card:focus .corpo { stroke: var(--azul); stroke-width: 2.5; }
+  .rel:focus { outline: none; } .rel:focus .linha { stroke-width: 3.5; }
+  button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--azul); outline-offset: 1px; }
+  .pular { position: absolute; left: -9999px; top: 0; background: var(--navy); color: #fff; padding: 10px 16px; z-index: 10; }
+  .pular:focus { left: 0; }
+  caption { text-align: left; font-weight: 600; padding: 6px 0; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   @media print {
     nav, .barra { display: none !important; }
     .aba { display: block !important; page-break-before: always; }
@@ -291,18 +296,19 @@ MODELO_HTML = r"""<!doctype html>
 </style>
 </head>
 <body>
+<a class="pular" href="#conteudo">Pular para o conteúdo</a>
 <header>
   <h1 id="titulo"></h1>
   <p id="subtitulo"></p>
 </header>
-<nav role="tablist">
-  <button role="tab" aria-selected="true" data-aba="desenho">Desenho</button>
-  <button role="tab" aria-selected="false" data-aba="pbi">Como montar no Power BI</button>
-  <button role="tab" aria-selected="false" data-aba="dax">Dicionário DAX</button>
-  <button role="tab" aria-selected="false" data-aba="entenda">Entenda o modelo</button>
+<nav role="tablist" aria-label="Seções do modelo">
+  <button role="tab" id="tab-desenho" aria-controls="desenho" aria-selected="true" data-aba="desenho">Desenho</button>
+  <button role="tab" id="tab-pbi" aria-controls="pbi" aria-selected="false" tabindex="-1" data-aba="pbi">Como montar no Power BI</button>
+  <button role="tab" id="tab-dax" aria-controls="dax" aria-selected="false" tabindex="-1" data-aba="dax">Dicionário DAX</button>
+  <button role="tab" id="tab-entenda" aria-controls="entenda" aria-selected="false" tabindex="-1" data-aba="entenda">Entenda o modelo</button>
 </nav>
-<main>
-  <section class="aba ativa" id="desenho">
+<main id="conteudo" tabindex="-1">
+  <section class="aba ativa" id="desenho" role="tabpanel" aria-labelledby="tab-desenho" tabindex="0">
     <div class="barra">
       <label for="estrela">Mostrar:</label>
       <select id="estrela"></select>
@@ -323,13 +329,13 @@ MODELO_HTML = r"""<!doctype html>
       <span><b style="color:var(--verde)">━</b> todas ligadas <b style="color:var(--ambar)">━</b> menos de 5% sem par <b style="color:var(--vermelho)">━</b> 5% ou mais sem par</span>
     </div>
     <div class="palco">
-      <div class="tela" id="tela"><svg id="svg" aria-label="Desenho do star schema"><g id="mundo"><g id="linhas"></g><g id="cartoes"></g></g></svg></div>
-      <aside class="lado" id="lado"></aside>
+      <div class="tela" id="tela"><svg id="svg" role="img" aria-label="Desenho do star schema. Use Tab para percorrer tabelas e relações; Enter destaca as ligações."><g id="mundo"><g id="linhas"></g><g id="cartoes"></g></g></svg></div>
+      <aside class="lado" id="lado" aria-live="polite" aria-label="Detalhe da seleção"></aside>
     </div>
   </section>
-  <section class="aba guia" id="pbi"></section>
-  <section class="aba guia" id="dax"></section>
-  <section class="aba guia" id="entenda"></section>
+  <section class="aba guia" id="pbi" role="tabpanel" aria-labelledby="tab-pbi" tabindex="0"></section>
+  <section class="aba guia" id="dax" role="tabpanel" aria-labelledby="tab-dax" tabindex="0"></section>
+  <section class="aba guia" id="entenda" role="tabpanel" aria-labelledby="tab-entenda" tabindex="0"></section>
 </main>
 <script>
 const D = __DADOS__;
@@ -337,7 +343,7 @@ const fmt = n => Number(n).toLocaleString("pt-BR");
 const pct = p => (p * 100).toLocaleString("pt-BR", {maximumFractionDigits: 1}) + "%";
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const COR = {fato: "#1F3864", dimensao: "#4472C4", calendario: "#2E7D7A"};
-const COR_REL = {ok: "#2E7D32", aviso: "#B7791F", erro: "#C00000"};
+const COR_REL = {ok: "#2E7D32", aviso: "#8A5A00", erro: "#C00000"};
 const TIPO = {fato: "Fato", dimensao: "Dimensão", calendario: "Calendário"};
 const LARG = 250, CAB = 40, LIN = 21, MAX_COL = 12;
 const fatos = D.tabelas.filter(t => t.tipo === "fato");
@@ -345,15 +351,28 @@ const porNome = Object.fromEntries(D.tabelas.map(t => [t.nome, t]));
 
 document.getElementById("titulo").textContent = `Star schema — ${D.projeto}`;
 document.getElementById("subtitulo").textContent =
-  `${fatos.length} fato(s) e ${D.tabelas.length - fatos.length} dimensão(ões) · ${D.relacoes.length} relação(ões) · gerado em ${D.gerado_em}` +
+  `${fatos.length} fato(s) e ${D.tabelas.length - fatos.length} dimensão(ões) · ${D.relacoes.length} relação(ões)` +
   (D.descricao ? ` · ${D.descricao}` : "");
 
 // ------------------------------------------------------------------ abas
-document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => {
-  document.querySelectorAll("nav button").forEach(x => x.setAttribute("aria-selected", x === b));
+const abasNav = [...document.querySelectorAll('nav [role="tab"]')];
+function ativarAba(b, focar) {
+  abasNav.forEach(x => { x.setAttribute("aria-selected", String(x === b)); x.tabIndex = x === b ? 0 : -1; });
   document.querySelectorAll(".aba").forEach(a => a.classList.toggle("ativa", a.id === b.dataset.aba));
   if (b.dataset.aba === "desenho") caber();
-}));
+  if (focar) b.focus();
+}
+abasNav.forEach((b, i) => {
+  b.addEventListener("click", () => ativarAba(b, false));
+  b.addEventListener("keydown", e => {
+    const destino = {ArrowRight: (i + 1) % abasNav.length,
+                     ArrowLeft: (i - 1 + abasNav.length) % abasNav.length,
+                     Home: 0, End: abasNav.length - 1}[e.key];
+    if (destino === undefined) return;
+    e.preventDefault();
+    ativarAba(abasNav[destino], true);
+  });
+});
 
 // ------------------------------------------------------------------ desenho
 const icone = c => ({chave: "🔑", grao: "🔑", liga: "🔗", medida: "Σ", pessoal: "🔒"}[c.papel] || "");
@@ -407,6 +426,9 @@ function pontoColuna(t, coluna, lado) {
 
 function desenhar() {
   const gL = document.getElementById("linhas"), gC = document.getElementById("cartoes");
+  const foco = document.activeElement;
+  const focoTabela = foco && foco.dataset ? foco.dataset.tabela : null;
+  const focoRel = foco && foco.dataset ? foco.dataset.rel : null;
   const destaque = selecionada ? new Set([selecionada, ...D.relacoes.filter(r => r.fato === selecionada || r.dim === selecionada)
     .flatMap(r => [r.fato, r.dim])]) : null;
   gL.innerHTML = D.relacoes.filter(r => visiveis.includes(r.fato) && visiveis.includes(r.dim)).map((r, i) => {
@@ -420,7 +442,7 @@ function desenhar() {
     const apagada = (destaque && !(r.fato === selecionada || r.dim === selecionada)) || (relSel !== null && relSel !== D.relacoes.indexOf(r));
     const s1 = dimEsq ? 8 : -16, s2 = dimEsq ? -16 : 8;
     const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, seta = dimEsq ? "▶" : "◀";
-    return `<g class="rel${relSel === D.relacoes.indexOf(r) ? " sel" : ""}${apagada ? " apagado" : ""}" data-rel="${D.relacoes.indexOf(r)}">
+    return `<g class="rel${relSel === D.relacoes.indexOf(r) ? " sel" : ""}${apagada ? " apagado" : ""}" data-rel="${D.relacoes.indexOf(r)}" tabindex="0" role="button" aria-label="Relação ${esc(r.dim)}[${esc(r.col_dim)}] um para muitos ${esc(r.fato)}[${esc(r.col_fato)}]. Enter para ver o detalhe.">
       <path class="linha" d="${caminho}" stroke="${cor}"/><path class="toque" d="${caminho}"/>
       <text x="${a.x + s1}" y="${a.y - 6}" fill="${cor}">1</text>
       <text x="${b.x + s2}" y="${b.y - 6}" fill="${cor}">*</text>
@@ -438,7 +460,7 @@ function desenhar() {
     }).join("");
     const mais = t.colunas.length > MAX_COL ? `<text class="ico" x="${p.x + 10}" y="${p.y + CAB + MAX_COL * LIN + 15}">+ ${t.colunas.length - MAX_COL} colunas (veja ao lado)</text>` : "";
     const sub = t.tipo === "fato" ? `${fmt(t.linhas)} linhas` : (t.tipo === "calendario" ? `${fmt(t.linhas)} dias` : `${fmt(t.linhas)} + "Não informado"`);
-    return `<g class="card${selecionada === n ? " sel" : ""}${destaque && !destaque.has(n) ? " apagado" : ""}" data-tabela="${esc(n)}">
+    return `<g class="card${selecionada === n ? " sel" : ""}${destaque && !destaque.has(n) ? " apagado" : ""}" data-tabela="${esc(n)}" tabindex="0" role="button" aria-label="Tabela ${esc(n)}, ${TIPO[t.tipo]}, ${esc(sub)}. Enter para destacar as ligações.">
       <rect class="corpo" x="${p.x}" y="${p.y}" width="${LARG}" height="${h}" rx="8"/>
       <path d="M${p.x},${p.y + 8} Q${p.x},${p.y} ${p.x + 8},${p.y} H${p.x + LARG - 8} Q${p.x + LARG},${p.y} ${p.x + LARG},${p.y + 8} V${p.y + CAB} H${p.x} Z" fill="${COR[t.tipo]}"/>
       <text class="tit" x="${p.x + 10}" y="${p.y + 17}">${t.tipo === "fato" ? "★ " : ""}${esc(n)}</text>
@@ -447,6 +469,8 @@ function desenhar() {
   }).join("");
   aplicarVista();
   painelLateral();
+  if (focoTabela) { const el = gC.querySelector(`[data-tabela="${CSS.escape(focoTabela)}"]`); if (el) el.focus(); }
+  else if (focoRel !== null && focoRel !== undefined) { const el = gL.querySelector(`[data-rel="${focoRel}"]`); if (el) el.focus(); }
 }
 
 function painelLateral() {
@@ -469,7 +493,7 @@ function painelLateral() {
       <li>${fatos.length > 1 ? `Este projeto tem <b>${fatos.length} fatos</b>: é uma <b>constelação</b>, várias estrelas que dividem dimensões. Use <b>Mostrar</b> para ver uma estrela por vez.` : "Uma estrela: um fato e as suas dimensões."}</li></ul>
       <p class="nota">Clique numa tabela para acender só as ligações dela. Clique de novo no fundo para limpar.</p>
       <h3>Tabelas</h3>
-      <table><tr><th>Tabela</th><th>Papel</th><th>Linhas</th></tr>${D.tabelas.map(t =>
+      <table><caption>Tabelas do modelo</caption><tr><th scope="col">Tabela</th><th scope="col">Papel</th><th scope="col">Linhas</th></tr>${D.tabelas.map(t =>
         `<tr><td>${esc(t.nome)}</td><td>${TIPO[t.tipo]}</td><td>${fmt(t.linhas)}</td></tr>`).join("")}</table>`;
     return;
   }
@@ -484,7 +508,7 @@ function painelLateral() {
     <ul>${rels.map(r => `<li>${esc(t.tipo === "fato" ? r.dim : r.fato)} <span class="selo ${r.situacao}">${r.sem_par ? fmt(r.sem_par) + " sem par" : "ok"}</span></li>`).join("") || "<li>nenhuma relação</li>"}</ul>
     ${pessoais.length ? `<div class="dica">🔒 <b>${pessoais.map(esc).join(", ")}</b> parece dado pessoal. No Power BI: botão direito → <span class="botao-pbi">Ocultar na exibição de relatório</span>.</div>` : ""}
     <h3>Colunas (${t.colunas.length})</h3>
-    <table><tr><th></th><th>Coluna</th><th>Papel</th></tr>${t.colunas.map(c => `<tr><td>${c.icone}</td><td>${esc(c.nome)}</td><td>${
+    <table><caption>Colunas da tabela selecionada</caption><tr><th scope="col"><span class="sr">Ícone</span></th><th scope="col">Coluna</th><th scope="col">Papel</th></tr>${t.colunas.map(c => `<tr><td>${c.icone}</td><td>${esc(c.nome)}</td><td>${
       {chave: "🔑 chave", grao: "🔑 grão", liga: "🔗 liga", medida: "Σ medida", pessoal: "🔒 pessoal", atributo: "descreve"}[c.papel]}</td></tr>`).join("")}</table>`;
 }
 
@@ -525,6 +549,15 @@ svg.addEventListener("pointerup", () => {
   if (acao && acao.tipo === "rel") { relSel = relSel === acao.indice ? null : acao.indice; selecionada = null; desenhar(); }
   if (acao && acao.tipo === "fundo" && !acao.moveu) { selecionada = null; relSel = null; desenhar(); }
   acao = null; tela.classList.remove("arrastando");
+});
+svg.addEventListener("keydown", e => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  const card = e.target.closest(".card"), rel = e.target.closest(".rel");
+  if (!card && !rel) return;
+  e.preventDefault();
+  if (card) { selecionada = selecionada === card.dataset.tabela ? null : card.dataset.tabela; relSel = null; }
+  else { const i = Number(rel.dataset.rel); relSel = relSel === i ? null : i; selecionada = null; }
+  desenhar();
 });
 svg.addEventListener("wheel", e => {
   e.preventDefault();
@@ -595,7 +628,7 @@ const passos = [
     <ol class="cliques"><li>Barra da esquerda → terceiro ícone, <span class="botao-pbi">Exibição de modelo</span>.</li>
     <li>Arraste a <b>coluna da dimensão</b> (lado 1) e solte em cima da <b>coluna do fato</b> (lado *).</li>
     <li>Na janela que abre, confira: <b>Cardinalidade</b> = <span class="botao-pbi">Muitos para um (*:1)</span> · <b>Direção do filtro cruzado</b> = <span class="botao-pbi">Única</span> · <b>Tornar esta relação ativa</b> marcado → <span class="botao-pbi">OK</span>.</li></ol>
-    <table><tr><th>Arraste daqui (dimensão, lado 1)</th><th>para cá (fato, lado *)</th><th>Situação no gold</th></tr>
+    <table><caption>Relacionamentos para criar no Power BI</caption><tr><th scope="col">Arraste daqui (dimensão, lado 1)</th><th scope="col">para cá (fato, lado *)</th><th scope="col">Situação no gold</th></tr>
     ${D.relacoes.map(r => `<tr><td>${esc(r.dim)}[${esc(r.col_dim)}]</td><td>${esc(r.fato)}[${esc(r.col_fato)}]</td><td><span class="selo ${r.situacao}">${r.sem_par ? fmt(r.sem_par) + " sem par" : "todas ligadas"}</span></td></tr>`).join("")}</table>
     <div class="dica"><b>Nunca</b> ligue um fato a outro fato. Se o Power BI avisar de <b>relação ambígua</b> ou criar uma linha tracejada (inativa), algo foi ligado errado: confira com a tabela acima.</div>`],
   ["Organizar o desenho como uma estrela", `
@@ -618,7 +651,7 @@ const passos = [
     <p class="nota">O catálogo completo de medidas deste projeto está na aba <b>Dicionário DAX</b> desta página (busca, filtro por família e copiar com um clique) e nos arquivos <b>${esc(D.projeto)}_dicionario_dax.md</b> e <b>${esc(D.projeto)}_medidas.dax</b>, na mesma pasta deste desenho.</p>`],
   ["Conferir se o modelo está certo", `
     <ol class="cliques"><li>Crie uma página de relatório → visual <span class="botao-pbi">Cartão</span> → arraste a medida <b>Linhas ...</b> de cada fato. Os números têm que ser:</li></ol>
-    <table><tr><th>Medida</th><th>Tem que dar</th></tr>${fatos.map(f => `<tr><td>Linhas ${esc(f.nome.replace(/^fato_/, ""))}</td><td><b>${fmt(f.linhas)}</b></td></tr>`).join("")}</table>
+    <table><caption>Conferência de linhas por fato</caption><tr><th scope="col">Medida</th><th scope="col">Tem que dar</th></tr>${fatos.map(f => `<tr><td>Linhas ${esc(f.nome.replace(/^fato_/, ""))}</td><td><b>${fmt(f.linhas)}</b></td></tr>`).join("")}</table>
     <ol class="cliques" start="2"><li>Coloque uma <span class="botao-pbi">Tabela</span> com uma coluna de dimensão (ex.: uma categoria) + a medida de total. A soma das linhas tem que ser igual ao cartão. Se der <b>maior</b>, alguma relação está ao contrário ou um fato foi ligado em outro fato.</li>
     <li>Linha <b>"Não informado"</b> aparecendo na tabela é normal: são as linhas sem par (coluna Situação do passo 3). Elas existem para o total bater.</li></ol>`],
 ];
