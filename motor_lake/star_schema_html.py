@@ -180,11 +180,11 @@ def escrever_guia_modelagem_relacional(contexto, caminho):
 <style>body{{font:16px system-ui;background:#f3f6fa;color:#182536;margin:0}}header{{background:#193b63;color:white;padding:28px max(5vw,20px)}}main{{max-width:1200px;margin:24px auto;padding:0 20px}}section,.card{{background:white;border:1px solid #d9e2ec;border-radius:12px;padding:20px;margin:16px 0}}.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px}}.card{{margin:0}}h1,h2{{margin-top:0}}small{{float:right;color:#53657a;font-weight:500}}code{{background:#edf2f7;padding:2px 5px;border-radius:4px}}li{{margin:6px 0}}table{{border-collapse:collapse;width:100%}}td,th{{text-align:left;padding:10px;border-bottom:1px solid #e1e7ef}}input{{padding:10px;width:min(100%,420px);border:1px solid #aab8c8;border-radius:8px}}.passos{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}}.passos div{{background:#edf4fb;padding:14px;border-radius:8px}}</style></head>
 <body><header><h1>Guia de modelagem de dados</h1><p>{html.escape(contexto['nome'])} · modelo relacional · tabelas da camada Gold</p></header><main>
 <section><h2>Como interpretar</h2><p>Este projeto mantém as entidades e relações do banco. Critério desta execução: {html.escape(str(gold.get('motivo_modelagem') or 'modelo relacional selecionado na configuração'))} Use este guia para decidir a modelagem necessária para cada análise.</p></section>
-<section><h2>Tabelas Gold</h2><label for="filtro">Filtrar tabela ou coluna:</label><br><input id="filtro" type="search" placeholder="Ex.: pedido, cliente, data"></section>
+<section><h2>Tabelas Gold</h2><label for="filtro">Filtrar tabela ou coluna:</label><br><input id="filtro" type="search" placeholder="Ex.: categoria, unidade, data"></section>
 <div class="grid">{''.join(cards)}</div>
 <section><h2>Relações encontradas</h2><p>As ligações abaixo vieram das chaves estrangeiras entre as tabelas selecionadas.</p><table><thead><tr><th>Tabela de origem</th><th>Coluna</th><th>Tabela relacionada</th><th>Chave</th></tr></thead><tbody>{linhas_rel}</tbody></table></section>
 <section><h2>Como levar os dados ao Power BI</h2><p><b>Local dos Parquets publicados:</b> <code id="caminho-modelo">{pasta_modelo}</code> <button id="copiar-caminho" type="button">Copiar caminho</button></p><ol><li>No Power BI Desktop, escolha <b>Obter dados</b> e conecte ao PostgreSQL analítico para selecionar as tabelas do schema Gold; se usar Parquet, importe os arquivos da pasta correspondente a cada tabela acima.</li><li>Carregue as tabelas necessárias para responder às perguntas do relatório. Não precisa carregar tabelas que não serão usadas.</li><li>Na <b>Exibição de modelo</b>, revise as chaves e crie as relações indicadas nesta página. Confirme se a chave do lado relacionado é única antes de escolher cardinalidade 1 para muitos; não force essa cardinalidade se os dados não confirmarem.</li><li>Use a direção de filtro mais simples que atenda às análises. Relações muitos para muitos e filtros bidirecionais precisam de regra explícita para evitar totais ambíguos.</li><li>Crie medidas para os indicadores, confira totais com a planilha executiva e publique o modelo depois das validações.</li></ol></section>
-<section><h2>Quando criar uma camada dimensional</h2><p>Para relatórios recorrentes com eventos mensuráveis (vendas, pedidos, atendimentos) e atributos de contexto estáveis (produto, cliente, calendário), modele fatos e dimensões explicitamente e documente o grão. Para exploração operacional ou entidades com relações específicas, mantenha o modelo relacional. A decisão depende das perguntas e das regras de negócio; este guia não transforma tabelas em fatos ou dimensões por nome.</p></section>
+<section><h2>Quando criar uma camada dimensional</h2><p>Para relatórios recorrentes com eventos mensuráveis (acontecimentos com números) e atributos de contexto estáveis (categoria, unidade, calendário), modele fatos e dimensões explicitamente e documente o grão. Para exploração operacional ou entidades com relações específicas, mantenha o modelo relacional. A decisão depende das perguntas e das regras de negócio; este guia não transforma tabelas em fatos ou dimensões por nome.</p></section>
 <section><h2>Origem e rastreabilidade</h2><p>As tabelas foram derivadas da Silver analítica. A conexão de origem continua somente leitura. Consulte a planilha de governança desta execução para regras, validações e reconciliação.</p></section>
 </main><script>const q=document.querySelector('#filtro');q.addEventListener('input',()=>{{const termo=q.value.toLocaleLowerCase('pt-BR');document.querySelectorAll('.card').forEach(c=>c.hidden=!c.dataset.search.includes(termo));}});document.querySelector('#copiar-caminho').addEventListener('click',async()=>{{const b=document.querySelector('#copiar-caminho');try{{await navigator.clipboard.writeText(document.querySelector('#caminho-modelo').textContent);b.textContent='Copiado';}}catch{{b.textContent='Selecione e copie o caminho';}}}});</script></body></html>'''
     Path(caminho).parent.mkdir(parents=True, exist_ok=True)
@@ -311,7 +311,7 @@ MODELO_HTML = r"""<!doctype html>
       <button type="button" id="zoom-menos" aria-label="Diminuir zoom">−</button>
       <button type="button" id="zoom-mais" aria-label="Aumentar zoom">+</button>
       <label for="busca">Buscar:</label>
-      <input id="busca" type="search" placeholder="tabela ou coluna, ex.: cliente" aria-label="Buscar tabela ou coluna">
+      <input id="busca" type="search" placeholder="tabela ou coluna, ex.: categoria" aria-label="Buscar tabela ou coluna">
       <span class="nota" id="busca-resultado" role="status"></span>
       <span class="nota">Arraste as tabelas · roda do mouse = zoom · arraste o fundo = mover · clique numa tabela ou linha</span>
     </div>
@@ -463,7 +463,7 @@ function painelLateral() {
   }
   if (!selecionada) {
     lado.innerHTML = `<h2>Como ler o desenho</h2>
-      <ul><li><b>No centro</b>, os fatos (★): cada linha é um acontecimento com números (uma venda, um chamado).</li>
+      <ul><li><b>No centro</b>, os fatos (★): cada linha é um acontecimento com números (um acontecimento registrado).</li>
       <li><b>Em volta</b>, as dimensões: quem, o quê, onde, quando. Elas <b>filtram</b> o fato.</li>
       <li>Cada linha liga a <b>chave 🔑</b> da dimensão (lado <b>1</b>) à coluna <b>🔗</b> do fato (lado <b>*</b>). A seta mostra para onde o filtro anda.</li>
       <li>${fatos.length > 1 ? `Este projeto tem <b>${fatos.length} fatos</b>: é uma <b>constelação</b>, várias estrelas que dividem dimensões. Use <b>Mostrar</b> para ver uma estrela por vez.` : "Uma estrela: um fato e as suas dimensões."}</li></ul>
@@ -584,7 +584,7 @@ const passos = [
       <li>Repita para cada arquivo. <b>O que esperar:</b> cada tabela aparece no painel <b>Dados</b>, à direita.</li>
     </ol>
     ${arquivos.map(a => `<div class="linha-copiar"><code>${esc(a)}</code><button class="copiar" type="button" data-texto="${esc(a)}">Copiar</button></div>`).join("")}
-    <div class="dica"><b>Se o Parquet recusar o caminho:</b> <span class="botao-pbi">Obter dados</span> → <span class="botao-pbi">Consulta Nula</span> → <span class="botao-pbi">Editor Avançado</span> → cole <code>let Fonte = Parquet.Document(File.Contents("CAMINHO")) in Fonte</code> trocando CAMINHO pelo arquivo → <span class="botao-pbi">Concluído</span>. Renomeie a consulta com o nome da tabela (ex.: fato_vendas).</div>
+    <div class="dica"><b>Se o Parquet recusar o caminho:</b> <span class="botao-pbi">Obter dados</span> → <span class="botao-pbi">Consulta Nula</span> → <span class="botao-pbi">Editor Avançado</span> → cole <code>let Fonte = Parquet.Document(File.Contents("CAMINHO")) in Fonte</code> trocando CAMINHO pelo arquivo → <span class="botao-pbi">Concluído</span>. Renomeie a consulta com o nome da tabela (ex.: o nome do fato deste projeto).</div>
     <div class="dica"><b>Erro comum:</b> "o arquivo não foi encontrado" = a esteira rodou de novo e trocou a pasta enquanto o Power BI lia. Feche o Power BI, rode a esteira, abra de novo. Para atualizar depois: <span class="botao-pbi">Página Inicial</span> → <span class="botao-pbi">Atualizar</span>.</div>`],
   ["Desligar a detecção automática de relações", `
     <p>O Power BI tenta adivinhar relações pelo nome da coluna e às vezes erra (liga fato com fato). Melhor criar você mesmo:</p>
@@ -607,7 +607,7 @@ const passos = [
     <li>Clique na coluna <b>nome_mes</b> → <span class="botao-pbi">Ferramentas de coluna</span> → <span class="botao-pbi">Classificar por coluna</span> → <b>mes</b>. Faça o mesmo com <b>nome_dia_semana</b> → <b>dia_semana_numero</b>.</li>
     <li><b>Por quê:</b> sem isso, os meses aparecem em ordem alfabética (abril, agosto, dezembro...) e as funções de tempo do DAX (acumulado no ano, mês anterior) não funcionam.</li></ol>`]] : []),
   ["Esconder o que o leitor não precisa ver", `
-    <ol class="cliques"><li>Em cada fato, botão direito nas colunas <b>sk_...</b>${calendario ? " e <b>data</b>" : ""} → <span class="botao-pbi">Ocultar na exibição de relatório</span>. Quem monta o gráfico usa as colunas da <b>dimensão</b> (ex.: o nome da loja), nunca o número da chave.</li>
+    <ol class="cliques"><li>Em cada fato, botão direito nas colunas <b>sk_...</b>${calendario ? " e <b>data</b>" : ""} → <span class="botao-pbi">Ocultar na exibição de relatório</span>. Quem monta o gráfico usa as colunas da <b>dimensão</b> (ex.: o nome da categoria), nunca o número da chave.</li>
     ${pessoais.length ? `<li>🔒 Dados pessoais, oculte também: <b>${pessoais.map(esc).join(", ")}</b>.</li>` : ""}
     <li>As colunas numéricas dos fatos: <b>não</b> arraste direto para os gráficos. Use as medidas do passo seguinte.</li></ol>`],
   ["Criar as medidas DAX básicas", `
@@ -619,7 +619,7 @@ const passos = [
   ["Conferir se o modelo está certo", `
     <ol class="cliques"><li>Crie uma página de relatório → visual <span class="botao-pbi">Cartão</span> → arraste a medida <b>Linhas ...</b> de cada fato. Os números têm que ser:</li></ol>
     <table><tr><th>Medida</th><th>Tem que dar</th></tr>${fatos.map(f => `<tr><td>Linhas ${esc(f.nome.replace(/^fato_/, ""))}</td><td><b>${fmt(f.linhas)}</b></td></tr>`).join("")}</table>
-    <ol class="cliques" start="2"><li>Coloque uma <span class="botao-pbi">Tabela</span> com uma coluna de dimensão (ex.: a loja) + a medida de total. A soma das linhas tem que ser igual ao cartão. Se der <b>maior</b>, alguma relação está ao contrário ou um fato foi ligado em outro fato.</li>
+    <ol class="cliques" start="2"><li>Coloque uma <span class="botao-pbi">Tabela</span> com uma coluna de dimensão (ex.: uma categoria) + a medida de total. A soma das linhas tem que ser igual ao cartão. Se der <b>maior</b>, alguma relação está ao contrário ou um fato foi ligado em outro fato.</li>
     <li>Linha <b>"Não informado"</b> aparecendo na tabela é normal: são as linhas sem par (coluna Situação do passo 3). Elas existem para o total bater.</li></ol>`],
 ];
 document.getElementById("pbi").innerHTML = `<p class="nota">Passo a passo com os nomes <b>deste</b> projeto. Marque cada passo quando terminar: fica salvo neste navegador.</p>` +
@@ -682,31 +682,31 @@ const estrelaSvg = (raios, titulo) => {
 };
 document.getElementById("entenda").innerHTML = `
   <div class="conceito">
-    <div class="passo"><h2>Fato = o que aconteceu</h2><p>Cada linha é um <b>acontecimento</b> com números: uma venda, uma resposta de pesquisa, um chamado. É a tabela grande, que cresce todo dia. <b>Fica no centro.</b></p></div>
-    <div class="passo"><h2>Dimensão = quem, o quê, onde, quando</h2><p>Descreve o fato: o cliente, o produto, a loja, o dia. Tabela pequena, com uma linha por item. <b>Fica em volta</b> e <b>filtra</b> o fato.</p></div>
-    <div class="passo"><h2>Grão = o que é UMA linha</h2><p>"Um item de um pedido" é diferente de "um pedido". Somar no grão errado duplica número. Por isso cada fato tem o seu grão escrito no desenho.</p></div>
+    <div class="passo"><h2>Fato = o que aconteceu</h2><p>Cada linha é um <b>acontecimento</b> com números: um acontecimento com números, do tipo que este projeto registra. É a tabela grande, que cresce todo dia. <b>Fica no centro.</b></p></div>
+    <div class="passo"><h2>Dimensão = quem, o quê, onde, quando</h2><p>Descreve o fato: quem, o quê, onde e quando, nas palavras deste projeto. Tabela pequena, com uma linha por item. <b>Fica em volta</b> e <b>filtra</b> o fato.</p></div>
+    <div class="passo"><h2>Grão = o que é UMA linha</h2><p>"Um item do acontecimento" é diferente de "o acontecimento inteiro". Somar no grão errado duplica número. Por isso cada fato tem o seu grão escrito no desenho.</p></div>
   </div>
   <div class="passo"><h2>A estrela: fato no centro, dimensões em volta</h2>
-    ${estrelaSvg(["cliente", "produto", "loja", "calendário"], "Uma estrela")}
-    <p>É <b>ao contrário</b> do que parece à primeira vista: não são os fatos que ficam em volta. O fato fica no centro porque é ele que todas as dimensões filtram. Cada raio é uma relação <b>1 ──▶ *</b>: uma loja aparece em muitas vendas.</p></div>
+    ${estrelaSvg(["quem", "o quê", "onde", "calendário"], "Uma estrela")}
+    <p>É <b>ao contrário</b> do que parece à primeira vista: não são os fatos que ficam em volta. O fato fica no centro porque é ele que todas as dimensões filtram. Cada raio é uma relação <b>1 ──▶ *</b>: uma categoria aparece em muitos acontecimentos.</p></div>
   <div class="passo"><h2>Muitas dimensões? Tudo bem</h2>
-    ${estrelaSvg(["cliente", "produto", "loja", "calendário", "canal", "campanha", "vendedor"], "Uma estrela com muitas dimensões")}
-    <p>Uma estrela aguenta 10, 15 dimensões sem problema: o fato continua no centro e os raios aumentam. O que <b>não</b> se faz é ligar dimensão em dimensão em cadeia (produto → subcategoria → categoria): isso é o <b>floco de neve (snowflake)</b>, que deixa o Power BI mais lento e confuso. Aqui a esteira já "achata" tudo: categoria e subcategoria são colunas da própria dim_produto.</p></div>
+    ${estrelaSvg(["quem", "o quê", "onde", "calendário", "canal", "grupo", "responsável"], "Uma estrela com muitas dimensões")}
+    <p>Uma estrela aguenta 10, 15 dimensões sem problema: o fato continua no centro e os raios aumentam. O que <b>não</b> se faz é ligar dimensão em dimensão em cadeia (categoria → subcategoria → grupo): isso é o <b>floco de neve (snowflake)</b>, que deixa o Power BI mais lento e confuso. Aqui a esteira já "achata" tudo: categoria e subcategoria são colunas da própria dimensão.</p></div>
   <div class="passo"><h2>Mais de um fato: a constelação</h2>
     <svg class="mini larga" viewBox="0 0 520 200" role="img" aria-label="Constelação com dois fatos">
       ${[[90, 40, 170, 100], [90, 160, 170, 100], [260, 20, 170, 100], [260, 180, 170, 100], [260, 20, 350, 100], [260, 180, 350, 100], [430, 40, 350, 100]].map(([a, b, c, d]) =>
         `<line x1="${a}" y1="${b}" x2="${c}" y2="${d}" stroke="#2E7D32" stroke-width="2"/>`).join("")}
-      ${[[90, 40, "produto"], [90, 160, "loja"], [430, 40, "motivo"], [260, 20, "calendário"], [260, 180, "cliente"]].map(([x, y, n]) =>
+      ${[[90, 40, "categoria"], [90, 160, "unidade"], [430, 40, "motivo"], [260, 20, "calendário"], [260, 180, "quem"]].map(([x, y, n]) =>
         `<rect x="${x - 42}" y="${y - 12}" width="84" height="24" rx="5" fill="${n === "calendário" ? "#2E7D7A" : "#4472C4"}"/><text x="${x}" y="${y + 4}" fill="#fff" font-size="10" text-anchor="middle">${n}</text>`).join("")}
-      <rect x="125" y="85" width="90" height="30" rx="6" fill="#1F3864"/><text x="170" y="104" fill="#fff" font-size="11" text-anchor="middle">★ vendas</text>
-      <rect x="305" y="85" width="90" height="30" rx="6" fill="#1F3864"/><text x="350" y="104" fill="#fff" font-size="11" text-anchor="middle">★ chamados</text>
+      <rect x="125" y="85" width="90" height="30" rx="6" fill="#1F3864"/><text x="170" y="104" fill="#fff" font-size="11" text-anchor="middle">★ fato A</text>
+      <rect x="305" y="85" width="90" height="30" rx="6" fill="#1F3864"/><text x="350" y="104" fill="#fff" font-size="11" text-anchor="middle">★ fato B</text>
     </svg>
-    <ul><li>Cada fato é o centro da <b>sua</b> estrela. As dimensões em comum (cliente, calendário) ficam <b>entre</b> as estrelas e filtram as duas: são as <b>dimensões conformadas</b>.</li>
-    <li><b>Fato nunca se liga a fato.</b> Quem conecta "vendas" e "chamados" é o cliente e o calendário. Assim, um gráfico "por mês" com vendas E chamados funciona sozinho.</li>
+    <ul><li>Cada fato é o centro da <b>sua</b> estrela. As dimensões em comum (quem, calendário) ficam <b>entre</b> as estrelas e filtram as duas: são as <b>dimensões conformadas</b>.</li>
+    <li><b>Fato nunca se liga a fato.</b> Quem conecta os dois fatos são as dimensões em comum e o calendário. Assim, um gráfico "por mês" com os dois fatos funciona sozinho.</li>
     <li>No Power BI, crie <b>uma página de layout por estrela</b> (passo 4 do guia) para ler cada uma sem a bagunça das outras.</li>
     ${fatos.length > 1 ? `<li>Neste projeto: ${fatos.map(f => `<b>${esc(f.nome)}</b>`).join(", ")} dividem ${[...new Set(D.relacoes.map(r => r.dim))].filter(d => new Set(D.relacoes.filter(r => r.dim === d).map(r => r.fato)).size > 1).map(d => `<b>${esc(d)}</b>`).join(", ") || "nenhuma dimensão"}.</li>` : ""}</ul></div>
   <div class="passo"><h2>Por que a direção do filtro é "Única"</h2>
-    <p>A dimensão filtra o fato (escolho a loja, vejo as vendas dela). Filtro nos <b>dois sentidos</b> faz um fato filtrar outro pelo caminho da dimensão e cria número errado e lento, difícil de achar. Só use "Ambas" com um motivo muito específico.</p></div>`;
+    <p>A dimensão filtra o fato (escolho uma categoria, vejo os acontecimentos dela). Filtro nos <b>dois sentidos</b> faz um fato filtrar outro pelo caminho da dimensão e cria número errado e lento, difícil de achar. Só use "Ambas" com um motivo muito específico.</p></div>`;
 
 organizar();
 </script>

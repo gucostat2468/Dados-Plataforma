@@ -1123,6 +1123,9 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
         resultado["qualidade_resumo"] = qualidade_ctx["resumo"]
         try:
             escrever_relatorio_completo({
+                # registro de modelos mora no 5_controle do lake, não na pasta
+                # temporária de publicação (que não tem 3_gold no caminho)
+                "registro_modelos": str(raiz / "5_controle" / "registro_modelos.jsonl"),
                 "_qualidade": qualidade_ctx,
                 "nome": nome, "projeto": projeto, "resultado": resultado, "silver": silver_pub,
                 "quarentenas": quarentenas_pub, "duplicadas": duplicadas_pub, "erros_detalhados": erros_detalhados,

@@ -1107,7 +1107,7 @@ def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise)
         dimensao_serie = grupos[1]
         dados = validos.pivot_table(index=categoria, columns=dimensao_serie, values=medida,
                                     aggfunc="sum", observed=False)
-        ordem_data = pd.to_datetime(dados.index, errors="coerce")
+        ordem_data = pd.to_datetime(dados.index, errors="coerce", format="mixed")
         if ordem_data.notna().all():
             dados = dados.iloc[ordem_data.argsort()]
         else:
