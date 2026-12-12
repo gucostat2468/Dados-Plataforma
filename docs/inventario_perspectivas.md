@@ -57,3 +57,33 @@ confronto direto, probabilidade de título/rebaixamento).
   partida), CBF (súmulas oficiais: público, arbitragem, cartões) e
   Transfermarkt (elenco/valor). Sem essa fonte ingerida e declarada, essas
   perspectivas ficam fora — declaradas como lacuna, nunca inventadas.
+
+## Curadoria — uma análise de cada coisa (2026-12-12)
+
+Completo não é exaustivo nem repetido. Regra sem exceção, definida pelo
+dono após revisar um relatório de 146 páginas repetindo ranking de gols
+casa por mandante/visitante/temporada/UF/confronto:
+
+- **Nenhuma análise repetida.** Mesma pergunta, mesma medida ou mesma
+  medida × dimensão já mostrada não aparece de novo em outra aba, painel
+  ou tabela. Ranking, participação, colunas e tabela do mesmo par são
+  UMA análise, não quatro. O motor mantém um registro único do relatório
+  inteiro (`motor_lake/curadoria.py`); quem reivindica primeiro aparece,
+  o resto é cortado e declarado na cobertura.
+- **Tetos de curadoria:** dashboard com no máximo 12 painéis, segmentos
+  com no máximo 3 análises, tendências com no máximo 2, cruzamentos com
+  no máximo 2 (configurável em `analise.curadoria`). O que ficar de fora
+  vai para o anexo de dados ou para a cobertura declarada.
+- **Toda análise se explica:** o que está sendo analisado, período,
+  exposição (temporadas/jogos/registros), como ler, o que conclui e o
+  que não conclui. Rótulo de dados em todo gráfico; mapa de calor com
+  legenda de cores explicada; ano/temporada sem separador de milhar.
+- **Ranking de taxa exige exposição comparável:** eficiência, média e
+  aproveitamento só ranqueiam quem tem pelo menos a mediana de
+  exposição do grupo, com a base (confrontos e temporadas) visível na
+  tabela. Quem lideraria sem o corte, com base pequena, é nomeado na
+  leitura como não comparável — nunca lidera em silêncio.
+- **Impressão enxuta:** área de impressão só nas colunas visíveis
+  (coluna auxiliar de gráfico não vira página em branco), quebra de
+  página antes de cada painel e anexo de dados imprimindo só a primeira
+  página. Meta: dezenas de páginas no máximo, cada uma com propósito.

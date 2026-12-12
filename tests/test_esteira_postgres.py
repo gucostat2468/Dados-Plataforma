@@ -291,9 +291,11 @@ def test_relatorio_completo_contem_somente_analise_de_negocio(tmp_path: Path):
         "10. Qualidade e Confiança", "11. Como Ler e Glossário",
         "12. Inteligência Preditiva",
     ]
-    assert len(workbook["4. Tendências"]._charts) == 2
-    assert len(workbook["4. Tendências"]._charts[1].ser) == 2
-    assert workbook["5. Segmentos e Rankings"]._charts
+    # curadoria (Gustavo): tendência aparece uma vez só, no Dashboard;
+    # a aba Tendências não repete o mesmo gráfico
+    assert len(workbook["2. Dashboard"]._charts) >= 2
+    assert len(workbook["4. Tendências"]._charts) == 0
+    assert len(workbook["5. Segmentos e Rankings"]._charts) == 0  # ranking já está no Dashboard
     assert "Estrela" not in " ".join(workbook.sheetnames)
 
 
@@ -478,12 +480,13 @@ def test_ano_em_tendencia_e_exibido_sem_decimal(tmp_path: Path):
     caminho = tmp_path / "relatorio_ano.xlsx"
     escrever_relatorio_completo(contexto, caminho)
 
-    aba = load_workbook(caminho, data_only=True)["4. Tendências"]
-    linha_ano = next(linha for linha in range(1, aba.max_row + 1)
-                     if aba.cell(linha, 1).value == 2019)
-    assert aba.cell(linha_ano, 1).number_format == "0"  # ano sem milhar: 2019, não 2.019
-    assert aba.cell(linha_ano + 1, 1).value == 2020
-    assert aba.cell(linha_ano + 2, 1).value is None
+    # curadoria: a análise aparece uma vez só (Dashboard); o ano sem
+    # milhar é conferido onde ela está (tabela de apoio transposta)
+    aba = load_workbook(caminho, data_only=True)["2. Dashboard"]
+    celulas = [c for linha in aba.iter_rows() for c in linha if c.value is not None]
+    anos = [c for c in celulas if str(c.value) in ("2019", "2020")]
+    assert {str(c.value) for c in anos} == {"2019", "2020"}  # nunca 2.019
+    assert not any(str(c.value) in ("2.019", "2019.0", "2020.0") for c in celulas)
 
 
 def test_resultado_completo_de_segmentos_tem_aba_de_detalhamento(tmp_path: Path):

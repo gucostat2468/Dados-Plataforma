@@ -57,7 +57,8 @@ def test_titulos_de_grafico_sao_pergunta_e_pizza_tem_rotulo_completo(tmp_path):
     assert "— maiores" not in tudo
     assert "— participação" not in tudo
     assert "— evolução" not in tudo
-    assert "Quem lidera em" in tudo or "De onde vem" in tudo
+    # curadoria: título uma vez só, na faixa do painel (não duplicado no
+    # gráfico); a pergunta é conferida no texto da planilha, abaixo
     if "pieChart" in tudo or "doughnutChart" in tudo:
         assert 'showPercent val="1"' in tudo
         assert 'showCatName val="1"' in tudo
@@ -69,6 +70,7 @@ def test_titulos_de_grafico_sao_pergunta_e_pizza_tem_rotulo_completo(tmp_path):
     for ws in wb.worksheets:
         for linha in ws.iter_rows(values_only=True):
             textos += [str(v) for v in linha if v]
+    assert any("Quem" in t and "?" in t for t in textos)
     assert any("Soma até aqui" in t for t in textos)
     assert not any(t.strip() == "Acumulado" for t in textos)
     assert any("soma correndo de cima para baixo" in t for t in textos)

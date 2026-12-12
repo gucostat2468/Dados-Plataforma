@@ -99,7 +99,7 @@ def test_aba_dashboard_no_relatorio(tmp_path):
     livro = load_workbook(caminho)
     assert livro.sheetnames[1] == "2. Dashboard"
     dashboard = livro["2. Dashboard"]
-    assert len(dashboard._charts) >= 7
+    assert len(dashboard._charts) >= 6  # curadoria: sem painel repetido
     tipos = {type(g).__name__ for g in dashboard._charts}
     assert {"LineChart", "BarChart", "PieChart", "ScatterChart"} <= tipos
     textos = [str(c.value) for linha in dashboard.iter_rows() for c in linha if c.value]
