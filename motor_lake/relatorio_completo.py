@@ -471,7 +471,9 @@ def _qualidade(lv, c):
                       "points": [{"fill": {"color": VERMELHO if v > 0.20 else CINZA_BARRA}} for v in vazias["Vazio"]],
                       "gap": 45, "data_labels": _rotulos("0%")})
         _grafico_limpo(g, mostrar_valores=True)
-        g.set_y_axis({"reverse": True, "num_font": {"name": FONTE_GRAFICO, "size": 9, "color": CINZA_TEXTO},
+        g.set_y_axis({"reverse": True, "interval_unit": 1, "interval_tick": 1,
+                      "label_position": "next_to",
+                      "num_font": {"name": FONTE_GRAFICO, "size": 9, "color": CINZA_TEXTO},
                       "line": {"color": BORDA}, "major_tick_mark": "none"})
         g.set_x_axis({"visible": False, "major_gridlines": {"visible": False}})
         altura = 30 + 28 * len(vazias)
@@ -662,7 +664,9 @@ def _anomalias(lv, c, capa):
                       "points": [{"fill": {"color": AZUL_DESTAQUE if i < vitais else CINZA_BARRA}} for i in range(len(top))],
                       "data_labels": _rotulos()})
         _grafico_limpo(g, mostrar_valores=True)
-        g.set_y_axis({"reverse": True, "num_font": {"name": FONTE_GRAFICO, "size": 9, "color": CINZA_TEXTO},
+        g.set_y_axis({"reverse": True, "interval_unit": 1, "interval_tick": 1,
+                      "label_position": "next_to",
+                      "num_font": {"name": FONTE_GRAFICO, "size": 9, "color": CINZA_TEXTO},
                       "line": {"color": BORDA}, "major_tick_mark": "none"})
         g.set_x_axis({"visible": False, "major_gridlines": {"visible": False}})
         altura = 30 + 32 * len(top)
@@ -752,9 +756,30 @@ def _grafico_limpo(g, eixo_categorias=None, mostrar_valores=False, formato_valor
     g.set_plotarea({"border": {"none": True}, "fill": {"none": True}})
     fonte = {"name": FONTE_GRAFICO, "size": 8, "color": CINZA_TEXTO}
     g.set_x_axis({"num_font": fonte, "line": {"color": BORDA}, "major_tick_mark": "none",
-                  **(eixo_categorias or {})})
+                  "interval_unit": 1, "interval_tick": 1,
+                  "label_position": "next_to", **(eixo_categorias or {})})
     g.set_y_axis({"visible": not mostrar_valores, "num_font": fonte, "major_gridlines": {"visible": False},
                   "line": {"none": True}, **({"num_format": formato_valores} if not mostrar_valores else {})})
+
+
+def _eixo_categorias(n_categorias, tamanho=9, rotacionar=False):
+    """Um rótulo por categoria, sempre: o renderizador (Excel/LibreOffice)
+    nunca pode pular nome por falta de espaço. Se apertar, a fonte encolhe
+    (e o chamador aumenta a área/rotaciona), mas nenhum nome some."""
+    n = max(int(n_categorias or 0), 1)
+    fonte = 7 if n > 18 else 8 if n > 12 else tamanho
+    eixo = {"interval_unit": 1, "interval_tick": 1,
+            "label_position": "next_to",
+            "num_font": {"name": FONTE_GRAFICO, "size": fonte,
+                         "color": CINZA_TEXTO}}
+    if rotacionar:
+        eixo["num_font"]["rotation"] = -45
+    return eixo
+
+
+def _altura_barras(n_categorias, altura_base=300):
+    """Altura para caber todos os nomes: ~26px por categoria + título/eixo."""
+    return max(int(altura_base), 76 + 26 * max(int(n_categorias or 0), 1))
 
 
 def _rotulos(formato="[$-416]#,##0"):
@@ -1182,15 +1207,20 @@ def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise)
                   f"por {_legivel(categoria).lower()}?")
     grafico.set_title({"name": titulo})
     grafico.set_legend({"none": len(series) == 1, "position": "bottom"})
-    grafico.set_size({"width": 760, "height": 320})
+    altura_grafico = _altura_barras(len(categorias), 320) if tipo_grafico == "bar" else 320
+    grafico.set_size({"width": 760, "height": altura_grafico})
     grafico.set_chartarea({"border": {"none": True}, "fill": {"color": BRANCO}})
     grafico.set_plotarea({"border": {"none": True}, "fill": {"color": BRANCO}})
     grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
                         "num_format": FORMATO_EXCEL.get(formatos.get(medida), "[$-416]#,##0.##")})
     if tipo_grafico == "bar":
-        grafico.set_y_axis({"reverse": True, "major_tick_mark": "none"})
+        grafico.set_y_axis({"reverse": True, "major_tick_mark": "none",
+                            **_eixo_categorias(len(categorias))})
+    else:
+        grafico.set_x_axis(_eixo_categorias(len(categorias),
+                                            rotacionar=len(categorias) > 8))
     ws.insert_chart(linha, 0, grafico, {"x_offset": 4, "y_offset": 5})
-    return linha + 18
+    return linha + max(18, altura_grafico // 20 + 1)
 
 
 def _negocio(lv, c, tipo_analise=None, nome_aba="8. Negócio", titulo_aba="ANÁLISE DE NEGÓCIO"):
@@ -1279,7 +1309,16 @@ def _negocio(lv, c, tipo_analise=None, nome_aba="8. Negócio", titulo_aba="ANÁL
                      lv.nota)
             linha += 1
         if tipo_analise:
-            linha = _adicionar_grafico_negocio(lv, ws, linha, df, formatos, r, tipo_analise)
+            # mesmo ângulo (tipo + medida + agrupamento) não vira gráfico
+            # repetido na mesma aba; a tabela continua, o gráfico não duplica
+            chave = (ws.get_name(), tipo_analise, _medida_principal(r, df),
+                     tuple(cfg._lista(r.get("agrupar_por"))))
+            vistos = getattr(lv, "_graficos_vistos", None)
+            if vistos is None:
+                vistos = lv._graficos_vistos = set()
+            if chave not in vistos:
+                vistos.add(chave)
+                linha = _adicionar_grafico_negocio(lv, ws, linha, df, formatos, r, tipo_analise)
         achados[nr] = (df, formatos)
     abc = _curva_abc(c) if tipo_analise in (None, "segmentos") else None
     if abc is not None:
@@ -1407,6 +1446,8 @@ def _grafico_aux(lv, ws, linha, coluna, titulo, categorias, series, tipo="line",
         grafico.set_hole_size(55)
     grafico.set_title({"name": titulo, "name_font": {"size": 13, "bold": True, "color": NAVY}})
     grafico.set_legend({"none": len(series) == 1 and tipo != "doughnut", "position": "bottom"})
+    if tipo == "bar":
+        altura = _altura_barras(len(categorias), altura)
     grafico.set_size({"width": largura, "height": altura})
     grafico.set_chartarea({"border": {"none": True}, "fill": {"color": BRANCO}})
     grafico.set_plotarea({"border": {"none": True}, "fill": {"color": BRANCO}})
@@ -1414,9 +1455,14 @@ def _grafico_aux(lv, ws, linha, coluna, titulo, categorias, series, tipo="line",
         grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
                             "num_format": FORMATO_EXCEL.get(formato, "[$-416]#,##0.##"),
                             "reverse": tipo == "bar"})
-        grafico.set_x_axis({"num_font": {"size": 9, "color": TEXTO_SUAVE},
-                            "num_format": FORMATO_EXCEL.get(
-                                "moeda0" if formato == "moeda" else formato, "[$-416]#,##0.##")})
+        if tipo == "bar":
+            grafico.set_y_axis({"reverse": True,
+                                **_eixo_categorias(len(categorias))})
+        else:
+            grafico.set_x_axis({**_eixo_categorias(
+                                    len(categorias),
+                                    rotacionar=len(categorias) > 8),
+                                "num_format": "General"})
     ws.insert_chart(linha, coluna, grafico, {"x_offset": 4, "y_offset": 5})
     return linha + max(16, altura // 20)
 
@@ -1494,6 +1540,7 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
         grafico.add_series(opcoes_serie(1, series[0]))
         linha_g = montar("line")
         linha_g.add_series(opcoes_serie(2, series[1]))
+        linha_g.set_x_axis(_eixo_categorias(n, rotacionar=n > 8))
         grafico.combine(linha_g)
     elif tipo == "column_stacked":
         grafico = montar("column", "stacked")
@@ -1513,6 +1560,8 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
     legenda = len(series) > 1 or tipo in ("pie", "doughnut")
     grafico.set_legend({"none": not legenda, "position": "bottom",
                         "font": {"size": 9, "color": TEXTO_SUAVE}})
+    if tipo == "bar":
+        altura = _altura_barras(n, altura)
     grafico.set_size({"width": largura, "height": altura})
     grafico.set_chartarea({"border": {"color": BORDA, "width": 0.75}, "fill": {"color": BRANCO}})
     grafico.set_plotarea({"border": {"none": True}, "fill": {"color": BRANCO}})
@@ -1525,17 +1574,23 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
                                if tipo == "bar" and painel.get("eixo_max") else {}),
                             "name": painel.get("eixo_y") if tipo != "bar" else None,
                             "name_font": {"size": 9, "color": TEXTO_SUAVE},
-                            "num_font": {"size": 9, "color": TEXTO_SUAVE}})
+                            **(_eixo_categorias(n) if tipo == "bar" else
+                               {"num_font": {"size": 9, "color": TEXTO_SUAVE}})})
         fmt_x = FORMATO_EXCEL.get("moeda0" if painel.get("formato_x") == "moeda"
                                   else painel.get("formato_x") or painel["formato"],
                                   "[$-416]#,##0")
         grafico.set_x_axis({**({"min": painel["eixo_min"], "max": painel["eixo_max"]}
                                if tipo == "bar" and painel.get("eixo_max") else {}),
-                            "num_font": {"size": 9, "color": TEXTO_SUAVE},
+                            **({} if tipo in ("bar", "scatter") else
+                               _eixo_categorias(n, rotacionar=n > 8)),
+                            "num_font": (_eixo_categorias(n, rotacionar=n > 8)["num_font"]
+                                         if tipo not in ("bar", "scatter") else
+                                         {"size": 9, "color": TEXTO_SUAVE}),
                             "num_format": fmt_x if tipo in ("bar", "scatter") else "General",
                             "name": painel.get("eixo_x") if tipo in ("bar", "scatter") else None,
                             "name_font": {"size": 9, "color": TEXTO_SUAVE},
-                            "label_position": "low"})
+                            "label_position": "next_to" if tipo not in ("bar", "scatter")
+                                              else "low"})
     ws.insert_chart(linha, coluna, grafico, {"x_offset": 4, "y_offset": 4})
 
 
@@ -1649,8 +1704,11 @@ def _painel_na_grade(lv, ws, linha, coluna, colunas_painel, painel, largura):
     ws.set_row(linha, 26)
     altura_grafico = 0
     if painel["tipo"] != "heatmap":
-        _grafico_painel(lv, ws, linha + 1, coluna, painel, largura=largura, altura=300)
-        altura_grafico = 16
+        altura_px = (_altura_barras(len(painel["categorias"]), 300)
+                     if painel["tipo"] == "bar" else 300)
+        _grafico_painel(lv, ws, linha + 1, coluna, painel, largura=largura,
+                        altura=altura_px)
+        altura_grafico = max(16, altura_px // 20 + 1)
     linha_leitura = linha + 1 + altura_grafico
     ws.merge_range(linha_leitura, coluna, linha_leitura + 1, coluna + colunas_painel - 1,
                    f"Leitura: {painel['leitura']}",
@@ -1823,7 +1881,9 @@ def _visao_executiva(lv, c):
             registro = RegistroCores()
             for rk in ranks[:4]:
                 registro.cores(rk["tabela"].iloc[:10, 0].astype(str).tolist())
-            r = ranks[0]
+            # diversifica: ranking de outra medida que a tendência, se houver
+            r = next((rk for rk in ranks
+                      if not tends or rk["medida"] != tends[0]["medida"]), ranks[0])
             tab = r["tabela"].head(10)
             tipo = "doughnut" if len(tab) <= 6 else "bar"
             categorias = tab.iloc[:, 0].astype(str).tolist()
@@ -2246,6 +2306,15 @@ def _qualidade_confianca(lv, c):
         linha = lv.tabela(ws, linha + 1, regras_df)
         ws.set_column(0, 0, 58)
         ws.set_column(1, 1, 52)
+    # cobertura de perspectivas: cada medida/dimensão declarada em algum
+    # ângulo, e o que ficou de fora nomeado com o motivo
+    from motor_lake.cobertura_perspectivas import cobertura as _cobertura
+    cob = _cobertura(c, analise)
+    lv.faixa(ws, linha, "COBERTURA DE PERSPECTIVAS — O QUE FOI ANALISADO E O QUE FICOU DE FORA", 10)
+    ws.merge_range(linha + 1, 0, linha + 1, 9, cob["resumo"], lv.nota)
+    ws.set_row(linha + 1, 36)
+    linha = lv.tabela(ws, linha + 2, pd.DataFrame(cob["linhas"]))
+    ws.set_column(0, 0, 34); ws.set_column(3, 3, 90)
     ws.merge_range(linha, 0, linha, 9,
                    "O detalhe linha a linha do que ficou de fora, com arquivo, linha e ação recomendada, "
                    "está no relatório de erros. Corrija na fonte e rode de novo: a nota deve subir.",
@@ -2613,8 +2682,7 @@ def _grafico_atual_x_previsao(lv, ws, linha, serie, moeda, rotulo):
                      "font": {"name": FONTE_GRAFICO, "size": 10, "color": CINZA_TEXTO}})
     area.set_chartarea({"border": {"none": True}, "fill": {"color": BRANCO}})
     area.set_plotarea({"border": {"none": True}, "fill": {"color": BRANCO}})
-    area.set_x_axis({"num_font": {"name": FONTE_GRAFICO, "size": 9,
-                                  "color": CINZA_TEXTO, "rotation": -30},
+    area.set_x_axis({**_eixo_categorias(len(rotulos), rotacionar=True),
                      "line": {"color": BORDA}, "major_tick_mark": "none"})
     area.set_y_axis({"num_font": {"name": FONTE_GRAFICO, "size": 9,
                                   "color": CINZA_TEXTO},
@@ -3346,7 +3414,9 @@ def _ml(lv, c):
                   "points": [{"fill": {"color": AZUL_DESTAQUE if m == r["melhor"] else CINZA_BARRA}} for m in comp["Modelo"]],
                   "data_labels": _rotulos("0%")})
     _grafico_limpo(g, mostrar_valores=True)
-    g.set_y_axis({"reverse": True, "num_font": {"name": FONTE_GRAFICO, "size": 9, "color": CINZA_TEXTO},
+    g.set_y_axis({"reverse": True, "interval_unit": 1, "interval_tick": 1,
+                  "label_position": "next_to",
+                  "num_font": {"name": FONTE_GRAFICO, "size": 9, "color": CINZA_TEXTO},
                   "line": {"color": BORDA}, "major_tick_mark": "none"})
     g.set_x_axis({"visible": False, "major_gridlines": {"visible": False}, "min": 0, "max": 1})
     g.set_size({"width": 760, "height": 150})
@@ -3380,7 +3450,9 @@ def _ml(lv, c):
                       "points": [{"fill": {"color": AZUL_DESTAQUE if i < 3 else CINZA_BARRA}} for i in range(len(imp))],
                       "data_labels": _rotulos("0%")})
         _grafico_limpo(g, mostrar_valores=True)
-        g.set_y_axis({"reverse": True, "num_font": {"name": FONTE_GRAFICO, "size": 9, "color": CINZA_TEXTO},
+        g.set_y_axis({"reverse": True, "interval_unit": 1, "interval_tick": 1,
+                      "label_position": "next_to",
+                      "num_font": {"name": FONTE_GRAFICO, "size": 9, "color": CINZA_TEXTO},
                       "line": {"color": BORDA}, "major_tick_mark": "none"})
         g.set_x_axis({"visible": False, "major_gridlines": {"visible": False}})
         altura = 30 + 28 * len(imp)

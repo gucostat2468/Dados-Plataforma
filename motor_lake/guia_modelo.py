@@ -792,6 +792,9 @@ def gerar_guia(nome, projeto, dims, fatos, calendario, relatorios, pasta_gold_fi
                "- No desenho interativo (`_star_schema.html`), aba **Dicionário DAX**: busca, filtro por família e copiar com um clique.",
                "", "Medidas por família:"]
     linhas += [f"- {familia}: {qtd}" for familia, qtd in catalogo["contagem_por_familia"].items()]
+    # roteiro do que levantar no Power BI, espelhando o relatório
+    from motor_lake.cobertura_perspectivas import roteiro_power_bi
+    linhas += ["", roteiro_power_bi(catalogo, projeto, dims)]
 
     Path(caminho_md).write_text("\n".join(linhas) + "\n", encoding="utf-8")
     return Path(caminho_md)

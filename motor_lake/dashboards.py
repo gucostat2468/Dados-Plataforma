@@ -76,12 +76,14 @@ def _rotulo_periodo(valor):
 
 def _painel(pid, familia, pergunta, leitura, tipo, categorias, series, formato,
             tabela, tipos_tabela, largura="metade", orientacao="vertical",
-            barra_dados=None, mapa_calor=False, eixo_x=None, eixo_y=None):
+            barra_dados=None, mapa_calor=False, eixo_x=None, eixo_y=None,
+            medida=None, dimensao=None, angulo=None):
     return {"id": pid, "familia": familia, "pergunta": pergunta, "leitura": leitura,
             "tipo": tipo, "categorias": categorias, "series": series, "formato": formato,
             "tabela": tabela, "tipos_tabela": tipos_tabela, "largura": largura,
             "orientacao": orientacao, "barra_dados": barra_dados, "mapa_calor": mapa_calor,
-            "eixo_x": eixo_x, "eixo_y": eixo_y}
+            "eixo_x": eixo_x, "eixo_y": eixo_y, "medida": medida,
+            "dimensao": dimensao, "angulo": angulo or familia}
 
 
 def _serie(nome, valores, cor, pontos=None, tracejada=False):
@@ -113,7 +115,7 @@ def _painel_tendencia(t, cores):
                    [_serie(med, serie.values, FAMILIAS["tendencia"][0]),
                     _serie("Média móvel (3 períodos)", movel.values, "#B85518", tracejada=True)],
                    t["formato"], tabela, tipos, largura="inteira", orientacao="horizontal",
-                   eixo_y=med)
+                   eixo_y=med, medida=t["medida"], angulo="tendencia")
 
 
 def _painel_acumulado(t):
@@ -128,12 +130,11 @@ def _painel_acumulado(t):
     leitura = (f"Somando período a período, o acumulado chega a "
                f"{fmt_valor(float(acumulado.iloc[-1]), t['formato'])}. A inclinação da área mostra "
                "onde o ritmo acelerou ou desacelerou.")
-    rotulos_grafico = [r if i % 3 == 0 or i == len(rotulos) - 1 else ""
-                       for i, r in enumerate(rotulos)]
     return _painel("acumulado", "tendencia", f"Quanto {med.lower()} já acumulou no período?",
-                   leitura, "area", rotulos_grafico,
+                   leitura, "area", rotulos,
                    [_serie(f"{med} acumulado", acumulado.values, FAMILIAS["tendencia"][0])],
-                   t["formato"], tabela, {f"{med} acumulado": t["formato"]}, eixo_y=med)
+                   t["formato"], tabela, {f"{med} acumulado": t["formato"]}, eixo_y=med,
+                   medida=t["medida"], angulo="tendencia")
 
 
 def _tabela_ranking(r, limite=10):
@@ -169,7 +170,8 @@ def _painel_ranking(r, cores):
                    f"Quem mais pesa em {med.lower()} por {dim}?", leitura, "bar", categorias,
                    [_serie(med, tab.iloc[:, 1].astype(float), FAMILIAS["ranking"][0],
                            pontos=cores.cores(categorias))],
-                   r["formato"], _tabela_ranking(r), tipos, barra_dados=med, eixo_x=med)
+                   r["formato"], _tabela_ranking(r), tipos, barra_dados=med, eixo_x=med,
+                   medida=r["medida"], dimensao=r["dimensao"], angulo="ranking")
 
 
 def _agrupar_outros(tab, limite=5):
@@ -220,7 +222,8 @@ def _painel_participacao(r, cores, tipo, pid):
                    [_serie(med, valores, FAMILIAS["participacao"][0],
                            pontos=cores.cores(categorias))],
                    r["formato"], tabela, {med: r["formato"], "Participação": "percentual"},
-                   barra_dados=None)
+                   barra_dados=None, medida=r["medida"], dimensao=r["dimensao"],
+                   angulo="participacao")
 
 
 def _painel_colunas_ranking(r, cores):
@@ -234,7 +237,8 @@ def _painel_colunas_ranking(r, cores):
                    f"Como {med.lower()} se compara entre {dim}?", leitura, "column", categorias,
                    [_serie(med, tab.iloc[:, 1].astype(float), FAMILIAS["ranking"][0],
                            pontos=cores.cores(categorias))],
-                   r["formato"], _tabela_ranking(r, 8), tipos, barra_dados=med, eixo_y=med)
+                   r["formato"], _tabela_ranking(r, 8), tipos, barra_dados=med, eixo_y=med,
+                   medida=r["medida"], dimensao=r["dimensao"], angulo="ranking")
 
 
 def _painel_fluxo(fluxo_dados, cores):
@@ -471,8 +475,37 @@ def _painel_qualidade(score):
 
 # ------------------------------------------------------------------ montagem
 
+def _fatia_legivel(r):
+    """Pizza/rosca só quando a menor fatia cabe número (>= 8%)."""
+    _, valores = _agrupar_outros(r["tabela"])
+    total = sum(valores)
+    return total > 0 and min(valores) / total >= 0.08 and all(v >= 0 for v in valores)
+
+
+def _escolher_ranking(ranks, usados, preferir_fatia=False):
+    """Próximo ranking com ângulo novo: medida diferente primeiro,
+    depois dimensão diferente; nunca o mesmo par já usado."""
+    candidatos = [r for r in ranks if (r["medida"], r["dimensao"]) not in usados]
+    if not candidatos:
+        return None
+    medidas_usadas = {m for m, _ in usados}
+    def menor_fatia(r):
+        _, valores = _agrupar_outros(r["tabela"])
+        return min(valores) / sum(valores) if sum(valores) else 0
+    candidatos.sort(key=lambda r: (
+        bool(r.get("tem_negativo")),
+        not (preferir_fatia and _fatia_legivel(r)),
+        r["medida"] in medidas_usadas,
+        -menor_fatia(r) if preferir_fatia else 0))
+    return candidatos[0]
+
+
 def montar_paineis(contexto, analise):
-    """Painéis do dashboard na ordem de leitura + ausências explicadas."""
+    """Painéis do dashboard na ordem de leitura + ausências explicadas.
+
+    Diversificação: no máximo um ranking, uma participação e uma
+    tendência por medida; os demais painéis buscam outra medida ou
+    dimensão declarada em vez de repetir o mesmo ângulo."""
     cores = RegistroCores()
     paineis, ausencias = [], []
     if not analise:
@@ -483,32 +516,53 @@ def montar_paineis(contexto, analise):
     cruzes = analise.get("cruzamentos") or []
     fluxo_dados = analise.get("fluxo")
 
-    # registra as cores das categorias principais primeiro: a cor nasce no ranking
-    # e se repete igual na pizza, no empilhado e na dispersão
-    for r in ranks[:4]:
+    for r in ranks[:6]:
         cores.cores(r["tabela"].iloc[:10, 0].astype(str).tolist())
 
-    if tends:
-        paineis.append(_painel_tendencia(tends[0], cores))
+    tendencia = tends[0] if tends else None
+    if tendencia:
+        paineis.append(_painel_tendencia(tendencia, cores))
     else:
         ausencias.append("Linha de tendência e área acumulada: o projeto não declarou relatório "
                          "por período (ano-mês/ano), então não há evolução para desenhar.")
-    if ranks:
-        paineis.append(_painel_ranking(ranks[0], cores))
-        paineis.append(_painel_participacao(ranks[1] if len(ranks) > 1 else ranks[0],
-                                            cores, "pie", "participacao-pizza"))
+
+    usados = set()
+    ranking = ranks[0] if ranks else None
+    participacao = None
+    if ranking:
+        paineis.append(_painel_ranking(ranking, cores))
+        usados.add((ranking["medida"], ranking["dimensao"]))
+        # participação: outro ângulo se existir; senão o mesmo ranking
+        # (um painel de participação por medida continua valendo)
+        participacao = _escolher_ranking(ranks, usados, preferir_fatia=True) or ranking
+        paineis.append(_painel_participacao(participacao, cores, "pie",
+                                            "participacao-pizza"))
+        usados.add((participacao["medida"], participacao["dimensao"]))
     else:
         ausencias.append("Barras de ranking e pizza de participação: nenhuma dimensão declarada "
                          "com medida somável para ranquear.")
+
     if fluxo_dados:
         paineis.append(_painel_fluxo(fluxo_dados, cores))
         saldo = _painel_saldo(fluxo_dados)
         if saldo:
             paineis.append(saldo)
-    elif len(ranks) > 1:
-        paineis.append(_painel_colunas_ranking(ranks[1], cores))
-    if len(ranks) > 2:
-        paineis.append(_painel_participacao(ranks[2], cores, "doughnut", "participacao-rosca"))
+    else:
+        # colunas só com medida nova: repetir o ranking em outro formato
+        # não é ângulo novo
+        colunas = next((r for r in ranks
+                        if r["medida"] not in {m for m, _ in usados}), None)
+        if colunas:
+            paineis.append(_painel_colunas_ranking(colunas, cores))
+            usados.add((colunas["medida"], colunas["dimensao"]))
+
+    # segunda participação (rosca) só com medida ainda não usada nela
+    rosca = next((r for r in ranks
+                  if participacao is None or r["medida"] != participacao["medida"]), None)
+    if rosca and (rosca["medida"], rosca["dimensao"]) not in usados:
+        paineis.append(_painel_participacao(rosca, cores, "doughnut",
+                                            "participacao-rosca"))
+        usados.add((rosca["medida"], rosca["dimensao"]))
     elif fluxo_dados and fluxo_dados.get("recortes"):
         nome_recorte, tabela_recorte = next(iter(fluxo_dados["recortes"].items()))
         rot_s = fluxo_dados["rotulo_saida"]
@@ -519,6 +573,7 @@ def montar_paineis(contexto, analise):
                                             "Participação": tabela_recorte[rot_s] /
                                             max(tabela_recorte[rot_s].sum(), 1)})}
             paineis.append(_painel_participacao(fake, cores, "doughnut", "participacao-rosca"))
+
     composicao = _composicao_tempo(contexto, cores) or (
         _composicao_cruzamento(contexto, cruzes[0], cores) if cruzes else None)
     if composicao:
@@ -526,10 +581,15 @@ def montar_paineis(contexto, analise):
     else:
         ausencias.append("Colunas empilhadas de composição: falta um cruzamento período × dimensão "
                          "ou dimensão × dimensão declarado.")
-    if tends:
-        acumulado = _painel_acumulado(tends[0])
+
+    # acumulado só de outra medida: da mesma, é a tendência repetida
+    outra_tendencia = next((t for t in tends
+                            if tendencia is None or t["medida"] != tendencia["medida"]), None)
+    if outra_tendencia:
+        acumulado = _painel_acumulado(outra_tendencia)
         if acumulado:
             paineis.append(acumulado)
+
     dispersao = _painel_dispersao(contexto, cores)
     if dispersao:
         paineis.append(dispersao)
@@ -542,4 +602,17 @@ def montar_paineis(contexto, analise):
             paineis.append(heatmap)
     if analise.get("score"):
         paineis.append(_painel_qualidade(analise["score"]))
+
+    # projeto com uma medida só: explica a concentração e o caminho
+    medidas_declaradas = {m for nome, (df, formatos)
+                          in (contexto.get("relatorios") or {}).items()
+                          for m in formatos if m in df}
+    if len(medidas_declaradas) == 1 and paineis:
+        unica = next(iter(medidas_declaradas))
+        nota = (f" Os painéis se concentram em {_legivel(unica).lower()} porque é a única "
+                "medida declarada neste projeto; declare outras medidas ou dimensões "
+                "nos relatórios (ex.: uma segunda medida somável e um cruzamento) "
+                "para o dashboard diversificar os ângulos automaticamente.")
+        paineis[0]["leitura"] += nota
+        ausencias.append("Diversificação limitada:" + nota)
     return {"paineis": paineis, "ausencias": ausencias, "cores": cores.mapa}
