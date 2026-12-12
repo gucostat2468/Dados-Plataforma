@@ -379,5 +379,7 @@ def test_rodada35_mascaramento_automatico_cobre_nome_de_pessoa():
     assert "nome_produto" not in sensiveis
     assert "nome_cidade" not in sensiveis
     assert "valor" not in sensiveis
-    # sem declaração, nada muda (anti-adivinhação)
-    assert colunas_sensiveis({"tabelas": projeto["tabelas"]}) == {}
+    # LGPD por padrão (auditoria de maturidade): sem declaração mascara
+    assert colunas_sensiveis({"tabelas": projeto["tabelas"]}) == sensiveis
+    opt_out = {"privacidade": {"mascarar_automatico": False}, "tabelas": projeto["tabelas"]}
+    assert colunas_sensiveis(opt_out) == {}

@@ -287,7 +287,7 @@ def _cap_cruzamentos(analise):
     return _capitulo(
         "cruzamentos", "As combinações que mais pesam", paragrafos,
         "Cruzamento mostra o que ranking sozinho esconde: às vezes o campeão "
-        "só é campeão num canal, numa região ou num perfil específico.",
+        "só é campeão num recorte específico dos dados.",
         "Combinação forte é associação, não causa: replicar sem testar pode "
         "não repetir o resultado.")
 
@@ -389,7 +389,7 @@ def _cap_qualidade(analise):
     else:
         paragrafos.append(
             "Se as linhas que ficaram de fora forem diferentes das que "
-            "entraram — por exemplo, um canal que preenche pior — os números "
+            "entraram — por exemplo, um grupo que preenche pior — os números "
             "ficam enviesados para o perfil que preenche melhor. Corrigir os "
             "principais motivos no relatório de erros e rodar de novo é o "
             "caminho mais curto para uma leitura confiável.")

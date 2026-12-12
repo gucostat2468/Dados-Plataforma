@@ -38,4 +38,9 @@ def test_mascaramento_declarado_por_projeto():
     assert mascarado.iloc[0]["cpf"] == "***.***.***-09"
     assert mascarado.iloc[0]["valor"] == 10.0
     assert df.iloc[0]["cpf"] == "12345678909"  # original intacto
-    assert colunas_sensiveis({}) == {}  # sem declaração, nada muda
+    # LGPD por padrão (auditoria 2026-12-12): sem declaração, coluna
+    # pessoal conhecida mascara; desligar exige opt-out explícito
+    sem_declaracao = {"tabelas": projeto["tabelas"]}
+    assert colunas_sensiveis(sem_declaracao) == {"cpf": "cpf"}
+    opt_out = {**sem_declaracao, "privacidade": {"mascarar_automatico": False}}
+    assert colunas_sensiveis(opt_out) == {}

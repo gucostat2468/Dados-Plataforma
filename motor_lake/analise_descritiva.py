@@ -161,9 +161,15 @@ def score_qualidade(contexto):
     conjunto = sum(1 for v in violacoes if v.get("severidade") == "bloqueia"
                    and v.get("_indice") is None
                    and v.get("tipo_regra") in {"volume", "frescor"})
+    # Conflito de grão e escala misturada publicam número errado com cara
+    # de certo: penalizam como quarentena, nunca passam com nota alta.
+    conflitos = sum(r.get("conflitos_grao", 0) for r in tabelas.values())
+    escalas = sum(len(r.get("alertas_escala") or []) for r in tabelas.values())
     componentes.append(("Dentro das regras",
-                        "1 − (separadas para revisão + ½ alertas + volume/frescor) ÷ recebidas",
-                        max(0.0, nota_pct(chegaram - quarentena - 0.5 * alertas - conjunto,
+                        "1 − (separadas para revisão + ½ alertas + volume/frescor "
+                        "+ conflitos de grão + escalas misturadas) ÷ recebidas",
+                        max(0.0, nota_pct(chegaram - quarentena - 0.5 * alertas - conjunto
+                                          - conflitos - escalas * max(chegaram, 1) * 0.05,
                                           chegaram)), 20))
     componentes.append(("Reconciliação", "validações aprovadas (Silver × Gold, grão, ligações)",
                         nota_pct(sum(1 for _, _, ok in validacoes if ok), len(validacoes)), 15))
@@ -178,6 +184,7 @@ def score_qualidade(contexto):
         "duplicadas": duplicadas, "quarentena": quarentena,
         "cobertura": aproveitadas / chegaram if chegaram else 1.0,
         "alertas_regras": alertas,
+        "conflitos_grao": conflitos, "alertas_escala": escalas,
         "limiar_verde": float(cfg_q.get("limiar_verde", 90)),
         "limiar_ambar": float(cfg_q.get("limiar_ambar", 75)),
     }
@@ -864,8 +871,9 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
                 add(f"{_legivel(t['medida'])} {direcao} {fmt_pct(abs(var))} no último período",
                     f"{rotulo_valor(serie.index[-1])} fechou em {fmt_valor(ultimo, t['formato'])}, "
                     f"contra {fmt_valor(anterior, t['formato'])} em {rotulo_valor(serie.index[-2])}.",
-                    "Pode ser sazonalidade, evento do calendário ou mudança real no "
-                    "comportamento medido; compare com o mesmo período do ano anterior antes de concluir.",
+                    "Pode ser efeito do calendário, mudança de exposição ou mudança "
+                    "real no comportamento medido; compare com um período comparável "
+                    "anterior (mesma base e exposição) antes de concluir.",
                     "Confirme se o período está completo e cruze com o calendário de eventos; "
                     "se a variação se repetir por 2–3 períodos, trate como tendência.",
                     45 + min(abs(var), 1) * 50)
