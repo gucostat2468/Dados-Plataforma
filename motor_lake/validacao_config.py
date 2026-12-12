@@ -14,6 +14,7 @@ Princípios:
 - Nenhuma regra de negócio de um projeto específico mora aqui: os valores
   permitidos são os do motor, e projeto novo entra só com configuração.
 """
+import math
 import re
 
 TIPOS_COLUNA = {"texto", "numero", "inteiro", "data", "email", "telefone", "cpf", "booleano"}
@@ -48,6 +49,28 @@ def _lista(v):
     if v is None:
         return []
     return list(v) if isinstance(v, (list, tuple)) else [v]
+
+
+def _mapa(problemas, caminho, valor):
+    """Mapa de configuração ou problema claro (nunca AttributeError cru)."""
+    if valor is None:
+        return {}
+    if not isinstance(valor, dict):
+        problemas.append(f"{caminho}: precisa ser um mapa de configurações")
+        return {}
+    return valor
+
+
+# Nome de projeto/tabela vira pasta/arquivo no lake: nada de '/', '..' ou
+# caminho absoluto, senão a publicação escreveria/apagaria fora do lake.
+_SEGMENTO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def _checar_segmento(problemas, caminho, nome, rotulo="nome"):
+    texto = str(nome)
+    if not _SEGMENTO.match(texto) or ".." in texto:
+        problemas.append(f"{caminho}: {rotulo} inválido: {nome!r} (use letras, números, "
+                         "'_', '-' ou '.', sem '/' nem '..')")
 
 
 def _checar_pct(problemas, caminho, valor):
@@ -89,6 +112,7 @@ def validar_projetos(projetos) -> list[str]:
         return ["projetos: precisa ser um mapa de projetos não vazio"]
     for nome, projeto in projetos.items():
         base = f"projetos.{nome}"
+        _checar_segmento(problemas, base, nome, "nome de projeto")
         if not isinstance(projeto, dict):
             problemas.append(f"{base}: projeto precisa ser um mapa de configurações")
             continue
@@ -112,6 +136,14 @@ def validar_projetos(projetos) -> list[str]:
                 problemas.append(f"{cf}: fonte de banco precisa de 'url' ou 'conexao' (nome no .env)")
             if fonte.get("tipo") == "api" and not fonte.get("url"):
                 problemas.append(f"{cf}.url: fonte de API precisa de 'url'")
+            for campo in ("senha", "password", "token", "secret"):
+                if fonte.get(campo):
+                    problemas.append(f"{cf}.{campo}: credencial não vai no YAML; "
+                                     "use o nome da variável no .env")
+            url_fonte = str(fonte.get("url") or "")
+            if "://" in url_fonte and "@" in url_fonte.split("://", 1)[1].split("/", 1)[0]:
+                problemas.append(f"{cf}.url: URL com usuário/senha não vai no YAML; "
+                                 "use 'conexao' com o nome da variável no .env")
             for campo in ("conexao", "token_env"):
                 if fonte.get(campo) and not _ENV.match(str(fonte[campo])):
                     problemas.append(f"{cf}.{campo}: precisa ser o NOME da variável no .env "
@@ -136,8 +168,9 @@ def validar_projetos(projetos) -> list[str]:
                 for campo in obrigatorios:
                     if not cfg_secao.get(campo):
                         problemas.append(f"{base}.ml.{secao}.{campo}: obrigatório")
+            serie_ml = ml.get("serie")
             for campo in ("horizonte", "periodo"):
-                valor = (ml.get("serie") or {}).get(campo)
+                valor = serie_ml.get(campo) if isinstance(serie_ml, dict) else None
                 if valor is not None and (not isinstance(valor, int) or valor < 1):
                     problemas.append(f"{base}.ml.serie.{campo}: inteiro >= 1")
         tabelas = projeto.get("tabelas")
@@ -146,6 +179,7 @@ def validar_projetos(projetos) -> list[str]:
             continue
         for nt, tabela in tabelas.items():
             ct = f"{base}.tabelas.{nt}"
+            _checar_segmento(problemas, ct, nt, "nome de tabela")
             if not isinstance(tabela, dict):
                 problemas.append(f"{ct}: tabela precisa ser um mapa")
                 continue
@@ -153,6 +187,11 @@ def validar_projetos(projetos) -> list[str]:
                 problemas.append(f"{ct}.fonte: fonte '{tabela['fonte']}' não declarada em fontes")
             if not tabela.get("fonte") and not tabela.get("arquivos"):
                 problemas.append(f"{ct}: tabela precisa de 'arquivos' ou de 'fonte'")
+            for padrao in _lista(tabela.get("arquivos")):
+                texto_padrao = str(padrao)
+                if texto_padrao.startswith(("/", "\\")) or ".." in texto_padrao.split("/"):
+                    problemas.append(f"{ct}.arquivos: padrão {padrao!r} sai da pasta do "
+                                     "projeto no Bronze; use só o nome/padrão do arquivo")
             if "remover_linha_total" in tabela and not isinstance(tabela["remover_linha_total"], bool):
                 problemas.append(f"{ct}.remover_linha_total: precisa ser true ou false")
             if "lista" in tabela and not isinstance(tabela["lista"], str):
@@ -165,6 +204,9 @@ def validar_projetos(projetos) -> list[str]:
                 problemas.append(f"{ct}.colunas: tabela precisa declarar colunas")
                 continue
             chave = _lista(tabela.get("chave"))
+            if any(not isinstance(parte, str) for parte in chave):
+                problemas.append(f"{ct}.chave: precisa ser o nome da coluna (ou lista de nomes)")
+                chave = [parte for parte in chave if isinstance(parte, str)]
             if not chave:
                 problemas.append(f"{ct}.chave: tabela precisa declarar a chave")
             for parte in chave:
@@ -190,7 +232,8 @@ def validar_projetos(projetos) -> list[str]:
                     problemas.append(f"{cc}: minimo maior que maximo")
                 if "valores" in coluna and not isinstance(coluna["valores"], list):
                     problemas.append(f"{cc}.valores: precisa ser uma lista de valores permitidos")
-            for nd, derivada in (tabela.get("derivadas") or {}).items():
+            for nd, derivada in _mapa(problemas, f"{ct}.derivadas",
+                                      tabela.get("derivadas")).items():
                 cd = f"{ct}.derivadas.{nd}"
                 if not isinstance(derivada, dict) or not derivada.get("coluna"):
                     problemas.append(f"{cd}: derivada precisa declarar 'coluna'")
@@ -198,9 +241,9 @@ def validar_projetos(projetos) -> list[str]:
                 if derivada["coluna"] not in colunas:
                     problemas.append(f"{cd}.coluna: '{derivada['coluna']}' não está em colunas")
                 _checar_faixas(problemas, f"{cd}.faixas", derivada.get("faixas"))
-        modelo = projeto.get("modelo") or {}
-        dimensoes = modelo.get("dimensoes") or {}
-        fatos = modelo.get("fatos") or {}
+        modelo = _mapa(problemas, f"{base}.modelo", projeto.get("modelo"))
+        dimensoes = _mapa(problemas, f"{base}.modelo.dimensoes", modelo.get("dimensoes"))
+        fatos = _mapa(problemas, f"{base}.modelo.fatos", modelo.get("fatos"))
         for nd, dim in dimensoes.items():
             cd = f"{base}.modelo.dimensoes.{nd}"
             if not isinstance(dim, dict) or dim.get("tabela") not in tabelas:
@@ -227,7 +270,8 @@ def validar_projetos(projetos) -> list[str]:
                 if dim not in dimensoes:
                     problemas.append(f"{cf}.dimensoes: dimensão '{dim}' não declarada")
             _checar_pct(problemas, f"{cf}.limite_orfas_pct", fato.get("limite_orfas_pct"))
-        for nr, relatorio in (projeto.get("relatorios") or {}).items():
+        for nr, relatorio in _mapa(problemas, f"{base}.relatorios",
+                                   projeto.get("relatorios")).items():
             cr = f"{base}.relatorios.{nr}"
             if not isinstance(relatorio, dict):
                 problemas.append(f"{cr}: relatório precisa ser um mapa")
@@ -236,7 +280,8 @@ def validar_projetos(projetos) -> list[str]:
                 problemas.append(f"{cr}.fato: fato '{relatorio['fato']}' não declarado no modelo")
             if relatorio.get("grafico") and relatorio["grafico"] not in GRAFICOS:
                 problemas.append(f"{cr}.grafico: use um de {sorted(GRAFICOS)}")
-            for nm, medida in (relatorio.get("medidas") or {}).items():
+            for nm, medida in _mapa(problemas, f"{cr}.medidas",
+                                    relatorio.get("medidas")).items():
                 if isinstance(medida, dict):
                     agregacoes = [k for k in medida if k in AGREGACOES]
                     if not agregacoes:
@@ -244,7 +289,7 @@ def validar_projetos(projetos) -> list[str]:
                                          f"(uma de {sorted(AGREGACOES)})")
                     if medida.get("formato") and medida["formato"] not in FORMATOS:
                         problemas.append(f"{cr}.medidas.{nm}.formato: use um de {sorted(FORMATOS)}")
-        zonas = projeto.get("zonas") or {}
+        zonas = _mapa(problemas, f"{base}.zonas", projeto.get("zonas"))
         if zonas:
             if not zonas.get("medida"):
                 problemas.append(f"{base}.zonas.medida: zonas precisam declarar a medida")
@@ -266,7 +311,24 @@ def validar_projetos(projetos) -> list[str]:
             for campo in ("remover", "eventos"):
                 if campo in eventos and not isinstance(eventos[campo], list):
                     problemas.append(f"{base}.eventos.{campo}: precisa ser uma lista")
+        analise = _mapa(problemas, f"{base}.analise", projeto.get("analise"))
+        for fonte_metas in (projeto.get("metas"), analise.get("metas")):
+            for alvo, valor in _mapa(problemas, f"{base}.metas", fonte_metas).items():
+                numero = valor.get("valor") if isinstance(valor, dict) else valor
+                if not _eh_numero(numero) or not math.isfinite(numero) or numero < 0:
+                    problemas.append(f"{base}.metas.{alvo}: meta precisa ser número "
+                                     f"finito maior ou igual a zero (veio {numero!r})")
+        for secao in ("razoes", "condicoes", "fluxo", "personas", "dax", "decisao"):
+            _mapa(problemas, f"{base}.analise.{secao}", analise.get(secao))
+        dax_cfg = analise.get("dax") if isinstance(analise.get("dax"), dict) else {}
+        limite_rank = dax_cfg.get("limite_rankings_por_fato")
+        if limite_rank is not None and (not isinstance(limite_rank, int)
+                                        or isinstance(limite_rank, bool)
+                                        or limite_rank < 0):
+            problemas.append(f"{base}.analise.dax.limite_rankings_por_fato: inteiro "
+                             f"maior ou igual a zero (veio {limite_rank!r})")
         tabelas_conhecidas = {nt: list((t or {}).get("colunas") or {})
+                              if isinstance(t, dict) else []
                               for nt, t in tabelas.items()}
         _validar_regras(problemas, f"{base}.regras", projeto.get("regras"),
                         tabelas_conhecidas)
@@ -287,6 +349,7 @@ def validar_bancos(bancos) -> list[str]:
         return ["bancos: precisa ser um mapa de bancos não vazio"]
     for nome, banco in bancos.items():
         base = f"bancos.{nome}"
+        _checar_segmento(problemas, base, nome, "nome de banco")
         if not isinstance(banco, dict):
             problemas.append(f"{base}: banco precisa ser um mapa de configurações")
             continue
@@ -343,7 +406,11 @@ def validar_bancos(bancos) -> list[str]:
                     if isinstance(regra["regras"], list) else regra["regras"]
                 _validar_regras(problemas, f"{base}.regras_tabelas.{nt}.regras",
                                 regras_tab, tabelas_banco)
-        for i, rel in enumerate(banco.get("relacionamentos") or []):
+        relacionamentos = banco.get("relacionamentos") or []
+        if not isinstance(relacionamentos, list):
+            problemas.append(f"{base}.relacionamentos: precisa ser uma lista")
+            relacionamentos = []
+        for i, rel in enumerate(relacionamentos):
             cr = f"{base}.relacionamentos[{i}]"
             if not isinstance(rel, dict):
                 problemas.append(f"{cr}: relacionamento precisa ser um mapa")

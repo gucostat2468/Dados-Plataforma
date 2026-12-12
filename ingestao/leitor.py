@@ -48,13 +48,18 @@ def _hash_arquivo(p: Path) -> str:
 
 
 def _ler_csv(p: Path, cabecalho_linha: int):
-    """Escolhe (codificação, separador) pela leitura mais consistente."""
-    melhor = None  # (pontos, df, enc, sep)
+    """Escolhe (codificação, separador) pela leitura mais consistente.
+
+    A escolha é feita numa AMOSTRA (2 mil linhas): arquivo de milhões de
+    linhas não é lido 16 vezes para descobrir o separador.
+    """
+    melhor = None  # (pontos, enc, sep)
     for enc in CODIFICACOES:
         for sep in SEPARADORES:
             try:
                 cand = pd.read_csv(p, sep=sep, encoding=enc,
-                                   header=cabecalho_linha - 1, dtype=object)
+                                   header=cabecalho_linha - 1, dtype=object,
+                                   nrows=2000)
             except Exception:  # noqa: BLE001, S112 - tenta as demais combinações
                 continue
             if len(cand.columns) == 0:
@@ -62,10 +67,14 @@ def _ler_csv(p: Path, cabecalho_linha: int):
             # Mais colunas e menos células vazias = leitura mais plausível.
             pontos = len(cand.columns) * 1000 - int(cand.isna().sum().sum())
             if melhor is None or pontos > melhor[0]:
-                melhor = (pontos, cand, enc, sep)
+                melhor = (pontos, enc, sep)
     if melhor is None:
-        raise ArquivoIlegivel("CSV não pôde ser lido em nenhuma codificação/separador")
-    _, df, enc, sep = melhor
+        raise ArquivoIlegivel(
+            f"não consegui ler {p.name}: vazio ou em codificação/separador "
+            "que não reconheço. Confira se o arquivo tem cabeçalho e dados.")
+    _, enc, sep = melhor
+    df = pd.read_csv(p, sep=sep, encoding=enc,
+                     header=cabecalho_linha - 1, dtype=object)
     return df, {"codificacao": enc, "separador": sep}
 
 
@@ -86,8 +95,17 @@ def _extrair_lista(raw, lista):
 
 def _ler_json(p: Path, lista):
     if p.suffix.lower() in (".jsonl", ".ndjson"):
-        registros = [json.loads(linha) for linha in
-                     p.read_text(encoding="utf-8-sig").splitlines() if linha.strip()]
+        registros = []
+        for numero, linha in enumerate(
+                p.read_text(encoding="utf-8-sig").splitlines(), start=1):
+            if not linha.strip():
+                continue
+            try:
+                registros.append(json.loads(linha))
+            except json.JSONDecodeError as erro:
+                raise ArquivoIlegivel(
+                    f"{p.name}: linha {numero} não é JSON válido ({erro.msg}). "
+                    "Corrija essa linha na origem e rode de novo.") from erro
         return pd.DataFrame(registros), {"formato_json": "ndjson"}
     raw = json.loads(p.read_text(encoding="utf-8-sig"))
     return pd.DataFrame(_extrair_lista(raw, lista)), {"formato_json": "json"}
@@ -105,6 +123,11 @@ def _remover_linhas_total(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
 def ler_planilha(caminho, aba=0, cabecalho_linha=1, remover_linha_total=False,
                  lista=None) -> PlanilhaLida:
     p = Path(caminho)
+    if not p.exists():
+        raise ArquivoIlegivel(f"arquivo não encontrado: {p}")
+    if p.stat().st_size == 0:
+        raise ArquivoIlegivel(f"arquivo vazio: {p.name} (0 bytes). "
+                              "Confira se a exportação da origem funcionou.")
     ext = p.suffix.lower()
     metadados = {"arquivo": p.name, "formato": ext.lstrip("."),
                  "cabecalho_linha": cabecalho_linha}
@@ -116,6 +139,28 @@ def ler_planilha(caminho, aba=0, cabecalho_linha=1, remover_linha_total=False,
         if ext in (".xlsx", ".xlsm", ".xls"):
             df = pd.read_excel(p, sheet_name=aba, header=cabecalho_linha - 1, dtype=object)
             metadados["aba"] = aba
+            if ext in (".xlsx", ".xlsm"):
+                # Fórmula sem valor calculado (arquivo nunca aberto no Excel)
+                # e célula de erro (#DIV/0!) chegam como vazio: contar para
+                # o relatório avisar, em vez de o número sumir em silêncio.
+                try:
+                    from openpyxl import load_workbook
+                    wb = load_workbook(p, data_only=False, read_only=True)
+                    ws = wb[aba] if isinstance(aba, str) else wb.worksheets[aba]
+                    formulas = erros = 0
+                    for linha in ws.iter_rows():
+                        for celula in linha:
+                            if celula.data_type == "f":
+                                formulas += 1
+                            elif celula.data_type == "e":
+                                erros += 1
+                    wb.close()
+                    if formulas:
+                        metadados["celulas_com_formula"] = formulas
+                    if erros:
+                        metadados["celulas_com_erro"] = erros
+                except Exception:  # noqa: BLE001 - contagem é aviso, não bloqueio
+                    pass
         elif ext in (".csv", ".tsv"):
             df, extra = _ler_csv(p, cabecalho_linha)
             metadados.update(extra)
@@ -151,6 +196,13 @@ def ler_planilha(caminho, aba=0, cabecalho_linha=1, remover_linha_total=False,
         {"linha_origem": idx + cabecalho_linha + 1, "dados": dict(zip(cols, row))}
         for idx, row in enumerate(df.itertuples(index=False, name=None))
     ]
+    duplicadas = sorted({c for c in cols if cols.count(c) > 1})
+    if duplicadas:
+        metadados["colunas_duplicadas"] = duplicadas
+    aninhadas = [c for c in cols
+                 if any(isinstance(v, (dict, list)) for v in df[c].head(100))]
+    if aninhadas:
+        metadados["colunas_aninhadas"] = aninhadas
     metadados["linhas_lidas"] = len(linhas)
     metadados["colunas"] = cols
     return PlanilhaLida(colunas=cols, linhas=linhas, metadados=metadados)

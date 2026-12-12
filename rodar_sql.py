@@ -156,7 +156,9 @@ def main() -> None:
             destino.dispose()
         origem.dispose()
         raise
-    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    # microssegundos + pid: dois bancos no mesmo destino (ou duas rodadas no
+    # mesmo segundo) nao podem compartilhar schema snapshot/staging
+    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + f"_{os.getpid()}"
     sufixo = run_id.replace("T", "_").replace("Z", "")
     schema_snapshot = f"bronze_{sufixo}"
     schema_silver_stg = f"{schema_sil}_stg_{sufixo}"

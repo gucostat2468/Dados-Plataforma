@@ -165,8 +165,11 @@ def _fim_ano_fiscal(projeto) -> str | None:
     if not bruto:
         return None
     texto = str(bruto).strip()
-    if re.fullmatch(r"(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])", texto) and texto != "02-30":
-        return texto
+    if re.fullmatch(r"(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])", texto):
+        mes, dia = int(texto[:2]), int(texto[3:])
+        # 02-29/02-30/04-31 não existem todo ano: DATESYTD recusaria a medida
+        if dia <= (28 if mes == 2 else 30 if mes in (4, 6, 9, 11) else 31):
+            return texto
     return None
 
 
@@ -182,8 +185,11 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
     reservados = [c for df in {**dims, **fatos}.values() for c in _colunas(df)]
     reservados += list(dims) + list(fatos)
     cat = _Catalogo(nome, reservados, (projeto.get("analise") or {}).get("personas"))
-    dax_cfg = (projeto.get("analise") or {}).get("dax") or {}
-    limite_rankings = int(dax_cfg.get("limite_rankings_por_fato") or 36)
+    analise_cfg = projeto.get("analise") if isinstance(projeto.get("analise"), dict) else {}
+    dax_cfg = analise_cfg.get("dax") if isinstance(analise_cfg.get("dax"), dict) else {}
+    limite_bruto = dax_cfg.get("limite_rankings_por_fato")
+    limite_rankings = limite_bruto if isinstance(limite_bruto, int) \
+        and not isinstance(limite_bruto, bool) and limite_bruto >= 0 else 36
     principais: dict[str, str] = {}  # fato -> nome da medida principal
     somas_por_fato: dict[str, list[str]] = {}
 
@@ -249,13 +255,13 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
         for alvo in alvos:
             cat.add(
                 "Participação e concentração", f"% do total {alvo}",
-                f"% do total {alvo} = DIVIDE({_mref(alvo)}, CALCULATE({_mref(alvo)}, ALL({_tab(nf)})))",
+                f"% do total {alvo} = DIVIDE({_mref(alvo)}, CALCULATE({_mref(alvo)}, REMOVEFILTERS()))",
                 "Que fatia do total geral o recorte representa.", "Percentual", alvo,
                 "Barra por categoria: quem concentra o resultado.",
-                "ALL remove também os filtros de dimensão do fato; para respeitar segmentações, use a versão ALLSELECTED.", tabela=nf)
+                "REMOVEFILTERS ignora todos os filtros, inclusive segmentações; para respeitar a seleção da página, use a versão ALLSELECTED.", tabela=nf)
             cat.add(
                 "Participação e concentração", f"% do selecionado {alvo}",
-                f"% do selecionado {alvo} = DIVIDE({_mref(alvo)}, CALCULATE({_mref(alvo)}, ALLSELECTED({_tab(nf)})))",
+                f"% do selecionado {alvo} = DIVIDE({_mref(alvo)}, CALCULATE({_mref(alvo)}, ALLSELECTED()))",
                 "Que fatia o recorte representa dentro do que foi selecionado nos filtros da página.",
                 "Percentual", alvo, "Participação que muda quando o leitor filtra o período.",
                 "ALLSELECTED respeita segmentações externas e ignora o agrupamento do visual.", tabela=nf)
@@ -372,10 +378,10 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
                         "Cartão com seta de crescimento.", "DIVIDE evita erro quando o ano anterior é zero ou vazio.", tabela=nf)
                 for janela in (3, 6, 12):
                     cat.add("Tempo", f"{alvo} média móvel {janela} meses",
-                            f"{alvo} média móvel {janela} meses = AVERAGEX(DATESINPERIOD('dim_calendario'[data], MAX('dim_calendario'[data]), -{janela}, MONTH), {_mref(alvo)})",
+                            f"{alvo} média móvel {janela} meses = DIVIDE(CALCULATE({_mref(alvo)}, DATESINPERIOD('dim_calendario'[data], MAX('dim_calendario'[data]), -{janela}, MONTH)), {janela})",
                             f"Média dos últimos {janela} meses: suaviza o sobe-e-desce e mostra a tendência.",
                             _formato(alvo), f"{alvo}; dim_calendario[data]",
-                            "Linha tracejada sobre a linha mensal.", "Nos primeiros meses a janela é menor que o nome diz.", tabela=nf)
+                            "Linha tracejada sobre a linha mensal.", "É a média mensal da janela; nos primeiros meses, sem histórico cheio, ela subestima.", tabela=nf)
         # qualidade do fato
         for nd in cfg._lista(fcfg.get("dimensoes")):
             if nd not in dims:
@@ -421,7 +427,9 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
     nomes_medidas = {m["nome"] for m in cat.medidas}
     for alvo, valor in metas.items():
         numero = valor.get("valor") if isinstance(valor, dict) else valor
-        if alvo in nomes_medidas and isinstance(numero, (int, float)):
+        if alvo in nomes_medidas and isinstance(numero, (int, float)) \
+                and not isinstance(numero, bool) and numero == numero \
+                and abs(numero) != float("inf") and numero >= 0:
             cat.add("Comparativos e metas", f"Meta {alvo}", f"Meta {alvo} = {numero}",
                     "Meta declarada na configuração do projeto.", _formato(alvo), "configuração do projeto",
                     "Linha de meta no gráfico.", "Meta é regra de negócio: só muda com declaração nova.", tabela="")
@@ -475,10 +483,20 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
         valor_c = regra.get("valor")
         rotulo_c = _nome_seguro(regra.get("rotulo") or _legivel(nome_cond))
         tabelas_todas = {**fatos, **dims}
+        literal_ok = isinstance(valor_c, (str, bool)) or (
+            isinstance(valor_c, (int, float)) and valor_c == valor_c
+            and abs(valor_c) != float("inf"))
         if fato_c in tabelas_todas and coluna_c in _colunas(tabelas_todas[fato_c]) \
-                and operador in ("=", "<>", ">", ">=", "<", "<="):
-            literal = (f'"{str(valor_c).replace(chr(34), chr(34) * 2)}"'
-                       if isinstance(valor_c, str) else repr(valor_c))
+                and operador in ("=", "<>", ">", ">=", "<", "<=") and literal_ok:
+            if isinstance(valor_c, bool):
+                literal = "TRUE()" if valor_c else "FALSE()"
+            elif isinstance(valor_c, str):
+                literal = f'"{valor_c.replace(chr(34), chr(34) * 2)}"'
+            elif isinstance(valor_c, (int, float)) and valor_c == valor_c \
+                    and abs(valor_c) != float("inf"):
+                literal = repr(valor_c)
+            else:
+                literal = None
             cat.add("Base", rotulo_c,
                     f"{rotulo_c} = CALCULATE(COUNTROWS({_tab(fato_c)}), "
                     f"{_ref(fato_c, coluna_c)} {operador} {literal})",
@@ -515,13 +533,13 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
         if tabela_fluxo:
             cat.add("Fluxo (entrada e saída)", rot_e,
                     f"{rot_e} = CALCULATE(COUNTROWS({_tab(tabela_fluxo)}), USERELATIONSHIP({_ref(tabela_fluxo, entrada)}, 'dim_calendario'[data]))"
-                    if tem_cal else f"{rot_e} = COUNTROWS({_tab(tabela_fluxo)})",
+                    if tem_cal else f"{rot_e} = CALCULATE(COUNTROWS({_tab(tabela_fluxo)}), NOT ISBLANK({_ref(tabela_fluxo, entrada)}))",
                     f"Quantas entradas aconteceram no período selecionado.", "Inteiro",
                     _ref(tabela_fluxo, entrada), "Colunas mensais de entrada.",
                     "Exige relação (inativa) entre a data de entrada e o calendário para o USERELATIONSHIP.", tabela=tabela_fluxo)
             cat.add("Fluxo (entrada e saída)", rot_s,
                     f"{rot_s} = CALCULATE(COUNTROWS({_tab(tabela_fluxo)}), USERELATIONSHIP({_ref(tabela_fluxo, saida)}, 'dim_calendario'[data]))"
-                    if tem_cal else f"{rot_s} = COUNTROWS({_tab(tabela_fluxo)})",
+                    if tem_cal else f"{rot_s} = CALCULATE(COUNTROWS({_tab(tabela_fluxo)}), NOT ISBLANK({_ref(tabela_fluxo, saida)}))",
                     "Quantas saídas aconteceram no período selecionado.", "Inteiro",
                     _ref(tabela_fluxo, saida), "Colunas mensais de saída, ao lado das entradas.",
                     "Exige relação (inativa) entre a data de saída e o calendário.", tabela=tabela_fluxo)
@@ -633,13 +651,77 @@ _FUNCOES = {  # função DAX conhecida -> (min, max) de argumentos
     "SUM": (1, 1), "AVERAGE": (1, 1), "MIN": (1, 2), "MAX": (1, 2),
     "COUNT": (1, 1), "COUNTROWS": (1, 1), "COUNTBLANK": (1, 1),
     "DISTINCTCOUNT": (1, 1), "DIVIDE": (2, 3), "CALCULATE": (1, 99),
-    "ALL": (1, 99), "ALLSELECTED": (0, 99), "RANKX": (2, 5), "TOPN": (2, 99),
+    "ALL": (0, 99), "ALLSELECTED": (0, 99), "RANKX": (2, 5), "TOPN": (2, 99),
     "DATESMTD": (1, 1), "DATESQTD": (1, 1), "DATESYTD": (1, 2),
     "DATEADD": (3, 3), "SAMEPERIODLASTYEAR": (1, 1), "DATESINPERIOD": (4, 4),
     "AVERAGEX": (2, 2), "MAXX": (2, 2), "MINX": (2, 2), "FILTER": (2, 2), "ISBLANK": (1, 1),
-    "USERELATIONSHIP": (2, 2), "DATEDIFF": (3, 3), "COALESCE": (2, 99),
+    "USERELATIONSHIP": (2, 2), "DATEDIFF": (3, 3), "COALESCE": (2, 99), "NOT": (1, 1),
+    "REMOVEFILTERS": (0, 99), "TRUE": (0, 0), "FALSE": (0, 0),
     "TODAY": (0, 0),
 }
+
+
+def _limpar_dax(dax: str) -> str:
+    """DAX sem strings nem comentários (conteúdo vira ""), para validar a gramática.
+
+    Respeita aspas dobradas ("a ""b"" c"), apóstrofo dobrado em tabela
+    ('d''loja'[col]) e colchete dobrado ([valor]]total]).
+    """
+    saida, i, n = [], 0, len(dax)
+    while i < n:
+        ch = dax[i]
+        if dax.startswith("//", i):
+            fim = dax.find("\n", i)
+            i = n if fim < 0 else fim
+        elif dax.startswith("/*", i):
+            fim = dax.find("*/", i + 2)
+            i = n if fim < 0 else fim + 2
+        elif ch == '"':
+            i += 1
+            while i < n:
+                if dax[i] == '"':
+                    if i + 1 < n and dax[i + 1] == '"':
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            saida.append('""')
+        elif ch == "'":
+            inicio = i
+            i += 1
+            while i < n:
+                if dax[i] == "'":
+                    if i + 1 < n and dax[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            saida.append(dax[inicio:i])
+        elif ch == "[":
+            inicio = i
+            i += 1
+            while i < n:
+                if dax[i] == "]":
+                    if i + 1 < n and dax[i + 1] == "]":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            saida.append(dax[inicio:i])
+        else:
+            saida.append(ch)
+            i += 1
+    return "".join(saida)
+
+
+_RE_REF_SEM_ASPAS = re.compile(r"(?<![\w'])([A-Za-z_]\w*)\[((?:[^\]]|\]\])+)\]")
+
+
+def _refs_sem_aspas(dax: str) -> list[tuple[str, str]]:
+    return [(t, c.replace("]]", "]")) for t, c in _RE_REF_SEM_ASPAS.findall(_limpar_dax(dax))]
 
 
 def _refs_dax(dax: str) -> list[tuple[str, str]]:
@@ -648,7 +730,7 @@ def _refs_dax(dax: str) -> list[tuple[str, str]]:
 
 
 def _citadas_dax(dax: str) -> list[str]:
-    sem_refs = _RE_REF.sub("", dax)
+    sem_refs = _RE_REF_SEM_ASPAS.sub("", _RE_REF.sub("", _limpar_dax(dax)))
     corpo = sem_refs.split("=", 1)[1] if "=" in sem_refs else sem_refs
     return [c.replace("]]", "]") for c in _RE_MEDIDA.findall(corpo)]
 
@@ -696,11 +778,12 @@ def validar_catalogo(catalogo, modelo: dict[str, list[str]]) -> list[str]:
     grafo: dict[str, set[str]] = {}
     for m in catalogo["medidas"]:
         dax = m["dax"]
-        if dax.count("(") != dax.count(")"):
+        limpo = _limpar_dax(dax)
+        if limpo.count("(") != limpo.count(")"):
             problemas.append(f"{m['nome']}: parênteses desequilibrados")
         if m["status"] != "oficial":
             continue
-        for tabela, coluna in _refs_dax(dax):
+        for tabela, coluna in _refs_dax(dax) + _refs_sem_aspas(dax):
             if coluna not in modelo.get(tabela, []):
                 problemas.append(f"{m['nome']}: referência inexistente {tabela}[{coluna}]")
         citadas = _citadas_dax(dax)
@@ -712,13 +795,13 @@ def validar_catalogo(catalogo, modelo: dict[str, list[str]]) -> list[str]:
                 problemas.append(f"{m['nome']}: medida citada inexistente [{citada}]")
             else:
                 grafo[m["nome"]].add(citada)
-        corpo = re.sub(r"//[^\n]*", "", dax)
-        corpo = corpo.split("=", 1)[1] if "=" in corpo else corpo
-        corpo = re.sub(r'"[^"]*"', '""', corpo)
+        corpo = limpo.split("=", 1)[1] if "=" in limpo else limpo
+        # nome de medida/coluna entre colchetes nao e chamada de funcao
+        corpo = _RE_MEDIDA.sub("[]", _RE_REF.sub("[]", corpo))
         if "/" in corpo:
             problemas.append(f"{m['nome']}: divisão crua fora de DIVIDE")
-        for func in re.finditer(r"\b([A-Z][A-Z0-9.]*)\s*\(", corpo):
-            nome_func = func.group(1)
+        for func in re.finditer(r"\b([A-Za-z][A-Za-z0-9.]*)\s*\(", corpo):
+            nome_func = func.group(1).upper()
             if nome_func not in _FUNCOES:
                 problemas.append(f"{m['nome']}: função desconhecida {nome_func}")
                 continue
@@ -804,6 +887,8 @@ def renderizar_dax(catalogo) -> str:
 
 
 def escrever_dicionario(catalogo, pasta, nome) -> dict:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", str(nome)) or ".." in str(nome):
+        raise ValueError(f"nome de projeto inválido para arquivo: {nome!r}")
     pasta = Path(pasta)
     pasta.mkdir(parents=True, exist_ok=True)
     md = pasta / f"{nome}_dicionario_dax.md"
