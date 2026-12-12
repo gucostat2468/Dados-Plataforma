@@ -386,8 +386,15 @@ def _perfil_excel(path: Path):
 def _perfil_tabular(path: Path):
     ext = path.suffix.lower()
     if ext == ".csv":
-        blocos = pd.read_csv(path, sep=None, engine="python", dtype=object, chunksize=50_000)
-        primeiro = next(blocos, None)
+        try:
+            blocos = pd.read_csv(path, sep=None, engine="python", dtype=object, chunksize=50_000)
+            primeiro = next(blocos, None)
+        except UnicodeDecodeError:
+            # Dado aberto federal costuma vir em Latin-1/cp1252 (ex.: CVM):
+            # a descoberta não pode bloquear todos os projetos por encoding.
+            blocos = pd.read_csv(path, sep=None, engine="python", dtype=object,
+                                 chunksize=50_000, encoding="cp1252")
+            primeiro = next(blocos, None)
         if primeiro is None:
             return [_perfil_linhas("dados", (), "n\u00e3o aplic\u00e1vel")]
         cabecalhos = [str(c) for c in primeiro.columns]
@@ -424,7 +431,7 @@ def _linha_resumo(rel):
     duplicadas = sum(a["linhas_duplicadas_exatas"] for a in abas)
     vazias = sum(a["linhas_vazias"] for a in abas)
     misturas = sum(c["mistura_de_tipos"] for a in abas for c in a["colunas"])
-    return {"Arquivo": rel["arquivo"], "LocalizaÃƒÂ§ÃƒÂ£o": rel["localizacao"], "Abas lidas": len(abas),
+    return {"Arquivo": rel["arquivo"], "Localização": rel["localizacao"], "Abas lidas": len(abas),
             "Linhas percorridas": linhas, "Linhas ap\u00f3s cabe\u00e7alho candidato": linhas_dados, "Colunas verificadas": colunas,
             "Duplicatas exatas": duplicadas, "Linhas vazias": vazias,
             "Colunas com tipos mistos": misturas, "SHA-256": rel["sha256"]}

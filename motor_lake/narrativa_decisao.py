@@ -677,6 +677,34 @@ def _decisoes(contexto, analise, revisao_padrao):
                 ]})
             break
 
+    if not decisoes:
+        # Descoberta sem decisão mapeada (ex.: confronto páreado) não pode
+        # virar aba vazia contradizendo a visão executiva: nasce uma
+        # decisão de validação a partir da descoberta principal.
+        for d in (analise.get("descobertas") or [])[:2]:
+            fato = str(d.get("fato") or d.get("titulo") or "")
+            acao = str(d.get("acao") or d.get("solucao") or
+                       "Validar a hipótese com a área e acompanhar o indicador no próximo período")
+            decisoes.append({
+                "titulo": str(d.get("titulo") or "Agir sobre a descoberta principal"),
+                "descoberta": fato,
+                "opcoes": [
+                    _opcao(acao,
+                           "É o caminho que a descoberta sustenta; hipótese não é causa provada.",
+                           "Qualitativo até medir no próximo período, com a mesma base de comparação.",
+                           4, 2, "Baixo-medio — validar antes de escalar.",
+                           "30 dias", "Indicador da descoberta, no mesmo periodo e exposição",
+                           "Movimento na direção esperada por 2 períodos seguidos",
+                           f"{revisao_padrao} dias"),
+                    _opcao("Acompanhar sem intervir por um período",
+                           "Separa variação passageira de mudança estrutural.",
+                           "Qualitativo: evita custo sobre ruído.",
+                           2, 1, "Médio se o quadro piorar sem resposta.",
+                           "30 dias", "Mesmo indicador, mesma exposição",
+                           "Quadro estável ou melhor sem intervenção",
+                           f"{revisao_padrao} dias"),
+                ]})
+
     # ordena pela melhor opção recomendada (primeira) de cada decisão
     decisoes.sort(key=lambda d: -(d["opcoes"][0]["impacto"] * 2 - d["opcoes"][0]["esforco"]))
     for i, d in enumerate(decisoes[:4], start=1):
