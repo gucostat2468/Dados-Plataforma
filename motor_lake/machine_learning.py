@@ -521,6 +521,21 @@ def _tabela(contexto, nome):
     return None
 
 
+def _coluna_data(df, declarada):
+    """A coluna de data declarada pode virar 'data' no fato publicado.
+
+    O modelo fato/dimensões renomeia a data do fato para 'data'; a
+    configuração de ML declara o nome original da fonte. Aceita os dois,
+    sem adivinhar: só cai para 'data' quando ela existe de fato.
+    """
+    if declarada in df.columns:
+        return declarada
+    if "data" in df.columns:
+        return "data"
+    raise SemML(f"Coluna de data '{declarada}' não encontrada na tabela "
+                f"(colunas: {', '.join(map(str, df.columns))}).")
+
+
 def executar(contexto: dict) -> dict:
     """Roda os blocos declarados em projeto.ml e devolve as seções do relatório."""
     cfg_ml = contexto["projeto"].get("ml") or {}
@@ -533,7 +548,10 @@ def executar(contexto: dict) -> dict:
             df = _tabela(contexto, cfg_serie.get("tabela"))
             if df is None:
                 raise SemML(f"Tabela da série '{cfg_serie.get('tabela')}' não encontrada.")
-            col_data, col_valor = cfg_serie["data"], cfg_serie["valor"]
+            col_valor = cfg_serie["valor"]
+            if col_valor not in df.columns:
+                raise SemML(f"Coluna de valor '{col_valor}' não encontrada na tabela.")
+            col_data = _coluna_data(df, cfg_serie["data"])
             tmp = df[[col_data, col_valor]].copy()
             tmp[col_data] = pd.to_datetime(tmp[col_data], errors="coerce")
             tmp = tmp.dropna()
@@ -629,7 +647,8 @@ def executar(contexto: dict) -> dict:
             if df is None:
                 raise SemML(f"Tabela da segmentação '{cfg_seg.get('tabela')}' não encontrada.")
             secoes["segmentacao"] = segmentar(
-                df, cfg_seg["cliente"], cfg_seg["data"], cfg_seg["valor"],
+                df, cfg_seg["cliente"], _coluna_data(df, cfg_seg["data"]),
+                cfg_seg["valor"],
                 grupos=int(cfg_seg.get("grupos", 4)))
         except SemML as erro:
             erros.append(f"Segmentação: {erro}")
@@ -640,9 +659,10 @@ def executar(contexto: dict) -> dict:
             df = _tabela(contexto, cfg_anom.get("tabela"))
             if df is None:
                 raise SemML(f"Tabela de anomalias '{cfg_anom.get('tabela')}' não encontrada.")
-            tmp = df[[cfg_anom["data"], cfg_anom["valor"]]].copy()
-            tmp[cfg_anom["data"]] = pd.to_datetime(tmp[cfg_anom["data"]], errors="coerce")
-            serie = (tmp.dropna().set_index(cfg_anom["data"])[cfg_anom["valor"]]
+            col_data_anom = _coluna_data(df, cfg_anom["data"])
+            tmp = df[[col_data_anom, cfg_anom["valor"]]].copy()
+            tmp[col_data_anom] = pd.to_datetime(tmp[col_data_anom], errors="coerce")
+            serie = (tmp.dropna().set_index(col_data_anom)[cfg_anom["valor"]]
                      .groupby(pd.Grouper(freq=cfg_anom.get("frequencia", "MS")))
                      .sum().dropna())
             secoes["anomalias"] = anomalias(

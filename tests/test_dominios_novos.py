@@ -160,6 +160,9 @@ def test_dominio_nunca_visto_so_com_configuracao(tmp_path, nome):
     # persona visível também no HTML interativo e na aba do Excel do modelo
     html = (gold / f"{nome}_star_schema.html").read_text(encoding="utf-8")
     assert "Quem pede" in html and spec["personas"]["gerencia"] in html
+    # exemplos didáticos do guia também falam neutro, sem domínio alheio
+    for termo in ("uma venda", "o cliente", "a loja", "fato_vendas"):
+        assert termo not in html.lower(), (nome, termo)
     _, texto_modelo = _texto_xlsx(gold / f"{nome}_modelo.xlsx")
     assert "Quem pede" in texto_modelo
     assert spec["personas"]["gerencia"] in texto_modelo
@@ -173,6 +176,13 @@ def test_dominio_nunca_visto_so_com_configuracao(tmp_path, nome):
         assert termo not in dax.lower(), (nome, termo)
     # dado pessoal mascarado em todo entregável
     assert "Pessoa 1 Silva" not in texto and "Pessoa 1 Silva" not in dax
+    # ML da série declarada roda de verdade (data do fato vira 'data') e o
+    # registro de modelos mora no 5_controle do lake, fora do Gold
+    assert "erro inesperado" not in texto.lower()
+    lake = gold.parents[1]
+    assert (lake / "5_controle" / "registro_modelos.jsonl").exists()
+    assert (lake / "5_controle" / "modelos" / "panorama_modelos.md").exists()
+    assert not (gold / "5_controle").exists()
     _, texto_erros = _texto_xlsx(gold / f"{nome}_relatorio_erros.xlsx")
     _, texto_gov = _texto_xlsx(gold / f"{nome}_governanca_rastreabilidade.xlsx")
     assert "O QUE PRECISA SER CORRIGIDO?" in texto_erros
