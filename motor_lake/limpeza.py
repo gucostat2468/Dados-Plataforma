@@ -90,10 +90,16 @@ def ponto_e_milhar(serie) -> bool:
         if v is None or not isinstance(v, str):
             continue
         s = re.sub(r"[R$\s]", "", v.strip())
-        if re.match(r"^[+-]?\d{1,3}(\.\d{3})+(,\d+)?$", s):
+        if re.match(r"^[+-]?\d{1,3}(\.\d{3})+,\d+$", s):
             br_pts += 1
-        elif re.match(r"^[+-]?\d+\.\d{1,2}$", s):
+        elif re.match(r"^[+-]?\d+\.\d{1,2}$", s) or \
+                re.match(r"^[+-]?\d+\.\d{4,}$", s):
+            # ponto com 4+ casas é decimal (índice IBGE "82.62240"): sem
+            # isto, o valor raro com exatamente 3 casas ("101.571") era
+            # lido como milhar e virava 101571 em silêncio
             us_pts += 1
+        elif re.match(r"^[+-]?\d{1,3}(\.\d{3})+$", s):
+            br_pts += 1
     return br_pts > us_pts
 
 
@@ -280,7 +286,10 @@ def _conv_data(v, fuso=None, formato=None):
     # fallback dayfirst: formato ISO é ano-mês-dia, sem troca. Idem com
     # ponto/barra: 2024.02.01 é 1º de fevereiro, não 2 de janeiro.
     if re.match(r"^\d{4}[-./]\d{2}[-./]\d{2}", s):
-        s = s.replace(".", "-").replace("/", "-")
+        # só os separadores da DATA viram hífen: o ponto da fração de
+        # segundo ("2011-01-03 17:37:45.128", API do Banco Central) não
+        # pode virar hífen, senão a data inteira invalida em silêncio
+        s = re.sub(r"^(\d{4})[-./](\d{2})[-./](\d{2})", r"\1-\2-\3", s)
         dt = pd.to_datetime(s, errors="coerce")
         if pd.isna(dt):
             return None, False
