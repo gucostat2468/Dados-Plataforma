@@ -642,13 +642,13 @@ def _anomalias(lv, c, capa):
         total = capa["chegaram"] or 1
         df.insert(0, "#", range(1, len(df) + 1))
         df["% do que chegou"] = df["Linhas"] / total
-        df["Acumulado"] = df["Linhas"].cumsum() / df["Linhas"].sum()
+        df["Soma até aqui"] = df["Linhas"].cumsum() / df["Linhas"].sum()
         df["O que fazer"] = df["Motivo"].map(_acao)
-        df = df[["#", "Tabela", "Motivo", "Coluna", "Linhas", "% do que chegou", "Exemplo", "Acumulado", "O que fazer"]]
+        df = df[["#", "Tabela", "Motivo", "Coluna", "Linhas", "% do que chegou", "Exemplo", "Soma até aqui", "O que fazer"]]
         top = df.head(10)
         # os "poucos vitais" do Pareto: os motivos que, somados, chegam a 80% do descartado
-        vitais = max(int((top["Acumulado"].shift(fill_value=0) < 0.80).sum()), 1)
-        explica = float(top["Acumulado"].iloc[vitais - 1])
+        vitais = max(int((top["Soma até aqui"].shift(fill_value=0) < 0.80).sum()), 1)
+        explica = float(top["Soma até aqui"].iloc[vitais - 1])
         titulo = (f"{'O primeiro motivo explica' if vitais == 1 else f'Os {vitais} primeiros motivos explicam'} "
                   f"{explica:.0%} das linhas descartadas: corrigir {'ele' if vitais == 1 else 'eles'} resolve quase tudo.")
         for i, r in enumerate(top.itertuples(), start=5):              # dados do gráfico (colunas escondidas)
@@ -671,9 +671,9 @@ def _anomalias(lv, c, capa):
                                 "somam 80% do descartado: comece por eles.", g, altura)
         lv.faixa(ws, inicio, "O DETALHE: CADA MOTIVO, UM EXEMPLO E O QUE FAZER", 9)
         lv.tabela(ws, inicio + 1, df, {"#": "inteiro", "Linhas": "inteiro", "% do que chegou": "percentual",
-                                       "Acumulado": "percentual"}, {
+                                       "Soma até aqui": "percentual"}, {
             "% do que chegou": "Linhas com este motivo ÷ tudo o que chegou. Acima de 10% = alerta.",
-            "Acumulado": "Leitura de Pareto: os primeiros motivos costumam explicar quase tudo. Corrija esses primeiro.",
+            "Soma até aqui": "Soma correndo de cima para baixo (leitura de Pareto): os primeiros motivos costumam explicar quase tudo. Corrija esses primeiro.",
             "Exemplo": "Um valor real que veio na planilha. Dado pessoal fica oculto (LGPD).",
             "O que fazer": "A ação sugerida. Essas linhas são preservadas; após corrigir a fonte, podem voltar na próxima execução."})
         return df
@@ -1172,7 +1172,14 @@ def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise)
                 "position": "above" if tipo_grafico == "line" else "outside_end",
             }
         grafico.add_series(opcoes)
-    titulo = regra.get("titulo") or _legivel(medida)
+    titulo_cfg = str(regra.get("titulo") or "").strip()
+    if titulo_cfg.endswith("?") or len(titulo_cfg.split()) >= 5:
+        titulo = titulo_cfg
+    elif tipo_analise == "tendencias":
+        titulo = f"Como {_legivel(medida).lower()} evoluiu período a período?"
+    else:
+        titulo = (f"Quem lidera em {_legivel(medida).lower()} "
+                  f"por {_legivel(categoria).lower()}?")
     grafico.set_title({"name": titulo})
     grafico.set_legend({"none": len(series) == 1, "position": "bottom"})
     grafico.set_size({"width": 760, "height": 320})
@@ -1381,9 +1388,16 @@ def _grafico_aux(lv, ws, linha, coluna, titulo, categorias, series, tipo="line",
                                       for i in range(len(categorias))]
             opcoes["points"] = [{"fill": {"color": cor}, "border": {"color": BRANCO, "width": 1}}
                                 for cor in cores_pontos]
-            opcoes["data_labels"] = {"percentage": True, "category": False,
-                                     "font": {"size": 10, "bold": True, "color": BRANCO}}
-        elif len(series) == 1 and len(categorias) <= 8 and tipo != "bar":
+            if tipo == "doughnut":
+                opcoes["data_labels"] = {"percentage": True, "category": True,
+                                         "leader_lines": True, "position": "outside_end",
+                                         "font": {"size": 10, "bold": True, "color": NAVY}}
+            else:  # barra colorida por categoria: rótulo é o valor, nunca o nome repetido
+                opcoes["data_labels"] = {"value": True,
+                                         "num_format": FORMATO_EXCEL.get(formato, "[$-416]#,##0.##"),
+                                         "position": "outside_end",
+                                         "font": {"size": 9, "bold": True, "color": NAVY}}
+        elif len(series) == 1 and len(categorias) <= 12:
             opcoes["data_labels"] = {"value": True,
                                      "num_format": FORMATO_EXCEL.get(formato, "[$-416]#,##0.##"),
                                      "position": "outside_end" if tipo == "bar" else "above",
@@ -1463,8 +1477,9 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
             op["points"] = [{"fill": {"color": cor}, "border": {"color": BRANCO, "width": 1}}
                             for cor in serie["pontos"]]
         if tipo in ("pie", "doughnut"):
-            op["data_labels"] = {"percentage": True, "font": {"size": 10, "bold": True,
-                                                               "color": BRANCO}}
+            op["data_labels"] = {"percentage": True, "category": True,
+                                 "leader_lines": True, "position": "outside_end",
+                                 "font": {"size": 10, "bold": True, "color": NAVY}}
         elif tipo == "bar" or (tipo == "column" and n <= 10) or (tipo == "column_line" and j == 1):
             op["data_labels"] = {"value": True,
                                  "num_format": FORMATO_EXCEL.get(
@@ -1798,7 +1813,8 @@ def _visao_executiva(lv, c):
             rotulos = [f"{meses[int(str(v)[5:7]) - 1]}/{str(v)[2:4]}"
                        if len(str(v)) == 7 and str(v)[4] == "-" else str(v) for v in serie.index]
             fim = max(fim, _grafico_aux(
-                lv, ws, linha, 0, f"{t['titulo']} — evolução",
+                lv, ws, linha, 0,
+                f"Como {_legivel(t['medida']).lower()} evoluiu período a período?",
                 rotulos,
                 [(_legivel(t["medida"]), [float(v) for v in serie.values])],
                 "line", t["formato"], largura=700, altura=300))
@@ -1812,8 +1828,12 @@ def _visao_executiva(lv, c):
             tipo = "doughnut" if len(tab) <= 6 else "bar"
             categorias = tab.iloc[:, 0].astype(str).tolist()
             fim = max(fim, _grafico_aux(
-                lv, ws, linha, 5, f"{r['titulo']} — participação" if tipo == "doughnut"
-                else f"{r['titulo']} — maiores",
+                lv, ws, linha, 5,
+                (f"De onde vem {_legivel(r['medida']).lower()}? "
+                 f"Participação por {_legivel(r['dimensao']).lower()}"
+                 if tipo == "doughnut" else
+                 f"Quem lidera em {_legivel(r['medida']).lower()} "
+                 f"por {_legivel(r['dimensao']).lower()}?"),
                 categorias,
                 [(_legivel(r["medida"]), tab.iloc[:, 1].astype(float).tolist())],
                 tipo, r["formato"], largura=620, altura=300,
@@ -1861,8 +1881,15 @@ def _rankings_extra(lv, c, ws, linha):
         lv.faixa(ws, linha, f"RANKING — {r['titulo'].upper()} (participação e concentração)", 9)
         tab = r["tabela"].head(15)
         tipos = {_legivel(r["medida"]): r["formato"], "Participação": "percentual",
-                 "Acumulado": "percentual"}
-        linha = lv.tabela(ws, linha + 1, tab, tipos)
+                 "Soma até aqui": "percentual"}
+        ws.merge_range(linha + 1, 0, linha + 1, 8,
+                       "Como ler: 'Soma até aqui' é a soma correndo de cima para baixo — "
+                       "o primeiro item sozinho, depois ele mais o segundo, e assim por diante. "
+                       "Serve para ver quantos itens concentram metade (ou quase tudo) do total: "
+                       "quanto mais rápido ela sobe, mais concentrado está o resultado.",
+                       lv.nota)
+        ws.set_row(linha + 1, 30)
+        linha = lv.tabela(ws, linha + 2, tab, tipos)
         if len(r["tabela"]) > 15:
             ws.write(linha - 1, 0, f"Mostrando os 15 maiores de {len(r['tabela'])}; "
                                    "o ranking completo está no arquivo de relatórios.", lv.nota)
@@ -1887,7 +1914,8 @@ def _cruzamentos_distribuicao(lv, c):
                  "Quadro no fim do ano": "inteiro",
                  "Rotatividade (saídas ÷ quadro médio)": "percentual"}
         linha = lv.tabela(ws, linha + 1, por_ano, tipos)
-        linha = _grafico_aux(lv, ws, linha, 0, f"{rot_e} × {rot_s} por ano",
+        linha = _grafico_aux(lv, ws, linha, 0,
+                             f"{rot_e} e {rot_s} por ano: o quadro está crescendo?",
                              por_ano["Ano"].astype(str).tolist(),
                              [(rot_e, por_ano[rot_e].astype(float).tolist()),
                               (rot_s, por_ano[rot_s].astype(float).tolist())],
@@ -2230,6 +2258,8 @@ GLOSSARIO_LEIGO = [
     ("Média", "Soma dividida pela quantidade. Valores muito altos puxam a média para cima."),
     ("Participação", "Quanto um item representa do total, em porcentagem."),
     ("Concentração", "Quando poucos itens respondem pela maior parte do total."),
+    ("Soma até aqui", "Soma correndo de cima para baixo: o 1º sozinho, depois 1º+2º, "
+     "e assim por diante. Mostra quantos itens concentram metade do total."),
     ("Saldo", "Entradas menos saídas no período, quando o projeto declara fluxo."),
     ("Média móvel", "Média dos últimos períodos; suaviza picos isolados para ver a tendência."),
     ("Valor atípico", "Valor muito fora do padrão. Pode ser caso real ou erro: confira antes de corrigir."),
@@ -2849,7 +2879,7 @@ def _inteligencia_preditiva_ml(lv, c):
             + ap.traducao_silhueta(seg["silhueta"], seg["estabilidade_ari"]) + ".",
             fundo="#EDF2FA", tamanho=10)
         linha = _grafico_aux(
-            lv, ws, linha, 0, "Clientes por grupo",
+            lv, ws, linha, 0, "Quantos clientes há em cada grupo?",
             resumo["grupo"].tolist(),
             [("Clientes", [float(v) for v in resumo["clientes"]])],
             "column", "inteiro", largura=760, altura=300)
@@ -2906,7 +2936,7 @@ def _inteligencia_preditiva_ml(lv, c):
                 "palavras declarado e auditável (sem caixa-preta).",
                 fundo="#EDF2FA", tamanho=10)
             linha = _grafico_aux(
-                lv, ws, linha, 0, "Textos por sentimento",
+                lv, ws, linha, 0, "Como os textos se dividem por sentimento?",
                 [str(k).capitalize() for k in sent],
                 [("Textos", [float(v) for v in sent.values()])],
                 "column", "inteiro", largura=760, altura=300)

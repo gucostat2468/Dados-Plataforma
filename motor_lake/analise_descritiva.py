@@ -175,7 +175,7 @@ def rankings(contexto):
             _legivel(grupos[0]): [rotulo_valor(v) for v in dados.index],
             _legivel(medida): dados.values,
             "Participação": participacao,
-            "Acumulado": (np.full(len(dados), np.nan) if tem_negativo
+            "Soma até aqui": (np.full(len(dados), np.nan) if tem_negativo
                           else np.cumsum(dados.values) / total),
         })
         oportunidade = _oportunidade(df, grupos[0], medida, formatos)
