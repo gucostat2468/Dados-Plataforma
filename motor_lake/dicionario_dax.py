@@ -2291,6 +2291,8 @@ def renderizar_md(catalogo) -> str:
                        f"{cerca}dax", m["dax"], cerca, "",
                        f"**Exemplo de leitura:** {m['exemplo']}", "",
                        f"**Cuidado:** {m['armadilha']}", ""]
+    from motor_lake.cobertura_perspectivas import roteiro_power_bi
+    linhas += ["", roteiro_power_bi(catalogo)]
     return "\n".join(linhas)
 
 

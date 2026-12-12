@@ -39,9 +39,11 @@ def test_escolha_de_graficos_pelo_formato_do_dado():
     contexto = _contexto_rico()
     resultado = montar_paineis(contexto, analisar(contexto))
     tipos = {p["tipo"] for p in resultado["paineis"]}
-    # linha, barras, pizza, rosca, colunas, empilhado, área, dispersão, mapa de calor
-    assert {"line", "bar", "pie", "doughnut", "column", "column_stacked",
-            "area", "scatter", "heatmap"} <= tipos
+    # linha, barras, pizza, colunas, empilhado, dispersão, mapa de calor.
+    # Rosca/área só entram com ângulo novo (outra medida): repetir a
+    # mesma medida em vários painéis foi proibido na revisão do Gustavo.
+    assert {"line", "bar", "pie", "column", "column_stacked",
+            "scatter", "heatmap"} <= tipos
     for painel in resultado["paineis"]:
         assert painel["pergunta"].endswith("?")
         assert painel["leitura"]
@@ -99,8 +101,7 @@ def test_aba_dashboard_no_relatorio(tmp_path):
     dashboard = livro["2. Dashboard"]
     assert len(dashboard._charts) >= 7
     tipos = {type(g).__name__ for g in dashboard._charts}
-    assert {"LineChart", "BarChart", "PieChart", "DoughnutChart",
-            "AreaChart", "ScatterChart"} <= tipos
+    assert {"LineChart", "BarChart", "PieChart", "ScatterChart"} <= tipos
     textos = [str(c.value) for linha in dashboard.iter_rows() for c in linha if c.value]
     assert any(t.startswith("Leitura:") for t in textos)
     assert any("mesma cor" in t for t in textos)

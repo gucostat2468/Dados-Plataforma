@@ -71,6 +71,35 @@ def _medida_principal(regra, df, formatos):
     return (em_reais or [m for m in formatos if m in df] or [None])[0]
 
 
+def _medidas_declaradas(regra, df, formatos, somente_soma=False):
+    """Medida principal primeiro, depois as demais declaradas: é o que
+    permite diversificar painéis em vez de repetir a mesma medida."""
+    principal = _medida_principal(regra, df, formatos)
+    medidas = [m for m in formatos if m in df]
+    if somente_soma:
+        medidas = [m for m in medidas if _soma(regra, m)]
+    return sorted(medidas, key=lambda m: m != principal)
+
+
+def _ordem_diversa(itens):
+    """Intercala por medida/dimensão: os primeiros itens (que viram painéis
+    e destaques) não repetem o mesmo ângulo várias vezes seguidas."""
+    saida, restantes = [], list(itens)
+    while restantes:
+        escolhido = None
+        for item in restantes:
+            chave = (item.get("medida"), item.get("dimensao") or tuple(item.get("grupos") or ()))
+            if not saida or all(
+                    (x.get("medida"), x.get("dimensao") or tuple(x.get("grupos") or ())) != chave
+                    for x in saida[-2:]):
+                escolhido = item
+                break
+        escolhido = escolhido or restantes[0]
+        saida.append(escolhido)
+        restantes.remove(escolhido)
+    return saida
+
+
 def _soma(regra, medida):
     cm = (regra.get("medidas") or {}).get(medida) or {}
     return bool(cm.get("soma") or cm.get("contagem") or cm.get("distintos"))
@@ -155,41 +184,45 @@ def rankings(contexto):
         grupos = _grupos(regra)
         if len(grupos) != 1 or _eh_tempo(grupos[0]) or grupos[0] not in df or len(df) < 2:
             continue
-        medida = _medida_principal(regra, df, formatos)
-        if not medida or not _soma(regra, medida):
-            continue
-        dados = df[[grupos[0], medida]].copy()
-        dados[medida] = pd.to_numeric(dados[medida], errors="coerce")
-        dados = dados.dropna(subset=[medida]).groupby(grupos[0], dropna=False)[medida].sum()
-        dados = dados.sort_values(ascending=False)
-        total = float(dados.sum())
-        if total <= 0:
-            continue
-        # Categoria negativa (devolução/estorno) torna a participação
-        # sobre o total líquido absurda (90% + 45% = acumulado 136%):
-        # nesses casos participação/concentração não se aplicam.
-        tem_negativo = bool((dados.values < 0).any())
-        participacao = (np.full(len(dados), np.nan) if tem_negativo
-                        else dados.values / total)
-        tabela = pd.DataFrame({
-            _legivel(grupos[0]): [rotulo_valor(v) for v in dados.index],
-            _legivel(medida): dados.values,
-            "Participação": participacao,
-            "Soma até aqui": (np.full(len(dados), np.nan) if tem_negativo
-                          else np.cumsum(dados.values) / total),
-        })
-        oportunidade = _oportunidade(df, grupos[0], medida, formatos)
-        saida.append({
-            "relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome),
-            "dimensao": grupos[0], "medida": medida, "formato": formatos.get(medida, "decimal"),
-            "tabela": tabela, "total": total, "destaque": grupos[0] in destaques,
-            "top3_share": (None if tem_negativo
-                           else float(dados.head(3).sum() / total)),
-            "tem_negativo": tem_negativo,
-            "oportunidade": oportunidade,
-        })
-    saida.sort(key=lambda r: (not r["destaque"], -len(r["tabela"])))
-    return saida
+        for medida in _medidas_declaradas(regra, df, formatos, somente_soma=True):
+            dados = df[[grupos[0], medida]].copy()
+            dados[medida] = pd.to_numeric(dados[medida], errors="coerce")
+            dados = dados.dropna(subset=[medida]).groupby(grupos[0], dropna=False)[medida].sum()
+            dados = dados.sort_values(ascending=False)
+            total = float(dados.sum())
+            if total <= 0:
+                continue
+            # Categoria negativa (devolução/estorno) torna a participação
+            # sobre o total líquido absurda (90% + 45% = acumulado 136%):
+            # nesses casos participação/concentração não se aplicam.
+            tem_negativo = bool((dados.values < 0).any())
+            participacao = (np.full(len(dados), np.nan) if tem_negativo
+                            else dados.values / total)
+            tabela = pd.DataFrame({
+                _legivel(grupos[0]): [rotulo_valor(v) for v in dados.index],
+                _legivel(medida): dados.values,
+                "Participação": participacao,
+                "Soma até aqui": (np.full(len(dados), np.nan) if tem_negativo
+                              else np.cumsum(dados.values) / total),
+            })
+            oportunidade = _oportunidade(df, grupos[0], medida, formatos)
+            saida.append({
+                "relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome),
+                "dimensao": grupos[0], "medida": medida, "formato": formatos.get(medida, "decimal"),
+                "tabela": tabela, "total": total, "destaque": grupos[0] in destaques,
+                "top3_share": (None if tem_negativo
+                               else float(dados.head(3).sum() / total)),
+                "tem_negativo": tem_negativo,
+                "oportunidade": oportunidade,
+            })
+    # sem duplicar o mesmo ângulo vindo de relatórios diferentes
+    vistos, unicos = set(), []
+    for r in saida:
+        chave = (r["dimensao"], r["medida"])
+        if chave not in vistos:
+            vistos.add(chave); unicos.append(r)
+    unicos.sort(key=lambda r: (not r["destaque"], -len(r["tabela"])))
+    return _ordem_diversa(unicos)
 
 
 def _oportunidade(df, dimensao, medida, formatos):
@@ -229,54 +262,59 @@ def tendencias(contexto):
         grupos = _grupos(regra)
         if not grupos or not _eh_tempo(grupos[0]) or grupos[0] not in df:
             continue
-        medida = _medida_principal(regra, df, formatos)
-        if not medida or (len(grupos) > 1 and not _soma(regra, medida)):
-            continue
-        serie = df.groupby(grupos[0], dropna=False)[medida].sum(min_count=1).dropna()
-        ordem = pd.to_datetime(serie.index.astype(str), errors="coerce")
-        if ordem.notna().all():
-            serie = serie.iloc[ordem.argsort()]
-        else:
-            serie = serie.sort_index()
-        if len(serie) < 2:
-            continue
-        valores = serie.astype(float)
-        if grupos[0] == "ano_mes":
-            # Buraco na série (mês sem linha): sem a grade, a "variação do
-            # mês" comparava 2 meses como 1 e o "ano anterior" caía no
-            # mês errado. Grade completa, buraco = sem dado (NaN).
-            meses = pd.to_datetime(valores.index.astype(str), errors="coerce")
-            if meses.notna().all():
-                grade = pd.period_range(meses.min(), meses.max(), freq="M")
-                valores.index = meses.strftime("%Y-%m")
-                valores = valores.reindex(grade.strftime("%Y-%m"))
-        def _pct(serie_v, passo=1):
-            base = serie_v.shift(passo)
-            return pd.Series(
-                [_variacao(a, b) if pd.notna(a) and pd.notna(b) else np.nan
-                 for a, b in zip(serie_v, base)], index=serie_v.index,
-                dtype=float)
-        variacao = _pct(valores)
-        # mesmo período do ano anterior: 12 meses atrás (ou 1 ano, se anual)
-        passo = 12 if grupos[0] == "ano_mes" else 1
-        variacao_ano = _pct(valores, passo) if len(valores) > passo else pd.Series(dtype=float)
-        tabela = pd.DataFrame({
-            "Período": [rotulo_valor(v) for v in valores.index],
-            _legivel(medida): valores.values,
-            "Variação no período": variacao.values,
-            "Vs. mesmo período do ano anterior": (variacao_ano.reindex(valores.index).values
-                                                 if len(variacao_ano) else [np.nan] * len(valores)),
-            "Média móvel (3 períodos)": valores.rolling(3, min_periods=1).mean().values,
-        })
-        saida.append({
-            "relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome),
-            "medida": medida, "formato": formatos.get(medida, "decimal"),
-            "tabela": tabela, "serie": valores,
-            "crescimento_total": _variacao(
-                valores.dropna().iloc[-1] if valores.notna().any() else None,
-                valores.dropna().iloc[0] if valores.notna().any() else None),
-        })
-    return saida
+        for medida in _medidas_declaradas(regra, df, formatos,
+                                           somente_soma=len(grupos) > 1):
+            serie = df.groupby(grupos[0], dropna=False)[medida].sum(min_count=1).dropna()
+            ordem = pd.to_datetime(serie.index.astype(str), errors="coerce")
+            if ordem.notna().all():
+                serie = serie.iloc[ordem.argsort()]
+            else:
+                serie = serie.sort_index()
+            if len(serie) < 2:
+                continue
+            valores = serie.astype(float)
+            if grupos[0] == "ano_mes":
+                # Buraco na série (mês sem linha): sem a grade, a "variação do
+                # mês" comparava 2 meses como 1 e o "ano anterior" caía no
+                # mês errado. Grade completa, buraco = sem dado (NaN).
+                meses = pd.to_datetime(valores.index.astype(str), errors="coerce")
+                if meses.notna().all():
+                    grade = pd.period_range(meses.min(), meses.max(), freq="M")
+                    valores.index = meses.strftime("%Y-%m")
+                    valores = valores.reindex(grade.strftime("%Y-%m"))
+            def _pct(serie_v, passo=1):
+                base = serie_v.shift(passo)
+                return pd.Series(
+                    [_variacao(a, b) if pd.notna(a) and pd.notna(b) else np.nan
+                     for a, b in zip(serie_v, base)], index=serie_v.index,
+                    dtype=float)
+            variacao = _pct(valores)
+            # mesmo período do ano anterior: 12 meses atrás (ou 1 ano, se anual)
+            passo = 12 if grupos[0] == "ano_mes" else 1
+            variacao_ano = _pct(valores, passo) if len(valores) > passo else pd.Series(dtype=float)
+            tabela = pd.DataFrame({
+                "Período": [rotulo_valor(v) for v in valores.index],
+                _legivel(medida): valores.values,
+                "Variação no período": variacao.values,
+                "Vs. mesmo período do ano anterior": (variacao_ano.reindex(valores.index).values
+                                                     if len(variacao_ano) else [np.nan] * len(valores)),
+                "Média móvel (3 períodos)": valores.rolling(3, min_periods=1).mean().values,
+            })
+            saida.append({
+                "relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome),
+                "medida": medida, "dimensao": grupos[0],
+                "formato": formatos.get(medida, "decimal"),
+                "tabela": tabela, "serie": valores,
+                "crescimento_total": _variacao(
+                    valores.dropna().iloc[-1] if valores.notna().any() else None,
+                    valores.dropna().iloc[0] if valores.notna().any() else None),
+                })
+    vistos, unicos = set(), []
+    for t in saida:
+        chave = (t["medida"],)
+        if chave not in vistos:
+            vistos.add(chave); unicos.append(t)
+    return _ordem_diversa(unicos)
 
 
 # ------------------------------------------------------------------ cruzamentos e distribuição
@@ -290,31 +328,34 @@ def cruzamentos(contexto, limite=4):
         grupos = [g for g in _grupos(regra) if not _eh_tempo(g)]
         if len(grupos) != 2 or any(g not in df for g in grupos) or len(df) < 4:
             continue
-        medida = _medida_principal(regra, df, formatos)
-        if not medida or not _soma(regra, medida):
-            continue
-        dados = df[grupos + [medida]].copy()
-        dados[medida] = pd.to_numeric(dados[medida], errors="coerce")
-        dados = dados.dropna(subset=[medida]).sort_values(medida, ascending=False)
-        total = float(dados[medida].sum())
-        if total <= 0:
-            continue
-        tabela = dados.head(15).copy()
-        tem_negativo = bool((dados[medida] < 0).any())
-        tabela["Participação"] = (np.nan if tem_negativo
-                                  else tabela[medida] / total)
-        for g in grupos:
-            tabela[g] = tabela[g].map(rotulo_valor)
-        tabela.columns = [_legivel(c) if c != "Participação" else c for c in tabela.columns]
-        saida.append({"relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome), "grupos": grupos,
-                      "medida": medida, "formato": formatos.get(medida, "decimal"),
-                      "tabela": tabela, "total": total,
-                      "melhor": dados.iloc[0],
-                      "share_melhor": (None if tem_negativo
-                                       else float(dados.iloc[0][medida] / total))})
-        if len(saida) >= limite:
-            break
-    return saida
+        for medida in _medidas_declaradas(regra, df, formatos, somente_soma=True):
+            dados = df[grupos + [medida]].copy()
+            dados[medida] = pd.to_numeric(dados[medida], errors="coerce")
+            dados = dados.dropna(subset=[medida]).sort_values(medida, ascending=False)
+            total = float(dados[medida].sum())
+            if total <= 0:
+                continue
+            tabela = dados.head(15).copy()
+            tem_negativo = bool((dados[medida] < 0).any())
+            tabela["Participação"] = (np.nan if tem_negativo
+                                      else tabela[medida] / total)
+            for g in grupos:
+                tabela[g] = tabela[g].map(rotulo_valor)
+            tabela.columns = [_legivel(c) if c != "Participação" else c for c in tabela.columns]
+            saida.append({"relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome), "grupos": grupos,
+                          "medida": medida, "formato": formatos.get(medida, "decimal"),
+                          "tabela": tabela, "total": total,
+                          "melhor": dados.iloc[0],
+                          "share_melhor": (None if tem_negativo
+                                           else float(dados.iloc[0][medida] / total))})
+            if len(saida) >= limite * 3:
+                break
+    vistos, unicos = set(), []
+    for cz in saida:
+        chave = (tuple(cz["grupos"]), cz["medida"])
+        if chave not in vistos:
+            vistos.add(chave); unicos.append(cz)
+    return _ordem_diversa(unicos)[:limite]
 
 
 def distribuicoes(contexto):
