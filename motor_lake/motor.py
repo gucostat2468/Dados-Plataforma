@@ -142,8 +142,11 @@ def conferir_bronze(pasta, tabelas):
     return {"sem_tabela": sorted(todos - set(leitores)), "em_duas": sorted(conflitos)}
 
 
-def _origens(c):
-    return c["origem"] if isinstance(c["origem"], list) else [c["origem"]]
+def _origens(c, nome=None):
+    # sem 'origem' declarada, a coluna procura o próprio nome no arquivo
+    # (antes: KeyError cru no meio da rodada)
+    origem = (c or {}).get("origem") or nome
+    return origem if isinstance(origem, list) else [origem]
 
 
 def padrao_da_tabela(t):
@@ -187,7 +190,7 @@ def ler_tabela(pasta_bronze, nome_tabela, t):
         disponiveis = {chave_texto(c): c for c in lida.colunas}
         mapa, ausentes = {}, []
         for nome, c in colunas_cfg.items():
-            achada = next((disponiveis[chave_texto(o)] for o in _origens(c) if chave_texto(o) in disponiveis), None)
+            achada = next((disponiveis[chave_texto(o)] for o in _origens(c, nome) if chave_texto(o) in disponiveis), None)
             if achada is None:
                 ausentes.append(nome)
             mapa[nome] = achada
@@ -247,11 +250,28 @@ def tratar_tabela(bruto, t):
         c = c or {}
         tipo = c.get("tipo", "texto")
         obrigatoria = bool(c.get("obrigatoria")) or nome in chave
+        # cache por valor único: data/categoria repetida milhões de vezes
+        # converte uma vez só (1M de linhas: ~85s -> poucos segundos)
+        cache: dict = {}
+
+        def converter(v, tipo=tipo, milhar=None):
+            chave = (type(v).__name__, v) if not isinstance(v, (list, dict)) else None
+            if chave is not None and chave in cache:
+                return cache[chave]
+            resultado = (CONVERSORES[tipo](v, milhar) if tipo in ("numero", "inteiro")
+                         else CONVERSORES[tipo](v))
+            if chave is not None:
+                try:
+                    cache[chave] = resultado
+                except TypeError:
+                    pass
+            return resultado
+
         if tipo in ("numero", "inteiro"):
             milhar = ponto_e_milhar(bruto[nome])          # '1.500' = mil e quinhentos, salvo coluna de sistema
-            convertidos = [CONVERSORES[tipo](v, milhar) for v in bruto[nome]]
+            convertidos = [converter(v, milhar=milhar) for v in bruto[nome]]
         else:
-            convertidos = [CONVERSORES[tipo](v) for v in bruto[nome]]
+            convertidos = [converter(v) for v in bruto[nome]]
         valores = pd.Series([v for v, _ in convertidos], index=bruto.index, dtype=object)
         invalido = pd.Series([not ok for _, ok in convertidos], index=bruto.index)
         info = {"coluna": nome, "tipo": tipo, "invalidos": int(invalido.sum())}
@@ -575,7 +595,10 @@ def escrever_excel(abas, caminho, formatos=None, legivel=False):
     o padrão mantém o nome técnico da coluna (dados Silver conferíveis)."""
     formatos = formatos or {}
     with pd.ExcelWriter(caminho, engine="xlsxwriter", datetime_format="dd/mm/yyyy hh:mm",
-                        date_format="dd/mm/yyyy") as w:
+                        date_format="dd/mm/yyyy",
+                        engine_kwargs={"options": {"strings_to_formulas": False,
+                                                   "strings_to_urls": False,
+                                                   "nan_inf_to_errors": True}}) as w:
         livro = w.book
         cabecalho = livro.add_format({"bold": True, "font_color": "#FFFFFF", "bg_color": NAVY,
                                       "align": "center", "valign": "vcenter", "text_wrap": True})

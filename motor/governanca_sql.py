@@ -353,7 +353,7 @@ def gerar_relatorio_governanca(
     json_path.write_text(json.dumps(doc, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
 
     xlsx_path = pasta / f"{banco}_governanca_rastreabilidade.xlsx"
-    wb = xlsxwriter.Workbook(str(xlsx_path))
+    wb = xlsxwriter.Workbook(str(xlsx_path), {"strings_to_formulas": False, "strings_to_urls": False, "nan_inf_to_errors": True})
     header = wb.add_format({"bold": True, "font_color": "#FFFFFF", "bg_color": "#1F3864", "text_wrap": True, "valign": "vcenter"})
     cell = wb.add_format({"text_wrap": True, "valign": "top"})
     alt = wb.add_format({"text_wrap": True, "valign": "top", "bg_color": "#F2F6FA"})

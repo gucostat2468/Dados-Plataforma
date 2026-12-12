@@ -341,7 +341,7 @@ def _escrever_excel(cat: dict, dest: Path) -> Path | None:
     except ImportError:
         return None
 
-    wb = xlsxwriter.Workbook(str(dest))
+    wb = xlsxwriter.Workbook(str(dest), {"strings_to_formulas": False, "strings_to_urls": False, "nan_inf_to_errors": True})
     f = wb.add_format
     f_tit = f({"bold": True, "font_size": 15, "font_color": "#FFFFFF", "bg_color": "#1F3864", "valign": "vcenter", "indent": 1})
     f_sub = f({"italic": True, "font_size": 10, "font_color": "#1F3864", "bg_color": "#D9E1F2", "valign": "vcenter", "indent": 1})
