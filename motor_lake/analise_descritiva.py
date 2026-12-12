@@ -717,6 +717,7 @@ def resultados(contexto):
             "referencia": referencia, "estatisticas": estatisticas,
             "recortes_tempo": recortes_tempo,
             "lacunas": cfg_r.get("lacunas") or [],
+            "inventario": cfg_r.get("inventario_variaveis") or [],
             "rotulo_a": rot_a, "rotulo_b": rot_b, "janela": janela,
             "rotulo_periodo": rot_periodo,
             "classificacao": classificacao, "distribuicao": dist,
