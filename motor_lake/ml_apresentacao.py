@@ -340,7 +340,14 @@ def unidade_do_rotulo(rotulo, moeda=False, periodo="período"):
 
 
 def _quase(valor):
-    """3,24 -> 'cerca de 3'; 6,67 -> 'quase 7' (fala de gente)."""
+    """3,24 -> 'cerca de 3'; 6,67 -> 'quase 7' (fala de gente).
+
+    Valor menor que 1 não vira "cerca de 0": erro de 0,11 (câmbio) ou
+    0,24 p.p. (IPCA) precisa manter a casa decimal para nao apagar a
+    unidade na tradução leiga.
+    """
+    if abs(valor) < 1:
+        return fmt_valor(valor, casas=2)
     inteiro = round(valor)
     if abs(valor - inteiro) <= 0.15:
         return f"cerca de {inteiro}"

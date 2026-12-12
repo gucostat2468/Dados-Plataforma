@@ -2054,6 +2054,13 @@ def _banner_score(lv, ws, linha, c, colunas=10):
     return linha + 2
 
 
+def _eh_identificador(coluna):
+    """Código/ID não é medida: somar codigo_ibge como KPI é adivinhação."""
+    nome = str(coluna).lower()
+    return (nome in ("id", "codigo", "cod") or nome.startswith(("id_", "codigo_", "cod_"))
+            or nome.endswith(("_id", "_codigo")))
+
+
 def _visao_executiva(lv, c):
     projeto = c["projeto"]
     objetivo = (projeto.get("objetivo_analise") or projeto.get("descricao") or
@@ -2070,7 +2077,8 @@ def _visao_executiva(lv, c):
             continue
         for coluna in df.columns:
             valor = _num(df.iloc[0][coluna])
-            if valor is not None and (coluna in formatos or pd.api.types.is_numeric_dtype(df[coluna])):
+            if valor is not None and (coluna in formatos or pd.api.types.is_numeric_dtype(df[coluna])) \
+                    and (regra.get("principal") == coluna or not _eh_identificador(coluna)):
                 resumos.append((str(regra.get("titulo") or _legivel(nome)), _legivel(coluna), valor,
                                 formatos.get(coluna, "decimal"), bool(regra.get("principal") == coluna)))
     lv.faixa(ws, linha, "RESULTADOS PRINCIPAIS", 10)
