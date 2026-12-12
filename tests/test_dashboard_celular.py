@@ -56,9 +56,11 @@ def test_grafico_com_nome_no_rotulo_e_dashboard_coluna_unica(tmp_path):
     with zipfile.ZipFile(caminho) as z:
         xmls = [z.read(n).decode() for n in z.namelist()
                 if "charts/chart" in n]
-    # barra/coluna de série única: nome da categoria + valor no rótulo
-    assert any('<c:showCatName val="1"/>' in x and '<c:showVal val="1"/>' in x
-               for x in xmls)
+    # barra: nome uma vez só no eixo; no fim da barra, só o valor
+    barras = [x for x in xmls if '<c:barDir val="bar"/>' in x]
+    assert barras
+    assert all('<c:showCatName val="1"/>' not in x for x in barras)
+    assert all('<c:showVal val="1"/>' in x for x in barras)
     # pizza: percentual + categoria
     assert any('<c:showPercent val="1"/>' in x for x in xmls)
     wb = load_workbook(caminho)

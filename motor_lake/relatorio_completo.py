@@ -778,6 +778,43 @@ def _eixo_categorias(n_categorias, tamanho=9, rotacionar=False):
     return eixo
 
 
+def _eixo_categorias_barra(n_categorias):
+    """Eixo de categorias da barra horizontal (set_y_axis no XlsxWriter).
+
+    Contrato para qualquer renderizador (Excel, LibreOffice, iPhone):
+    os dados são gravados do MAIOR para o menor e o eixo de categorias
+    é invertido explicitamente (orientation=maxMin no XML). Quem honra
+    a inversão põe o maior em cima; quem ignora e desenha na ordem dos
+    dados também põe o maior em cima. Nome uma vez só, à esquerda."""
+    eixo = _eixo_categorias(n_categorias, tamanho=9)
+    eixo["reverse"] = True
+    eixo["label_position"] = "next_to"
+    return eixo
+
+
+def _eixo_valores_barra(formato, maximo=None):
+    """Eixo de valores da barra horizontal (set_x_axis no XlsxWriter):
+    sempre começando em zero, nunca truncado."""
+    eixo = {"min": 0, "major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
+            "num_format": formato, "label_position": "low",
+            "num_font": {"name": FONTE_GRAFICO, "size": 9, "color": CINZA_TEXTO}}
+    if maximo:
+        eixo["max"] = maximo
+    return eixo
+
+
+def _ordenar_ranking_barra(categorias, series):
+    """Ranking de série única gravado do maior para o menor."""
+    if len(series) != 1:
+        return categorias, series
+    valores = list(series[0][1])
+    ordem = sorted(range(len(categorias)),
+                   key=lambda i: (_num(valores[i]) is not None, _num(valores[i]) or 0),
+                   reverse=True)
+    return ([categorias[i] for i in ordem],
+            [(series[0][0], [valores[i] for i in ordem])])
+
+
 def _altura_barras(n_categorias, altura_base=300):
     """Altura para caber todos os nomes: ~26px por categoria + título/eixo."""
     return max(int(altura_base), 76 + 26 * max(int(n_categorias or 0), 1))
@@ -1168,6 +1205,8 @@ def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise)
         series = [(_legivel(medida), pd.to_numeric(dados[medida], errors="coerce").astype(float))]
     if not series or not categorias:
         return linha
+    if tipo_analise != "tendencias":
+        categorias, series = _ordenar_ranking_barra(categorias, series)
     # Usa colunas auxiliares ocultas, mantendo o gráfico nativo editável no Excel.
     col_cat = 20 + 8 * lv._charts_negocio
     col_fim = col_cat + len(series)
@@ -1179,7 +1218,7 @@ def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise)
     for idx, categoria_texto in enumerate(categorias, start=1):
         ws.write(linha + idx, col_cat, categoria_texto)
         for j, (_, valores_serie) in enumerate(series, start=1):
-            valor = valores_serie.iloc[idx - 1]
+            valor = list(valores_serie)[idx - 1]
             ws.write_number(linha + idx, col_cat + j, float(valor))
     tipo_grafico = "line" if tipo_analise == "tendencias" else "bar"
     grafico = lv.wb.add_chart({"type": tipo_grafico})
@@ -1212,12 +1251,13 @@ def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise)
     grafico.set_size({"width": 760, "height": altura_grafico})
     grafico.set_chartarea({"border": {"none": True}, "fill": {"color": BRANCO}})
     grafico.set_plotarea({"border": {"none": True}, "fill": {"color": BRANCO}})
-    grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
-                        "num_format": FORMATO_EXCEL.get(formatos.get(medida), "[$-416]#,##0.##")})
     if tipo_grafico == "bar":
-        grafico.set_y_axis({"reverse": True, "major_tick_mark": "none",
-                            **_eixo_categorias(len(categorias))})
+        grafico.set_y_axis(_eixo_categorias_barra(len(categorias)))
+        grafico.set_x_axis(_eixo_valores_barra(
+            FORMATO_EXCEL.get(formatos.get(medida), "[$-416]#,##0.##")))
     else:
+        grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
+                            "num_format": FORMATO_EXCEL.get(formatos.get(medida), "[$-416]#,##0.##")})
         grafico.set_x_axis(_eixo_categorias(len(categorias),
                                             rotacionar=len(categorias) > 8))
     ws.insert_chart(linha, 0, grafico, {"x_offset": 4, "y_offset": 5})
@@ -1396,6 +1436,8 @@ def _grafico_aux(lv, ws, linha, coluna, titulo, categorias, series, tipo="line",
     """Gráfico nativo do Excel ligado a colunas auxiliares ocultas (editável)."""
     if not categorias or not series:
         return linha
+    if tipo == "bar":
+        categorias, series = _ordenar_ranking_barra(categorias, series)
     col_cat = 24 + 9 * lv._charts_negocio
     col_fim = col_cat + len(series)
     lv._charts_negocio += 1
@@ -1453,13 +1495,13 @@ def _grafico_aux(lv, ws, linha, coluna, titulo, categorias, series, tipo="line",
     grafico.set_chartarea({"border": {"none": True}, "fill": {"color": BRANCO}})
     grafico.set_plotarea({"border": {"none": True}, "fill": {"color": BRANCO}})
     if tipo != "doughnut":
-        grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
-                            "num_format": FORMATO_EXCEL.get(formato, "[$-416]#,##0.##"),
-                            "reverse": tipo == "bar"})
         if tipo == "bar":
-            grafico.set_y_axis({"reverse": True,
-                                **_eixo_categorias(len(categorias))})
+            grafico.set_y_axis(_eixo_categorias_barra(len(categorias)))
+            grafico.set_x_axis(_eixo_valores_barra(
+                FORMATO_EXCEL.get(formato, "[$-416]#,##0.##")))
         else:
+            grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
+                                "num_format": FORMATO_EXCEL.get(formato, "[$-416]#,##0.##")})
             grafico.set_x_axis({**_eixo_categorias(
                                     len(categorias),
                                     rotacionar=len(categorias) > 8),
@@ -1478,14 +1520,19 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
         return
     categorias = painel["categorias"]
     series = painel["series"]
-    if tipo == "bar":
-        # Excel desenha a 1ª categoria embaixo; inverter os dados do
-        # gráfico (a tabela não muda) põe o maior em cima em todo
-        # renderizador, sem depender de eixo invertido.
-        categorias = list(reversed(categorias))
-        series = [{**s, "valores": list(reversed(s["valores"])),
-                   "pontos": list(reversed(s["pontos"])) if s.get("pontos") else None}
-                  for s in series]
+    # Barra: dados do maior para o menor + eixo de categorias invertido
+    # explícito (ver _eixo_categorias_barra). Inverter só os dados fazia
+    # o visualizador do iPhone mostrar o menor em cima.
+    if tipo == "bar" and len(series) == 1:
+        ordem = sorted(range(len(categorias)),
+                       key=lambda i: (_num(series[0]["valores"][i]) is not None,
+                                      _num(series[0]["valores"][i]) or 0),
+                       reverse=True)
+        categorias = [categorias[i] for i in ordem]
+        series = [{**series[0],
+                   "valores": [series[0]["valores"][i] for i in ordem],
+                   "pontos": ([series[0]["pontos"][i] for i in ordem]
+                              if series[0].get("pontos") else None)}]
     col_cat = 30 + 10 * lv._charts_negocio
     col_fim = col_cat + len(series) + (1 if tipo == "scatter" else 0)
     lv._charts_negocio += 1
@@ -1540,9 +1587,9 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
             op["data_labels"] = {"category": True,
                                  "font": {"size": 9, "bold": True, "color": NAVY}}
         elif tipo == "bar" or (tipo == "column" and n <= 10) or (tipo == "column_line" and j == 1):
-            # nome + valor na própria barra/coluna: o eixo de categorias
-            # some em visualizador de celular, o rótulo do dado não some
-            op["data_labels"] = {"value": True, "category": len(series) == 1,
+            # nome uma vez só, no eixo de categorias; no fim da barra,
+            # só o valor (nada de "Nome; valor" poluindo o outro lado)
+            op["data_labels"] = {"value": True,
                                  "num_format": FORMATO_EXCEL.get(
                                      "moeda0" if painel["formato"] == "moeda" else painel["formato"],
                                      "[$-416]#,##0"),
@@ -1570,8 +1617,8 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
             grafico.add_series(opcoes_serie(j, serie))
     if tipo == "doughnut":
         grafico.set_hole_size(52)
-    grafico.set_title({"name": painel["pergunta"],
-                       "name_font": {"size": 12, "bold": True, "color": NAVY}})
+    # título uma vez só: na faixa do painel, não duplicado no gráfico
+    grafico.set_title({"none": True})
     legenda = len(series) > 1 or tipo in ("pie", "doughnut")
     grafico.set_legend({"none": not legenda, "position": "bottom",
                         "font": {"size": 9, "color": TEXTO_SUAVE}})
@@ -1585,22 +1632,26 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
     if tipo not in ("pie", "doughnut"):
         fmt_eixo = FORMATO_EXCEL.get("moeda0" if painel["formato"] == "moeda"
                                      else painel["formato"], "[$-416]#,##0")
-        grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
-                            "num_format": fmt_eixo,
-                            **({"min": painel["eixo_min"], "max": painel["eixo_max"]}
-                               if tipo == "bar" and painel.get("eixo_max")
-                               else {"min": 0} if tipo in ("bar", "column", "column_stacked")
-                               else {}),
-                            "name": painel.get("eixo_y") if tipo != "bar" else None,
-                            "name_font": {"size": 9, "color": TEXTO_SUAVE},
-                            **(_eixo_categorias(n) if tipo == "bar" else
-                               {"num_font": {"size": 9, "color": TEXTO_SUAVE}})})
+        if tipo == "bar":
+            grafico.set_y_axis(_eixo_categorias_barra(n))
+        else:
+            grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
+                                "num_format": fmt_eixo,
+                                **({"min": 0} if tipo in ("column", "column_stacked")
+                                   else {}),
+                                "name": painel.get("eixo_y"),
+                                "name_font": {"size": 9, "color": TEXTO_SUAVE},
+                                "num_font": {"size": 9, "color": TEXTO_SUAVE}})
         fmt_x = FORMATO_EXCEL.get("moeda0" if painel.get("formato_x") == "moeda"
                                   else painel.get("formato_x") or painel["formato"],
                                   "[$-416]#,##0")
-        grafico.set_x_axis({**({"min": painel["eixo_min"], "max": painel["eixo_max"]}
-                               if tipo == "bar" and painel.get("eixo_max")
-                               else {"min": 0} if tipo == "bar" else {}),
+        if tipo == "bar":
+            eixo_val = _eixo_valores_barra(fmt_x, painel.get("eixo_max"))
+            eixo_val["name"] = painel.get("eixo_x")
+            eixo_val["name_font"] = {"size": 9, "color": TEXTO_SUAVE}
+            grafico.set_x_axis(eixo_val)
+        else:
+            grafico.set_x_axis({
                             **({} if tipo in ("bar", "scatter") else
                                _eixo_categorias(n, rotacionar=n > 8)),
                             "num_font": (_eixo_categorias(n, rotacionar=n > 8)["num_font"]
@@ -1609,8 +1660,8 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
                             "num_format": fmt_x if tipo in ("bar", "scatter") else "General",
                             "name": painel.get("eixo_x") if tipo in ("bar", "scatter") else None,
                             "name_font": {"size": 9, "color": TEXTO_SUAVE},
-                            "label_position": "next_to" if tipo not in ("bar", "scatter")
-                                              else "low"})
+                                "label_position": "next_to" if tipo != "scatter"
+                                                  else "low"})
     ws.insert_chart(linha, coluna, grafico, {"x_offset": 4, "y_offset": 4})
 
 
