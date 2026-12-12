@@ -120,7 +120,8 @@ def test_rodada7_tratar_sem_chave_e_via_rapida_equivalente():
                        "valor": {"tipo": "numero"}}}  # sem chave declarada
     silver, quarentena, duplicadas, resumo, *_ = tratar_tabela(bruto, cfg)
     assert resumo == {"linhas_bronze": 5, "duplicadas": 0,
-                      "quarentena": 1, "linhas_silver": 4}
+                      "quarentena": 1, "linhas_silver": 4,
+                      "conflitos_grao": 0, "alertas_escala": []}
     assert silver["valor"].tolist()[:2] == [1500.0, 2.5]
 
 

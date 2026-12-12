@@ -74,8 +74,29 @@ def _sem_textos_sql(sql: str) -> str:
     return sql
 
 
-def problema_consulta(consulta) -> str | None:
-    """None se a consulta declarada é leitura pura; senão o motivo, em linguagem simples."""
+def tabelas_usadas_consulta(consulta) -> set[str]:
+    """Tabelas físicas citadas em FROM/JOIN (sem CTEs nem subconsultas)."""
+    limpo = _sem_textos_sql(str(consulta or ""))
+    ctes = {m.group(1).lower() for m in re.finditer(
+        r"\b([A-Za-z_][\w]*)\s+as\s*\(", limpo, re.IGNORECASE)}
+    usadas = set()
+    for m in re.finditer(
+            r"\b(?:from|join)\s+(?:only\s+)?[\[\"\'`]?([A-Za-z_][\w]*)[\]\"\'`]?"
+            r"(?:\s*\.\s*[\[\"\'`]?([A-Za-z_][\w]*)[\]\"\'`]?)?",
+            limpo, re.IGNORECASE):
+        nome = (m.group(2) or m.group(1)).lower()
+        if nome not in ctes:
+            usadas.add(nome)
+    return usadas
+
+
+def problema_consulta(consulta, tabelas_permitidas=None) -> str | None:
+    """None se a consulta declarada é leitura pura; senão o motivo, em linguagem simples.
+
+    Com ``tabelas_permitidas``, a consulta só pode ler tabela declarada
+    (ou listada em ``tabelas_permitidas`` da regra): SELECT livre lendo
+    tabela fora da declaração era o furo — a declaração é o contrato.
+    """
     sql = str(consulta or "").strip()
     if "/*!" in sql:
         # comentário condicional do MySQL EXECUTA no servidor, mas some
@@ -94,6 +115,14 @@ def problema_consulta(consulta) -> str | None:
     if achou:
         return (f"só leitura — a função '{achou.group(1).upper()}' dorme, queima CPU, lê "
                 "arquivo do servidor ou executa código; não é leitura de negócio")
+    if tabelas_permitidas is not None:
+        permitidas = {str(t).lower().rsplit(".", 1)[-1] for t in tabelas_permitidas}
+        fora = sorted(tabelas_usadas_consulta(sql) - permitidas)
+        if fora:
+            return ("tabela não declarada — a consulta lê "
+                    + ", ".join(fora)
+                    + ", fora das tabelas declaradas da fonte; declare a tabela "
+                    "ou liste-a em tabelas_permitidas da regra")
     return None
 
 
@@ -206,7 +235,9 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
                                  "executam código no Mongo e não são aceitos")
         consulta = regra.get("consulta")
         if consulta:
-            motivo = problema_consulta(consulta)
+            permitidas = set(tabelas_declaradas(cfg)) | {
+                str(x) for x in (regra.get("tabelas_permitidas") or [])}
+            motivo = problema_consulta(consulta, permitidas)
             if motivo:
                 problemas.append(f"{base}.tabelas.{nome_tabela}.consulta: {motivo}")
         papel = str(regra.get("papel") or "").upper()
@@ -285,6 +316,7 @@ class ConectorSQL:
         self.engine = engine
         self.schema = schema
         self.timeout_segundos = timeout_segundos
+        self.ultimo_truncado = False
 
     def _quote(self, nome: str) -> str:
         if not _IDENT.match(str(nome)):
@@ -292,10 +324,14 @@ class ConectorSQL:
         aspas = "`" if self.tipo in {"mysql", "databricks"} else '"'
         return f"{aspas}{nome}{aspas}"
 
-    def ler(self, nome_tabela: str, regra: dict, limite: int | None = None) -> pd.DataFrame:
+    def ler(self, nome_tabela: str, regra: dict, limite: int | None = None,
+            tabelas_permitidas=None) -> pd.DataFrame:
         consulta = (regra or {}).get("consulta")
         if consulta:
-            motivo = problema_consulta(consulta)
+            permitidas = tabelas_permitidas
+            if permitidas is None and (regra or {}).get("tabelas_permitidas"):
+                permitidas = {nome_tabela, *(regra.get("tabelas_permitidas") or [])}
+            motivo = problema_consulta(consulta, permitidas)
             if motivo:
                 raise ErroFonte(f"consulta declarada recusada: {motivo}")
             sql = str(consulta).strip().rstrip(";").strip()
@@ -303,15 +339,18 @@ class ConectorSQL:
             schema = (regra or {}).get("schema") or self.schema
             alvo = f"{self._quote(schema)}.{self._quote(nome_tabela)}" if schema else self._quote(nome_tabela)
             sql = f"SELECT * FROM {alvo}"
+        self.ultimo_truncado = False
         if limite is not None:
             if not isinstance(limite, int) or isinstance(limite, bool) or limite <= 0:
                 raise ErroFonte(f"limite de linhas inválido: {limite!r} (inteiro positivo)")
-            sql = f"SELECT * FROM ({sql}) AS _amostra LIMIT {limite}"
+            # limite+1: a linha extra prova truncamento (aviso na linhagem),
+            # em vez de cortar em silêncio parecendo base completa
+            sql = f"SELECT * FROM ({sql}) AS _amostra LIMIT {limite + 1}"
         # Segunda trava, no servidor: transação somente leitura. Mesmo que uma
         # consulta esperta passe pela checagem de texto, o banco recusa escrever.
         # (Dublê de teste sem connect() cai na leitura direta.)
         if self.engine is None or not hasattr(self.engine, "connect"):
-            return pd.read_sql_query(sql, self.engine)
+            return self._ler_em_lotes(sql, self.engine, limite)
         from sqlalchemy import text
         dialeto = getattr(getattr(self.engine, "dialect", None), "name", self.tipo)
         preparo = {"postgresql": "SET TRANSACTION READ ONLY",
@@ -337,7 +376,16 @@ class ConectorSQL:
                         break
                     except Exception:  # noqa: BLE001 - tenta a grafia do outro servidor
                         continue
-                return pd.read_sql_query(sql, conn)
+                return self._ler_em_lotes(sql, conn, limite)
+
+    def _ler_em_lotes(self, sql, conexao, limite):
+        """Lê em lotes (cursor do servidor), nunca fetchall de uma vez."""
+        partes = list(pd.read_sql_query(sql, conexao, chunksize=50_000))
+        df = pd.concat(partes, ignore_index=True) if partes else pd.DataFrame()
+        if limite is not None and len(df) > limite:
+            self.ultimo_truncado = True
+            df = df.iloc[:limite].reset_index(drop=True)
+        return df
 
     def fechar(self):
         if self.engine is not None and hasattr(self.engine, "dispose"):
@@ -353,8 +401,10 @@ class ConectorMongo:
         self.cliente = cliente
         self.banco = banco
         self.timeout_segundos = timeout_segundos
+        self.ultimo_truncado = False
 
     def ler(self, nome_tabela: str, regra: dict, limite: int | None = None) -> pd.DataFrame:
+        self.ultimo_truncado = False
         colecao = (regra or {}).get("colecao") or nome_tabela
         if not _IDENT.match(str(colecao)):
             raise ErroFonte(f"nome de coleção inválido: {colecao!r}")
@@ -367,8 +417,11 @@ class ConectorMongo:
         if hasattr(cursor, "max_time_ms"):
             cursor = cursor.max_time_ms(int(self.timeout_segundos * 1000))
         if limite:
-            cursor = cursor.limit(int(limite))
+            cursor = cursor.limit(int(limite) + 1)
         df = pd.DataFrame(list(cursor))
+        if limite and len(df) > int(limite):
+            self.ultimo_truncado = True
+            df = df.iloc[:int(limite)].reset_index(drop=True)
         if "_id" in df.columns:
             df["_id"] = df["_id"].astype(str)
         return df
@@ -514,7 +567,13 @@ def ler_fonte(nome: str, cfg: dict, conector=None) -> tuple[dict[str, pd.DataFra
     try:
         for nome_tabela, regra in tabelas_declaradas(cfg).items():
             try:
-                df = conector.ler(nome_tabela, regra, limite=int(limite) if limite else None)
+                permitidas = set(tabelas_declaradas(cfg)) | {
+                    str(x) for x in (regra.get("tabelas_permitidas") or [])}
+                import inspect
+                kwargs = {"limite": int(limite) if limite else None}
+                if "tabelas_permitidas" in inspect.signature(conector.ler).parameters:
+                    kwargs["tabelas_permitidas"] = permitidas
+                df = conector.ler(nome_tabela, regra, **kwargs)
             except ErroFonte:
                 raise
             except Exception as erro:  # noqa: BLE001 - erro do driver vira frase clara
@@ -533,6 +592,11 @@ def ler_fonte(nome: str, cfg: dict, conector=None) -> tuple[dict[str, pd.DataFra
                 "linhas_lidas": int(len(df)),
                 "consulta_declarada": bool(regra.get("consulta")),
                 "colunas_normalizadas": colunas_normalizadas,
+                "truncado": bool(getattr(conector, "ultimo_truncado", False)),
+                **({"aviso": f"limite_linhas={limite} atingido: há mais linhas "
+                             "na fonte; o relatório cobre só as primeiras "
+                             f"{len(df)} — não é a base completa"}
+                   if getattr(conector, "ultimo_truncado", False) else {}),
             })
     finally:
         if proprio:

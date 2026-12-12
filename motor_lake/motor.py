@@ -679,9 +679,38 @@ def tratar_tabela(bruto, t, regional=None):
     limpo["_valida"] = limpo["_motivos"] == ""
     limpo["_preenchidos"] = limpo[list(colunas_cfg)].notna().sum(axis=1)
     limpo = limpo.sort_values(["_valida", "_preenchidos", "_ordem", "_linha"], ascending=[False, False, True, True])
+    conflitos_grao = 0
     if chave:
         tem_chave = limpo[chave].notna().all(axis=1)
         primeira = ~limpo.duplicated(subset=chave, keep="first") | ~tem_chave
+        # CONFLITO DE GRÃO: mesma chave, conteúdo diferente nas demais
+        # colunas. Não é duplicada — é sinal de chave incompleta (ex.: ANS
+        # sem a dimensão que separa os registros). Descartar publicava
+        # total errado com nota alta; a linha FICA, é contada à parte e
+        # penaliza a nota de qualidade até a chave ser corrigida.
+        # Duplicada de verdade = conteúdo igual ou complementar (vazio
+        # onde a cópia mantida tem valor).
+        # Só divergência em coluna de dimensão (texto/data) é conflito de
+        # grão: medida diferente com mesma chave é atualização/correção
+        # (dedup mantém a melhor cópia, como sempre), dimensão diferente
+        # é registro distinto que a chave não separa.
+        outras = [c for c in colunas_cfg if c not in chave
+                  and (colunas_cfg[c] or {}).get("tipo", "texto") in ("texto", "data")]
+        if outras and (~primeira).any():
+            referencias = {}
+            for idx, linha_ref in limpo[primeira & tem_chave].iterrows():
+                referencias[tuple(linha_ref[chave])] = linha_ref
+            for idx in limpo.index[~primeira]:
+                linha_dup = limpo.loc[idx]
+                ref = referencias.get(tuple(linha_dup[chave]))
+                if ref is None:
+                    continue
+                conflito = any(
+                    pd.notna(linha_dup[c]) and pd.notna(ref[c])
+                    and linha_dup[c] != ref[c] for c in outras)
+                if conflito:
+                    primeira.loc[idx] = True
+                    conflitos_grao += 1
     else:
         primeira = pd.Series(True, index=limpo.index)
     duplicadas = limpo[~primeira]
@@ -703,8 +732,24 @@ def tratar_tabela(bruto, t, regional=None):
         quarentena = pd.concat([quarentena[["_arquivo", "_linha", "_motivos"]], originais], axis=1)
     quarentena = quarentena.rename(columns={"_motivos": "motivos"}).reset_index(drop=True)
 
+    # ESCALA/UNIDADE MISTURADA: coluna de unidade/escala com mais de um
+    # valor (CVM: MIL × UNIDADE; ANP: R$/litro × R$/m³) faz qualquer soma
+    # da coluna de valor sair errada em silêncio. Não convertemos sem
+    # declaração (anti-adivinhação), mas o alerta é alto e penaliza a nota.
+    alertas_escala = []
+    for nome_col in colunas_cfg:
+        partes = set(str(nome_col).lower().split("_"))
+        if partes & {"unidade", "escala"} and nome_col in limpo:
+            valores_unidade = sorted({str(v) for v in limpo[nome_col].dropna().unique()})
+            if len(valores_unidade) > 1:
+                alertas_escala.append(
+                    f"escala/unidade misturada em '{nome_col}': "
+                    f"{', '.join(valores_unidade[:6])} — somar a coluna de valor "
+                    "sem converter mistura grandezas; declare a conversão no projeto")
     resumo = {"linhas_bronze": len(bruto), "duplicadas": len(duplicadas),
-              "quarentena": len(quarentena), "linhas_silver": len(silver)}
+              "quarentena": len(quarentena), "linhas_silver": len(silver),
+              "conflitos_grao": conflitos_grao,
+              "alertas_escala": alertas_escala}
     return silver, quarentena, duplicadas, resumo, qualidade, de_paras, pd.DataFrame(erros_detalhados)
 
 
@@ -1754,6 +1799,13 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
         resultado["validacoes"].append((f"silver: {nt} com quarentena acima de {limite}%", round(pct, 2),
                                         pct <= limite))
         resultado["validacoes"].append((f"silver: {nt} sem nenhuma linha válida", len(s), len(s) > 0))
+        if resumo.get("conflitos_grao"):
+            resultado["validacoes"].append((
+                f"silver: {nt} com {resumo['conflitos_grao']} conflito(s) de grão "
+                "(mesma chave, conteúdo diferente — chave provavelmente incompleta; "
+                "linhas mantidas, não descartadas)", resumo["conflitos_grao"], False))
+        for alerta in resumo.get("alertas_escala") or []:
+            resultado["validacoes"].append((f"silver: {nt} — {alerta}", 1, False))
         # arquivo que não deu para ler BLOQUEIA: publicar sem ele faria os números caírem em silêncio
         for il in leitura["ilegiveis"]:
             resultado["validacoes"].append((f"bronze: {il['arquivo']} não pôde ser lido ({il['motivo']})", 1, False))

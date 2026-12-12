@@ -289,7 +289,9 @@ def backtest_serie(serie: pd.Series, periodo=12, janelas=12, eventos=None) -> di
         "melhor_modelo": melhor_modelo, "aprovado": aprovado, "escolhido": escolhido,
         "janelas": janelas, "periodo": periodo, "vitorias_janelas": vitorias,
         "faixa": {"q80": q80, "q95": q95, "cobertura80": cobertura80,
-                  "cobertura95": cobertura95},
+                  "cobertura95": cobertura95,
+                  "janelas_cobertura": int(len(res) - metade),
+                  "mae_baseline": resultados[melhor_baseline]["mae"]},
         "rede_neural_avaliada": any(v["tipo"] == "rede_neural" for v in resultados.values()),
     }
 
@@ -317,7 +319,7 @@ def prever_serie(serie: pd.Series, horizonte=6, periodo=12, eventos=None,
     futuras = pd.date_range(datas[-1], periods=horizonte + 1,
                                 freq=_frequencia(frequencia))[1:]
     previsoes = []
-    for d in futuras:
+    for passo, d in enumerate(futuras, start=1):
         hist = np.array(valores, dtype=float)
         if tipo == "baseline":
             prev = _prever_baseline(nome, hist, periodo)
@@ -329,8 +331,13 @@ def prever_serie(serie: pd.Series, horizonte=6, periodo=12, eventos=None,
         if not math.isfinite(prev):
             raise SemML("A previsão explodiu para infinito (série explosiva): "
                         "nenhuma previsão inventada; revise a escala da série.")
-        q80 = bt["faixa"]["q80"] * abs(prev)
-        q95 = bt["faixa"]["q95"] * abs(prev)
+        # A faixa ALARGA com o horizonte: prever 6 períodos à frente é
+        # mais incerto que o próximo. Fator sqrt(passo) (passeio aleatório:
+        # variância soma por passo) — antes a faixa do mês 6 era igual à
+        # do mês 1, precisão fingida.
+        fator_horizonte = math.sqrt(passo)
+        q80 = bt["faixa"]["q80"] * abs(prev) * fator_horizonte
+        q95 = bt["faixa"]["q95"] * abs(prev) * fator_horizonte
         previsoes.append({"data": d, "previsao": prev,
                           "min80": prev - q80, "max80": prev + q80,
                           "min95": prev - q95, "max95": prev + q95})

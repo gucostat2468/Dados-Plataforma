@@ -217,8 +217,16 @@ class Livro:
             zebra = i % 2 == 0
             # Altura mínima para que cabeçalhos e descrições com quebra de linha
             # permaneçam legíveis no Excel, inclusive em colunas estreitas.
-            maior_texto = max((len(str(v)) for v in registro if v is not None), default=0)
-            ws.set_row(linha + i, min(72, max(30, 16 * ((maior_texto + 41) // 42) + 8)))
+            # altura pela quebra real em cada coluna (largura estimada):
+            # texto longo em coluna estreita sobrepunha a linha seguinte
+            linhas_quebra = 1
+            for nome_c, v in zip(df.columns, registro):
+                if v is None:
+                    continue
+                largura_c = min(36, max(12, len(str(nome_c)) + 2))
+                linhas_quebra = max(linhas_quebra,
+                                    -(-len(str(v)) // max(largura_c - 1, 8)))
+            ws.set_row(linha + i, min(135, max(30, 15 * linhas_quebra + 8)))
             for j, (nome, valor) in enumerate(zip(df.columns, registro)):
                 tipo = tipo_sem_milhar(nome, tipos.get(nome, "texto" if isinstance(valor, str) or valor is None else "decimal"))
                 extra = destaques.get((i - 1, nome)) or {}
@@ -238,6 +246,11 @@ class Livro:
             if tipos.get(nome) in {"moeda", "percentual", "inteiro", "decimal", "decimal2"}:
                 largura = min(20, max(largura, 14))
             ws.set_column(coluna + j, coluna + j, largura)
+        # impressão cobre a tabela inteira: aba declarada com 9 colunas
+        # mas tabela mais larga cortava à direita no PDF
+        nome_ws = ws.get_name()
+        self._colunas_visiveis[nome_ws] = max(
+            self._colunas_visiveis.get(nome_ws, 0), coluna + len(df.columns))
         if len(df):
             if not getattr(ws, "_congelado", False):
                 ws.freeze_panes(linha + 1, coluna)
@@ -1426,7 +1439,7 @@ def _negocio(lv, c, tipo_analise=None, nome_aba="8. Negócio", titulo_aba="ANÁL
         mensagem = {
             "indicadores": "Ainda não há indicadores de negócio configurados. Declare as métricas e sua interpretação no projeto.",
             "tendencias": "Ainda não há dados temporais configurados para comparar períodos.",
-            "segmentos": "Ainda não há análises por produto, canal, região ou outro segmento configuradas.",
+            "segmentos": "Ainda não há análises por segmento configuradas para este projeto.",
         }.get(tipo_analise, "Não há análises de negócio configuradas para este projeto.")
         ws.merge_range(3, 0, 5, 8, mensagem, lv.fmt("texto", bg_color=AZUL_CLARO, font_size=12, font_color=NAVY,
                                                       valign="vcenter", indent=1))
@@ -2003,11 +2016,20 @@ def _painel_na_grade(lv, ws, linha, coluna, colunas_painel, painel, largura):
                         altura=altura_px)
         altura_grafico = max(16, altura_px // 20 + 1)
     linha_leitura = linha + 1 + altura_grafico
+    leitura_painel = painel["leitura"]
+    if painel["tipo"] in ("line", "area", "scatter"):
+        # eixo fora do zero é exceção DECLARADA, nunca silenciosa:
+        # barra/coluna sempre do zero; linha/dispersão aproxima a faixa
+        # para a variação ser visível, e o leitor é avisado
+        leitura_painel += (" Atenção ao eixo: neste gráfico o eixo de valores "
+                           "não começa em zero (aproxima a faixa dos dados para "
+                           "a variação aparecer) — compare pelos números "
+                           "escritos, não pelo tamanho visual.")
     ws.merge_range(linha_leitura, coluna, linha_leitura + 1, coluna + colunas_painel - 1,
-                   f"Leitura: {painel['leitura']}",
+                   f"Leitura: {leitura_painel}",
                    lv.fmt("texto", font_size=10, bg_color=fundo, font_color=NAVY,
                           indent=1, valign="vcenter", text_wrap=True))
-    altura_leitura = max(24, min(72, 12 * (len(painel["leitura"]) // 110 + 1)))
+    altura_leitura = max(24, min(90, 12 * (len(leitura_painel) // 110 + 1)))
     ws.set_row(linha_leitura, altura_leitura)
     ws.set_row(linha_leitura + 1, altura_leitura)
     fim = _tabela_painel(lv, ws, linha_leitura + 2, coluna, colunas_painel, painel)
@@ -4117,14 +4139,17 @@ def _abas_detalhamento_negocio(lv, contexto):
             usados.add(nome_aba.casefold())
             contexto_aba = (f"ANEXO DE DADOS (consulta, não é análise): {titulo}. "
                             f"{len(df):,} grupos; parte {indice} de {len(partes)}. "
-                            "A impressão mostra só a primeira página — o anexo completo "
-                            "está nesta aba do Excel.")
+                            "A impressão cobre o anexo inteiro, com o cabeçalho "
+                            "repetido em cada página.")
             if regra.get("resultado_truncado"):
                 contexto_aba += (f" ATENCAO: o limite da consulta foi atingido; estes sao os primeiros "
                                  f"{len(df):,} grupos e ha mais grupos na Gold. "
                                  f"{regra.get('descricao', '')}")
-            ws = lv.aba(nome_aba, titulo, contexto_aba, max(1, len(parte.columns)),
-                        [18] * max(1, len(parte.columns)))
+            # largura mínima de página: anexo de 2 colunas cortava o
+            # título/contexto na impressão (merge estreito demais)
+            largura_aba = max(8, len(parte.columns))
+            ws = lv.aba(nome_aba, titulo, contexto_aba, largura_aba,
+                        [18] * largura_aba)
             tipos = {_legivel(col): formatos[col] for col in parte.columns if col in formatos}
             for col in parte.columns:
                 if _coluna_ano(col):
@@ -4136,8 +4161,10 @@ def _abas_detalhamento_negocio(lv, contexto):
                     tipos[_legivel(col)] = "inteiro"
             parte.columns = [_legivel(col) for col in parte.columns]
             lv.tabela(ws, 3, parte, tipos)
-            # anexo não imprime inteiro: PDF enxuto, Excel completo
-            ws.print_area(0, 0, min(3 + len(parte), 20), max(0, len(parte.columns) - 1))
+            # anexo imprime INTEIRO (cortar em 20 linhas escondia anos
+            # inteiros no PDF); cabeçalho repete em cada página
+            ws.print_area(0, 0, 3 + len(parte), largura_aba - 1)
+            ws.repeat_rows(0, 3)
             ws._print_area_definida = True
 
 

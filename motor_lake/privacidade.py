@@ -1,9 +1,11 @@
 """Mascaramento de dados pessoais nas saídas publicadas (Fase 6, LGPD).
 
-O mascaramento é opcional e declarado por projeto no projetos.yaml:
+O mascaramento automático vem LIGADO por padrão (LGPD): cpf/email/
+telefone + nome de pessoa/endereço mascaram mesmo sem declaração.
+Desligar exige declaração explícita e consciente no projetos.yaml:
 
     privacidade:
-      mascarar_automatico: true        # cpf/email/telefone + nome de pessoa/endereço
+      mascarar_automatico: false       # opt-out explícito (registrado)
       mascarar: [observacao]           # colunas extras pelo nome
 
 Ele é aplicado só nas cópias publicadas (Silver/Gold/relatórios), depois
@@ -58,7 +60,9 @@ def colunas_sensiveis(projeto) -> dict:
     """{coluna: tipo} a mascarar, conforme a declaração do projeto."""
     privacidade = projeto.get("privacidade") or {}
     declaradas = {str(c): None for c in privacidade.get("mascarar") or []}
-    if privacidade.get("mascarar_automatico"):
+    # LGPD por padrão: sem declaração, mascara. Só o opt-out explícito
+    # (mascarar_automatico: false) desliga — ausência nunca é consentimento.
+    if privacidade.get("mascarar_automatico") is not False:
         for tabela in (projeto.get("tabelas") or {}).values():
             for nome, coluna in (tabela.get("colunas") or {}).items():
                 tipo = (coluna or {}).get("tipo")

@@ -1,8 +1,8 @@
 # CI — testes automáticos no GitHub Actions
 
-A integração do Muse com o GitHub não tem permissão para criar arquivos em
-`.github/workflows/` (o GitHub devolve 403), então este passo é manual, uma
-única vez, leva 1 minuto:
+O workflow já vai no repositório (`.github/workflows/testes.yml`, criado na
+correção da auditoria de maturidade). Se o GitHub recusar a criação pelo
+app (403 em `.github/workflows/`), o passo manual abaixo resolve em 1 minuto:
 
 1. No GitHub, abra o repositório → **Add file → Create new file**.
 2. Nome do arquivo: `.github/workflows/testes.yml`
