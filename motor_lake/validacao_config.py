@@ -694,7 +694,7 @@ _CAMPOS = {
     "privacidade": {"mascarar_automatico", "mascarar"},
     "eventos": {"herdar", "feriados_br", "feriados_pais", "remover", "eventos",
                "regionais"},
-    "analise": {"destaques", "fluxo", "qualidade", "descritiva", "decisao",
+    "analise": {"destaques", "fluxo", "qualidade", "descritiva", "decisao", "resultado",
                 "metas", "razoes", "condicoes", "personas", "dax",
                 "ano_fiscal_fim", "nome_exibicao", "bidirecionais", "treatas",
                 "calendario_fiscal", "turnos", "calendario_operacional",

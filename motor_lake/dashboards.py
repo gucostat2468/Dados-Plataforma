@@ -473,6 +473,116 @@ def _painel_qualidade(score):
                        "eixo_min": 0, "eixo_max": 100}
 
 
+def _paineis_resultado(res, cores):
+    """Perspectivas do confronto pareado: V/E/D, forma, casa×fora, evolução."""
+    if not res:
+        return []
+    cla = res["classificacao"].head(10)
+    rot, janela = res["rotulo_entidade"], res["janela"]
+    nomes = cla[rot].astype(str).tolist()
+    paineis = []
+    lider = cla.iloc[0]
+    leitura = (f"{lider[rot]} lidera a classificação histórica com "
+               f"{fmt_valor(float(lider['Pontos']), 'inteiro')} pontos "
+               f"({int(lider['Vitórias'])} vitórias, {int(lider['Empates'])} empates, "
+               f"{int(lider['Derrotas'])} derrotas; aproveitamento de "
+               f"{fmt_pct(float(lider['Aproveitamento']))} dos pontos disputados). "
+               "Verde é vitória, cinza é empate, vermelho é derrota — a barra "
+               "mostra do que é feita a campanha de cada um.")
+    tabela = cla[[rot, "Vitórias", "Empates", "Derrotas", "Pontos",
+                  "Aproveitamento"]].copy()
+    paineis.append(_painel(
+        "resultado-ved", "fluxo",
+        f"Vitórias, empates e derrotas: de que é feita a campanha de cada {rot.lower()}?",
+        leitura, "column_stacked", nomes,
+        [_serie("Vitórias", cla["Vitórias"].astype(float), "#548235"),
+         _serie("Empates", cla["Empates"].astype(float), "#9AA3AD"),
+         _serie("Derrotas", cla["Derrotas"].astype(float), "#C0504D")],
+        "inteiro", tabela,
+        {"Vitórias": "inteiro", "Empates": "inteiro", "Derrotas": "inteiro",
+         "Pontos": "inteiro", "Aproveitamento": "percentual"},
+        largura="inteira", eixo_y="Confrontos", angulo="resultado"))
+    forma = res["classificacao"].sort_values(
+        f"Pontos nos últimos {janela}", ascending=False).head(10)
+    melhor = forma.iloc[0]
+    leitura = (f"Forma recente: {melhor[rot]} somou "
+               f"{fmt_valor(float(melhor[f'Pontos nos últimos {janela}']), 'inteiro')} "
+               f"pontos nos últimos {janela} confrontos "
+               f"({melhor[f'Forma (últimos {janela})']}, do mais antigo ao mais "
+               "recente; V vitória, E empate, D derrota). Quem está quente agora "
+               "não é necessariamente quem lidera a história.")
+    tabela = forma[[rot, f"Forma (últimos {janela})",
+                    f"Pontos nos últimos {janela}", "Sequência atual",
+                    "Invicto há"]].copy()
+    paineis.append(_painel(
+        "resultado-forma", "fluxo",
+        f"Quem está em melhor forma nos últimos {janela} confrontos?",
+        leitura, "bar", forma[rot].astype(str).tolist(),
+        [_serie(f"Pontos nos últimos {janela}",
+                forma[f"Pontos nos últimos {janela}"].astype(float),
+                FAMILIAS["fluxo"][0],
+                pontos=cores.cores(forma[rot].astype(str).tolist()))],
+        "inteiro", tabela,
+        {f"Pontos nos últimos {janela}": "inteiro", "Invicto há": "inteiro"},
+        eixo_x="Pontos", angulo="forma"))
+    col_a = f"Aproveitamento {res['rotulo_a']}"; col_b = f"Aproveitamento {res['rotulo_b']}"
+    if col_a in cla and col_b in cla:
+        dif = (cla[col_a] - cla[col_b])
+        i = int(dif.abs().idxmax()) if len(dif) else 0
+        linha_i = cla.loc[i]
+        leitura = (f"Aproveitamento é a fatia dos pontos disputados que cada um "
+                   f"conquistou. {linha_i[rot]} é quem mais muda de ambiente: "
+                   f"{fmt_pct(float(linha_i[col_a]))} {res['rotulo_a']} contra "
+                   f"{fmt_pct(float(linha_i[col_b]))} {res['rotulo_b']}. "
+                   "Barra verde e vermelha lado a lado mostram quem depende do mando.")
+        tabela = cla[[rot, col_a, col_b, "Aproveitamento"]].copy()
+        paineis.append(_painel(
+            "resultado-casa-fora", "cruzamento",
+            f"Quem rende {res['rotulo_a']} e quem rende {res['rotulo_b']}?",
+            leitura, "column", nomes,
+            [_serie(f"Aproveitamento {res['rotulo_a']}",
+                    (cla[col_a] * 100).astype(float), "#548235"),
+             _serie(f"Aproveitamento {res['rotulo_b']}",
+                    (cla[col_b] * 100).astype(float), "#C0504D")],
+            "decimal", tabela,
+            {col_a: "percentual", col_b: "percentual",
+             "Aproveitamento": "percentual"},
+            largura="inteira", eixo_y="Aproveitamento (%)", angulo="casa-fora"))
+    dist = res["distribuicao"]
+    leitura = (f"Em {fmt_valor(float(res['confrontos']), 'inteiro')} confrontos: "
+               + "; ".join(f"{r['Resultado'].lower()} em {fmt_pct(float(r['Participação']))}"
+                           for _, r in dist.iterrows())
+               + f". Média de {fmt_valor(float(res['media_valor']), 'decimal')} "
+               f"{res['rotulo_valor'].lower()} por confronto; os dois marcam em "
+               f"{fmt_pct(float(res['ambos_marcam']))} e ninguém marca em "
+               f"{fmt_pct(float(res['sem_gols']))}.")
+    paineis.append(_painel(
+        "resultado-distribuicao", "participacao",
+        "Como os confrontos costumam terminar?",
+        leitura, "bar", dist["Resultado"].astype(str).tolist(),
+        [_serie("Confrontos", dist["Confrontos"].astype(float),
+                FAMILIAS["participacao"][0],
+                pontos=["#548235", "#9AA3AD", "#C0504D"])],
+        "inteiro", dist, {"Confrontos": "inteiro", "Participação": "percentual"},
+        eixo_x="Confrontos", angulo="distribuicao-resultado"))
+    evo = res.get("evolucao")
+    if evo is not None and len(evo) >= 3:
+        entidades = [c for c in evo.columns if c != "Período"]
+        series = [_serie(str(c), evo[c].astype(float), cores.cor(c))
+                  for c in entidades]
+        leitura = ("Pontos acumulados período a período dos cinco primeiros: "
+                   "linha que sobe rápido é época de domínio; linhas que se "
+                   "cruzam são virada de hegemonia.")
+        tipos = {str(c): "inteiro" for c in entidades}
+        paineis.append(_painel(
+            "resultado-evolucao", "tendencia",
+            "Como a liderança se acumulou período a período?",
+            leitura, "line", evo["Período"].astype(str).tolist(), series,
+            "inteiro", evo, tipos, largura="inteira", eixo_y="Pontos acumulados",
+            angulo="evolucao-acumulada"))
+    return paineis
+
+
 # ------------------------------------------------------------------ montagem
 
 def _fatia_legivel(r):
@@ -600,6 +710,7 @@ def montar_paineis(contexto, analise):
         heatmap = _painel_heatmap(contexto, cruzes[0])
         if heatmap:
             paineis.append(heatmap)
+    paineis.extend(_paineis_resultado(analise.get("resultados"), cores))
     if analise.get("score"):
         paineis.append(_painel_qualidade(analise["score"]))
 

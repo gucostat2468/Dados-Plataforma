@@ -124,6 +124,55 @@
               }
             },
             "additionalProperties": true
+          },
+          "resultado": {
+            "type": "object",
+            "description": "Confronto pareado declarado: vitória/empate/derrota, forma recente, casa x fora, evolução acumulada e confronto direto.",
+            "properties": {
+              "tabela": {
+                "type": "string"
+              },
+              "entidade_a": {
+                "type": "string"
+              },
+              "entidade_b": {
+                "type": "string"
+              },
+              "valor_a": {
+                "type": "string"
+              },
+              "valor_b": {
+                "type": "string"
+              },
+              "data": {
+                "type": "string"
+              },
+              "periodo": {
+                "type": "string"
+              },
+              "rotulo_entidade": {
+                "type": "string"
+              },
+              "rotulo_valor": {
+                "type": "string"
+              },
+              "rotulo_a": {
+                "type": "string"
+              },
+              "rotulo_b": {
+                "type": "string"
+              },
+              "pontos_vitoria": {
+                "type": "number"
+              },
+              "pontos_empate": {
+                "type": "number"
+              },
+              "forma_janela": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": true

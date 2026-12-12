@@ -17,6 +17,16 @@ no YAML do projeto, na chave opcional ``analise``:
         rotulo_entrada: Admitidos
         rotulo_saida: Demitidos
         recortes: [departamento, uf]
+      resultado:                          # confronto pareado (jogo, disputa, meta)
+        tabela: partidas
+        entidade_a: mandante
+        entidade_b: visitante
+        valor_a: gols_mandante
+        valor_b: gols_visitante
+        data: data
+        periodo: temporada
+        rotulo_entidade: Time
+        rotulo_valor: Gols
       qualidade:
         limiar_verde: 90
         limiar_ambar: 75
@@ -455,6 +465,159 @@ def fluxo(contexto):
             "ativos": int(datas_s.isna().sum()), "total": len(df)}
 
 
+# ------------------------------------------------------------------ resultado pareado
+
+def resultados(contexto):
+    """Confronto pareado declarado: vitória/empate/derrota, forma, casa×fora.
+
+    Genérico: qualquer linha com duas entidades e dois valores comparáveis
+    (partida, disputa comercial, meta × realizado por dupla). Só roda com
+    ``analise.resultado`` declarado — sem declaração, nada é adivinhado.
+    Pontos (3/1/0 por padrão) e rótulos são configuração do projeto.
+    """
+    projeto = contexto["projeto"]
+    cfg_r = (projeto.get("analise") or {}).get("resultado") or {}
+    if not isinstance(cfg_r, dict) or not cfg_r:
+        return None
+    silver = contexto.get("silver") or {}
+    tabela = cfg_r.get("tabela")
+    df = silver.get(tabela) if tabela else None
+    if df is None and len(silver) == 1:
+        df = next(iter(silver.values()))
+    cols = [cfg_r.get(k) for k in ("entidade_a", "entidade_b", "valor_a", "valor_b")]
+    if df is None or any(c not in df.columns for c in cols):
+        return None
+    ea, eb, va, vb = cols
+    dados = df.copy()
+    dados[va] = pd.to_numeric(dados[va], errors="coerce")
+    dados[vb] = pd.to_numeric(dados[vb], errors="coerce")
+    dados = dados.dropna(subset=[va, vb, ea, eb])
+    if len(dados) < 4:
+        return None
+    col_data = cfg_r.get("data") if cfg_r.get("data") in dados.columns else None
+    if col_data:
+        dados["_data"] = pd.to_datetime(dados[col_data], errors="coerce")
+        dados = dados.sort_values("_data", kind="stable")
+    pv = float(cfg_r.get("pontos_vitoria", 3)); pe = float(cfg_r.get("pontos_empate", 1))
+    rot_ent = cfg_r.get("rotulo_entidade") or "Entidade"
+    rot_val = cfg_r.get("rotulo_valor") or "Valor"
+    rot_a = cfg_r.get("rotulo_a") or "em casa"
+    rot_b = cfg_r.get("rotulo_b") or "fora"
+    # visão longa: uma linha por entidade por confronto
+    partes = []
+    for lado, ent, adv, pro, contra in (("a", ea, eb, va, vb), ("b", eb, ea, vb, va)):
+        parte = pd.DataFrame({
+            "entidade": dados[ent].map(rotulo_valor),
+            "adversario": dados[adv].map(rotulo_valor),
+            "lado": rot_a if lado == "a" else rot_b,
+            "pro": dados[pro].astype(float), "contra": dados[contra].astype(float),
+            "_data": dados["_data"] if col_data else pd.NaT,
+            "_ordem": range(len(dados))})
+        partes.append(parte)
+    longo = pd.concat(partes, ignore_index=True).sort_values(
+        ["_data", "_ordem"], kind="stable") if col_data else pd.concat(partes)
+    longo["resultado"] = np.where(longo["pro"] > longo["contra"], "V",
+                           np.where(longo["pro"] == longo["contra"], "E", "D"))
+    longo["pontos"] = longo["resultado"].map({"V": pv, "E": pe, "D": 0.0})
+    janela = int(cfg_r.get("forma_janela", 5))
+    linhas = []
+    for entidade, g in longo.groupby("entidade", sort=False):
+        g = g.sort_values(["_data", "_ordem"], kind="stable") if col_data else g
+        ult = g.tail(janela)
+        # sequência atual: mesmo resultado repetido do fim para trás
+        seq, ultimo = 0, g["resultado"].iloc[-1]
+        for r in reversed(g["resultado"].tolist()):
+            if r != ultimo: break
+            seq += 1
+        invicto = 0
+        for r in reversed(g["resultado"].tolist()):
+            if r == "D": break
+            invicto += 1
+        casa = g[g["lado"] == rot_a]; fora = g[g["lado"] == rot_b]
+        def aprov(x): return float(x["pontos"].sum() / (pv * len(x))) if len(x) and pv else np.nan
+        linhas.append({
+            rot_ent: entidade, "Confrontos": len(g),
+            "Vitórias": int((g["resultado"] == "V").sum()),
+            "Empates": int((g["resultado"] == "E").sum()),
+            "Derrotas": int((g["resultado"] == "D").sum()),
+            f"{rot_val} a favor": float(g["pro"].sum()),
+            f"{rot_val} contra": float(g["contra"].sum()),
+            "Saldo": float(g["pro"].sum() - g["contra"].sum()),
+            "Pontos": float(g["pontos"].sum()),
+            "Aproveitamento": aprov(g),
+            f"Aproveitamento {rot_a}": aprov(casa),
+            f"Aproveitamento {rot_b}": aprov(fora),
+            f"Forma (últimos {janela})": "".join(ult["resultado"]),
+            f"Pontos nos últimos {janela}": float(ult["pontos"].sum()),
+            "Sequência atual": f"{seq}{ultimo}",
+            "Invicto há": invicto,
+            "Sem sofrer": float((g["contra"] == 0).mean()),
+            "Sem marcar": float((g["pro"] == 0).mean()),
+            "Ambos marcam": float(((g["pro"] > 0) & (g["contra"] > 0)).mean()),
+            "Pontos por " + rot_val.lower() + " a favor":
+                float(g["pontos"].sum() / g["pro"].sum()) if g["pro"].sum() else np.nan,
+        })
+    classificacao = pd.DataFrame(linhas).sort_values(
+        ["Pontos", "Vitórias", "Saldo", f"{rot_val} a favor"], ascending=False
+    ).reset_index(drop=True)
+    classificacao.insert(0, "Posição", range(1, len(classificacao) + 1))
+    # distribuição dos resultados do confronto (lado A × empate × lado B)
+    total = len(dados)
+    dist = pd.DataFrame([
+        {"Resultado": f"Vitória de quem joga {rot_a}",
+         "Confrontos": int((dados[va] > dados[vb]).sum())},
+        {"Resultado": "Empate", "Confrontos": int((dados[va] == dados[vb]).sum())},
+        {"Resultado": f"Vitória de quem joga {rot_b}",
+         "Confrontos": int((dados[va] < dados[vb]).sum())}])
+    dist["Participação"] = dist["Confrontos"] / total
+    placares = (dados[va].astype(int).astype(str) + " x " +
+                dados[vb].astype(int).astype(str)).value_counts().head(10)
+    dist_placares = pd.DataFrame({"Placar": placares.index,
+                                  "Confrontos": placares.values})
+    dist_placares["Participação"] = dist_placares["Confrontos"] / total
+    # confronto direto: pares mais frequentes, com vitórias de cada lado
+    pares = longo.groupby(["entidade", "adversario"]).agg(
+        confrontos=("resultado", "size"),
+        vitorias=("resultado", lambda s: int((s == "V").sum())),
+        empates=("resultado", lambda s: int((s == "E").sum())),
+        derrotas=("resultado", lambda s: int((s == "D").sum())),
+        pro=("pro", "sum"), contra=("contra", "sum")).reset_index()
+    pares = pares[pares["entidade"] < pares["adversario"]].sort_values(
+        "confrontos", ascending=False).head(15)
+    confronto = pd.DataFrame({
+        "Confronto": pares["entidade"] + " × " + pares["adversario"],
+        "Confrontos": pares["confrontos"].values,
+        "Vitórias do primeiro": pares["vitorias"].values,
+        "Empates": pares["empates"].values,
+        "Vitórias do segundo": pares["derrotas"].values,
+        f"{rot_val} do primeiro": pares["pro"].values,
+        f"{rot_val} do segundo": pares["contra"].values})
+    # evolução acumulada de pontos por período (top entidades)
+    evolucao = None
+    col_periodo = cfg_r.get("periodo") if cfg_r.get("periodo") in dados.columns else None
+    if col_periodo:
+        mapa = {}
+        for lado, ent, pro, contra in (("a", ea, va, vb), ("b", eb, vb, va)):
+            tmp = pd.DataFrame({"entidade": dados[ent].map(rotulo_valor),
+                                "periodo": dados[col_periodo],
+                                "pontos": np.where(dados[pro] > dados[contra], pv,
+                                            np.where(dados[pro] == dados[contra], pe, 0.0))})
+            mapa[lado] = tmp
+        por_periodo = pd.concat(mapa.values()).groupby(
+            ["periodo", "entidade"])["pontos"].sum().unstack(fill_value=0).sort_index()
+        top = classificacao[rot_ent].head(5).tolist()
+        evolucao = por_periodo[[c for c in top if c in por_periodo]].cumsum().reset_index()
+        evolucao.columns = ["Período"] + [str(c) for c in evolucao.columns[1:]]
+    return {"tabela": tabela, "rotulo_entidade": rot_ent, "rotulo_valor": rot_val,
+            "rotulo_a": rot_a, "rotulo_b": rot_b, "janela": janela,
+            "classificacao": classificacao, "distribuicao": dist,
+            "placares": dist_placares, "confronto_direto": confronto,
+            "evolucao": evolucao, "confrontos": total,
+            "media_valor": float((dados[va].sum() + dados[vb].sum()) / total),
+            "ambos_marcam": float(((dados[va] > 0) & (dados[vb] > 0)).mean()),
+            "sem_gols": float(((dados[va] == 0) & (dados[vb] == 0)).mean())}
+
+
 # ------------------------------------------------------------------ eventos
 
 def eventos(contexto):
@@ -620,5 +783,6 @@ def analisar(contexto):
         "score": score, "rankings": ranks, "tendencias": tends,
         "cruzamentos": cruzes, "distribuicoes": distribuicoes(contexto),
         "fluxo": fluxo_dados, "eventos": eventos(contexto),
+        "resultados": resultados(contexto),
         "descobertas": descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score),
     }
