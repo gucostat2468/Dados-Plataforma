@@ -18,9 +18,12 @@ Segurança:
 """
 from __future__ import annotations
 
+import json
 import os
 import re
+from decimal import Decimal
 from pathlib import Path
+from uuid import UUID
 
 import pandas as pd
 
@@ -53,8 +56,11 @@ _ESCRITA_SQL = re.compile(
 # Funções que dormem, queimam CPU, leem arquivo do servidor ou executam:
 # SELECT também pode atacar sem escrever nada.
 _FUNCOES_PERIGOSAS = re.compile(
-    r"\b(sleep|pg_sleep|benchmark|load_file|dblink|lo_export|lo_import|"
-    r"xp_cmdshell|openrowset|load_extension|pg_read_file|pg_ls_dir|"
+    r"\b(sleep|pg_sleep|benchmark|load_file|dblink\w*|lo_\w+|"
+    r"xp_cmdshell|openrowset|load_extension|readfile|writefile|"
+    r"pg_read\w*|pg_ls\w*|pg_stat_file|pg_logdir_ls|pg_terminate_backend|"
+    r"pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|set_config|"
+    r"get_lock|release_lock|reflect|java_method|"
     r"sys_exec|sys_eval|waitfor)\s*\(",
     re.IGNORECASE)
 
@@ -137,6 +143,12 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
             for i, valor in enumerate(obj):
                 _proibidas(valor, f"{caminho}[{i}]")
     _proibidas(cfg, base)
+    from motor_lake.validacao_config import problemas_segredos
+    # url/conexao/usuario já saem acima; aqui entram as variantes
+    # (api_key, dsn, senha_banco...) e URL com credencial em qualquer campo
+    ja = {p.split(":")[0] for p in problemas}
+    problemas += [p for p in problemas_segredos(cfg, base)
+                  if p.split(":")[0] not in ja]
     if cfg.get("conexao_env") and not _ENV.match(str(cfg["conexao_env"])):
         problemas.append(f"{base}.conexao_env: precisa ser o NOME da variável no .env "
                          "(maiúsculas), nunca a URL com senha")
@@ -146,6 +158,11 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
     if limite is not None and (not isinstance(limite, int) or isinstance(limite, bool)
                                or limite <= 0):
         problemas.append(f"{base}.limite_linhas: precisa ser inteiro positivo (veio {limite!r})")
+    timeout = cfg.get("timeout_segundos")
+    if timeout is not None and (not isinstance(timeout, (int, float))
+                                or isinstance(timeout, bool) or not 0 < timeout <= 86_400):
+        problemas.append(f"{base}.timeout_segundos: precisa ser número de segundos "
+                         f"entre 1 e 86400 (veio {timeout!r})")
     try:
         tipo = tipo_normalizado(cfg)
     except ErroFonte as erro:
@@ -252,13 +269,22 @@ def _exigir_driver(tipo: str):
     return modulo
 
 
+# Teto padrão de uma leitura: fonte fora do ar ou consulta travada não pode
+# prender a rodada para sempre (antes: sem timeout nenhum, a rodada esperava
+# o TCP desistir — minutos — ou a consulta terminar, sem limite).
+TIMEOUT_PADRAO_SEGUNDOS = 600
+TIMEOUT_CONEXAO_SEGUNDOS = 15
+
+
 class ConectorSQL:
     """PostgreSQL/MySQL/SQLite/Databricks via SQLAlchemy (somente leitura)."""
 
-    def __init__(self, tipo: str, engine=None, schema: str | None = None):
+    def __init__(self, tipo: str, engine=None, schema: str | None = None,
+                 timeout_segundos: float = TIMEOUT_PADRAO_SEGUNDOS):
         self.tipo = tipo
         self.engine = engine
         self.schema = schema
+        self.timeout_segundos = timeout_segundos
 
     def _quote(self, nome: str) -> str:
         if not _IDENT.match(str(nome)):
@@ -291,10 +317,26 @@ class ConectorSQL:
         preparo = {"postgresql": "SET TRANSACTION READ ONLY",
                    "mysql": "SET SESSION TRANSACTION READ ONLY",
                    "sqlite": "PRAGMA query_only = ON"}.get(dialeto)
+        # Teto de tempo da consulta no próprio servidor: leitura legítima
+        # mas travada (lock, plano ruim) para com erro claro em vez de
+        # prender a rodada sem limite.
+        ms = int(self.timeout_segundos * 1000)
+        tetos = {"postgresql": [f"SET LOCAL statement_timeout = {ms}"],
+                 # MySQL: MAX_EXECUTION_TIME (ms); MariaDB não tem essa
+                 # variável — lá é max_statement_time (segundos)
+                 "mysql": [f"SET SESSION MAX_EXECUTION_TIME = {ms}",
+                           f"SET SESSION max_statement_time = {self.timeout_segundos:g}"],
+                 }.get(dialeto, [])
         with self.engine.connect() as conn:
             with conn.begin():
                 if preparo:
                     conn.execute(text(preparo))
+                for teto in tetos:
+                    try:
+                        conn.execute(text(teto))
+                        break
+                    except Exception:  # noqa: BLE001 - tenta a grafia do outro servidor
+                        continue
                 return pd.read_sql_query(sql, conn)
 
     def fechar(self):
@@ -305,10 +347,12 @@ class ConectorSQL:
 class ConectorMongo:
     """MongoDB via pymongo (find somente leitura, _id vira texto)."""
 
-    def __init__(self, cliente=None, banco: str | None = None):
+    def __init__(self, cliente=None, banco: str | None = None,
+                 timeout_segundos: float = TIMEOUT_PADRAO_SEGUNDOS):
         self.tipo = "mongodb"
         self.cliente = cliente
         self.banco = banco
+        self.timeout_segundos = timeout_segundos
 
     def ler(self, nome_tabela: str, regra: dict, limite: int | None = None) -> pd.DataFrame:
         colecao = (regra or {}).get("colecao") or nome_tabela
@@ -319,6 +363,9 @@ class ConectorMongo:
             raise ErroFonte("filtro Mongo inválido: $where/$function executam código "
                             "e não são aceitos")
         cursor = self.cliente[self.banco][colecao].find(filtro)
+        # teto de tempo também no Mongo (find travado não prende a rodada)
+        if hasattr(cursor, "max_time_ms"):
+            cursor = cursor.max_time_ms(int(self.timeout_segundos * 1000))
         if limite:
             cursor = cursor.limit(int(limite))
         df = pd.DataFrame(list(cursor))
@@ -335,11 +382,16 @@ def criar_conector(cfg: dict):
     """Cria o conector do tipo declarado (driver importado só aqui)."""
     tipo = tipo_normalizado(cfg)
     _exigir_driver(tipo)
+    timeout = float(cfg.get("timeout_segundos") or TIMEOUT_PADRAO_SEGUNDOS)
     if tipo == "mongodb":
         from pymongo import MongoClient
 
-        return ConectorMongo(MongoClient(_url_da_env(cfg), serverSelectionTimeoutMS=10_000),
-                             banco=cfg.get("banco"))
+        return ConectorMongo(
+            MongoClient(_url_da_env(cfg),
+                        serverSelectionTimeoutMS=TIMEOUT_CONEXAO_SEGUNDOS * 1000,
+                        connectTimeoutMS=TIMEOUT_CONEXAO_SEGUNDOS * 1000,
+                        socketTimeoutMS=int(timeout * 1000)),
+            banco=cfg.get("banco"), timeout_segundos=timeout)
     from sqlalchemy import create_engine
 
     if tipo == "sqlite":
@@ -359,7 +411,94 @@ def criar_conector(cfg: dict):
         cru, com_driver = prefixos[tipo]
         if url.startswith(cru) and "+" not in url.split("://", 1)[0]:
             url = com_driver + url[len(cru):]
-    return ConectorSQL(tipo, create_engine(url), schema=cfg.get("schema"))
+    # pool_pre_ping: servidor reiniciado/backend morto entre uma tabela e
+    # outra da mesma fonte reconecta em vez de derrubar a leitura com
+    # "server closed the connection"; connect_timeout: host fora do ar
+    # falha em segundos com erro claro, não depois do TCP desistir.
+    connect_args = {"postgresql": {"connect_timeout": TIMEOUT_CONEXAO_SEGUNDOS},
+                    "mysql": {"connect_timeout": TIMEOUT_CONEXAO_SEGUNDOS,
+                              "read_timeout": int(timeout) + 30},
+                    "sqlite": {"timeout": TIMEOUT_CONEXAO_SEGUNDOS}}.get(tipo, {})
+    engine = create_engine(url, pool_pre_ping=True, pool_recycle=1800,
+                           connect_args=connect_args)
+    return ConectorSQL(tipo, engine, schema=cfg.get("schema"),
+                       timeout_segundos=timeout)
+
+
+def _normalizar_celula(valor):
+    """Tipo de banco que o relatório não sabe ler vira texto/número seguro.
+
+    BLOB (bytes) derrubava o relatório com UnicodeDecodeError cru;
+    Decimal128 do Mongo é não-hasheável e quebrava agrupamento; JSONB/array
+    do PostgreSQL e documento aninhado do Mongo chegam como dict/list.
+    Binário vira marcador com o tamanho (conteúdo não é analisável);
+    estrutura vira JSON em texto (mascaramento da coluna continua valendo).
+    """
+    if isinstance(valor, (bytes, bytearray, memoryview)):
+        return f"<binário: {len(valor)} bytes>"
+    if isinstance(valor, Decimal):
+        return float(valor)
+    if type(valor).__name__ == "Decimal128":  # bson, sem importar pymongo aqui
+        return float(valor.to_decimal())
+    if isinstance(valor, UUID):
+        return str(valor)
+    if isinstance(valor, (dict, list, tuple, set)):
+        return json.dumps(valor, ensure_ascii=False, default=str)
+    if _eh_exotico(valor):
+        # range do PostgreSQL, inet, timedelta solto, ObjectId...: texto
+        # legível em vez de objeto que quebra agrupamento/Excel depois
+        return str(valor)
+    return valor
+
+
+# Escalares que o relatório já sabe ler; qualquer outro objeto numa coluna
+# de fonte é tipo exótico do banco e vira texto/número seguro.
+_ESCALARES_OK = (str, int, float, bool)
+
+
+def _eh_exotico(valor) -> bool:
+    if valor is None or isinstance(valor, _ESCALARES_OK):
+        return False
+    if type(valor).__module__ == "numpy" and type(valor).__name__ != "ndarray":
+        return False  # escalar numpy (int64/float64/bool_) já é número
+    # date/datetime/time chegam como tipo próprio e são lidos depois
+    if type(valor).__name__ in {"date", "datetime", "time", "Timestamp", "NaTType"}:
+        return False
+    try:
+        if pd.isna(valor):
+            return False
+    except (TypeError, ValueError):
+        pass
+    return True
+
+
+def _normalizar_tabela(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+    """Normaliza células exóticas; devolve (tabela, colunas normalizadas)."""
+    if df is None or not len(df.columns):
+        return df, []
+    df = df.copy()
+    # Consulta com alias repetido (SELECT 1 AS a, 2 AS a) ou documento
+    # Mongo com chave repetida: nome duplicado quebra qualquer acesso por
+    # coluna depois (df["a"] vira DataFrame). Desambigua com sufixo.
+    if df.columns.duplicated().any():
+        vistos: dict[str, int] = {}
+        nomes = []
+        for coluna in df.columns:
+            nome = str(coluna)
+            vistos[nome] = vistos.get(nome, 0) + 1
+            nomes.append(nome if vistos[nome] == 1 else f"{nome}_{vistos[nome]}")
+        df.columns = nomes
+    normalizadas = []
+    for coluna in df.columns:
+        serie = df[coluna]
+        if serie.dtype != object:
+            continue
+        # Coluna INTEIRA, não amostra: tipo exótico que só aparece depois
+        # da linha 200 (BLOB/JSON esparso) escapava e quebrava depois.
+        if any(_eh_exotico(v) or isinstance(v, Decimal) for v in serie):
+            df[coluna] = serie.map(_normalizar_celula)
+            normalizadas.append(str(coluna))
+    return df, normalizadas
 
 
 def ler_fonte(nome: str, cfg: dict, conector=None) -> tuple[dict[str, pd.DataFrame], list[dict]]:
@@ -374,7 +513,17 @@ def ler_fonte(nome: str, cfg: dict, conector=None) -> tuple[dict[str, pd.DataFra
     tabelas, linhagem = {}, []
     try:
         for nome_tabela, regra in tabelas_declaradas(cfg).items():
-            df = conector.ler(nome_tabela, regra, limite=int(limite) if limite else None)
+            try:
+                df = conector.ler(nome_tabela, regra, limite=int(limite) if limite else None)
+            except ErroFonte:
+                raise
+            except Exception as erro:  # noqa: BLE001 - erro do driver vira frase clara
+                detalhe = str(erro).split("\n")[0][:240]
+                raise ErroFonte(
+                    f"não consegui ler '{nome_tabela}' da fonte '{nome}' "
+                    f"({tipo}): {detalhe}. Confira se o banco está no ar, se a "
+                    "conexão do .env está certa e se a tabela existe.") from erro
+            df, colunas_normalizadas = _normalizar_tabela(df)
             tabelas[nome_tabela] = df
             linhagem.append({
                 "fonte": nome, "tipo": tipo,
@@ -383,6 +532,7 @@ def ler_fonte(nome: str, cfg: dict, conector=None) -> tuple[dict[str, pd.DataFra
                 "tabela": regra.get("colecao") or nome_tabela,
                 "linhas_lidas": int(len(df)),
                 "consulta_declarada": bool(regra.get("consulta")),
+                "colunas_normalizadas": colunas_normalizadas,
             })
     finally:
         if proprio:

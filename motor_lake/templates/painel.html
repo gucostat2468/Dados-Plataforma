@@ -31,7 +31,7 @@
     --azul-claro: #EAF0F7;
     --texto: #1B2230;
     --texto-suave: #5F6B7A;
-    --texto-fraco: #8A94A3;
+    --texto-fraco: #5F6B7A;
     --fundo: #F3F5F8;
     --cartao: #FFFFFF;
     --borda: #E1E6EE;
@@ -102,7 +102,10 @@
     padding: 6px 10px; cursor: pointer; height: 32px;
   }
   select:hover, button:hover { border-color: var(--azul); }
-  select:focus-visible, button:focus-visible { outline: 2px solid var(--azul); outline-offset: 1px; }
+  .pular { position: absolute; left: -9999px; top: 0; background: #1F4E78; color: #fff; padding: 10px 16px; z-index: 10; }
+  .pular:focus { left: 0; }
+  caption { text-align: left; font-weight: 600; padding: 6px 0; }
+  a:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--azul); outline-offset: 1px; }
 
   .grafico { width: 100%; height: 320px; margin-top: 12px; }
   .cartao.largo .grafico { height: 360px; }
@@ -161,6 +164,7 @@
 </style>
 </head>
 <body>
+<a class="pular" href="#conteudo">Pular para o conteúdo</a>
 <header>
   <div class="topo">
     <div>
@@ -171,12 +175,12 @@
     <div class="atualizado" id="atualizado"></div>
   </div>
 </header>
-<main>
+<main id="conteudo" tabindex="-1">
   <section class="kpis" id="kpis" aria-label="Indicadores principais"></section>
   <section class="regua" id="regua" hidden></section>
   <section class="grade" id="grade"></section>
-  <footer id="rodape"></footer>
 </main>
+<footer id="rodape"></footer>
 
 <script>
 // ---------------------------------------------------------------------------
@@ -200,7 +204,7 @@ const compactos = {
 
 function formatar(valor, formato, curto = false) {
   if (valor === null || valor === undefined || Number.isNaN(valor)) return "–";
-  if (typeof valor !== "number") return String(valor);
+  if (typeof valor !== "number") return esc(valor);
   return ((curto ? compactos : formatadores)[formato] || formatadores.decimal).format(valor);
 }
 
@@ -216,6 +220,23 @@ function rotuloTempo(v) {
 // 2. AJUDANTES COMUNS A TODOS OS GRÁFICOS
 // ---------------------------------------------------------------------------
 const NAO_INFORMADO = "Não informado";
+// Dado de origem e texto de configuração NUNCA entram crus no HTML:
+// categoria "<img onerror=...>" na planilha viraria script na página de
+// quem abre o painel (XSS armazenado). esc() em toda interpolação.
+const esc = v => String(v ?? "").replace(/[&<>"']/g,
+  c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// cor de configuração só entra em style= se for hex de verdade
+const corSegura = (cor, padrao = "#1F4E78") =>
+  /^#[0-9a-fA-F]{3,8}$/.test(String(cor || "")) ? cor : padrao;
+// texto sobre cor de zona configurada: branco só se o fundo for escuro o
+// bastante (zona clara com texto branco sumia); senão, texto escuro
+const corTextoSobre = cor => {
+  const hex = corSegura(cor).slice(1);
+  const canal = i => parseInt(hex.length === 3 ? hex[i] + hex[i] : hex.slice(i * 2, i * 2 + 2), 16) / 255;
+  const lin = c => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const lum = 0.2126 * lin(canal(0)) + 0.7152 * lin(canal(1)) + 0.0722 * lin(canal(2));
+  return (1.05 / (lum + 0.05)) >= 4.5 ? "#fff" : "#1B2230";
+};
 const rotular = v => (v === null || v === undefined || v === "" ? NAO_INFORMADO : String(v));
 const rotuloMedida = (rel, nome) => (rel.medidas.find(m => m.nome === nome) || {}).rotulo || nome;
 
@@ -260,16 +281,16 @@ const nomeZona = (f, i) => `${f.rotulo.replace(/^Zona (de |da |do )?/i, "")} (${
 
 // dica (tooltip) completa: TODAS as medidas da linha, não só a do gráfico
 function detalhes(rel, linha) {
-  const itens = rel.medidas.map(m => `${m.rotulo}: <b>${formatar(linha[m.nome], m.formato)}</b>`);
+  const itens = rel.medidas.map(m => `${esc(m.rotulo)}: <b>${formatar(linha[m.nome], m.formato)}</b>`);
   if (baseBaixa(rel, linha)) {
-    itens.push(`<span style="color:#A04000">* base abaixo de ${rel.base_minima.minimo}: leia com cautela</span>`);
+    itens.push(`<span style="color:#A04000">* base abaixo de ${esc(rel.base_minima.minimo)}: leia com cautela</span>`);
   }
   return itens.join("<br>");
 }
 
 // Paleta: azul da marca primeiro; cores bem distintas entre si; cinza reservado a "Não informado"
-const PALETA = ["#1F4E78", "#E07B39", "#2E8B57", "#8E44AD", "#C0392B", "#16A085", "#B7950B", "#5D6D7E"];
-const CINZA = "#A3ACB9";
+const PALETA = ["#1F4E78", "#B85518", "#2F7A4D", "#8E44AD", "#C0392B", "#0F766E", "#7A5C00", "#5D6D7E"];
+const CINZA = "#64748B";
 const FONTE = getComputedStyle(document.documentElement).getPropertyValue("--fonte").trim();
 
 // estilo comum: mesma fonte da página, eixos discretos, grade tracejada leve
@@ -341,10 +362,10 @@ function opcaoLinha(rel, linhas, medida, formato) {
     ...base,
     tooltip: {
       trigger: "axis",
-      formatter: pontos => `<b>${rotuloTempo(pontos[0]?.axisValue)}</b><br>` + pontos.map(p => {
+      formatter: pontos => `<b>${esc(rotuloTempo(pontos[0]?.axisValue))}</b><br>` + pontos.map(p => {
         const linha = acharLinha(p.axisValue, p.seriesName);
         const asterisco = linha && baseBaixa(rel, linha) ? " *" : "";
-        return `${p.marker}${p.seriesName}: <b>${formatar(p.value, formato)}</b>${asterisco}`;
+        return `${p.marker}${esc(p.seriesName)}: <b>${formatar(p.value, formato)}</b>${asterisco}`;
       }).join("<br>"),
     },
     legend: { show: Boolean(rel.serie), top: 0, right: 0, icon: "roundRect", itemWidth: 14, itemHeight: 4,
@@ -365,7 +386,7 @@ function opcaoLinha(rel, linhas, medida, formato) {
 //   * 'cores' no projetos.yaml -> a cor de cada valor é a que você escolheu (ex.: Promotor verde)
 //   * cinza = "Não informado"; barra mais clara = base pequena (*)
 const MAX_BARRAS_VISIVEIS = 12;
-const AZUL = "#1F4E78", LARANJA = "#E07B39";
+const AZUL = "#1F4E78", LARANJA = "#B85518";
 const COR_ACIMA = AZUL, COR_ABAIXO = LARANJA;
 
 function corDoTexto(fundo) {
@@ -475,7 +496,7 @@ function opcaoBarras(rel, linhas, medida, formato) {
       formatter: p => {
         const l = ordenadas[p.dataIndex];
         const titulo = corPor && corPor !== nomePor ? `${rotular(l[nomePor])} · ${rotular(l[corPor])}` : rotular(l[nomePor]);
-        return `<b>${titulo}</b><br>${detalhes(rel, l)}`;
+        return `<b>${esc(titulo)}</b><br>${detalhes(rel, l)}`;
       },
     },
     // A LEGENDA: o que cada cor quer dizer
@@ -519,8 +540,8 @@ function opcaoEmpilhado(rel, linhas, medida, formato) {
     ...base,
     tooltip: {
       trigger: "axis", axisPointer: { type: "shadow" },
-      formatter: pontos => `<b>${pontos[0].name}</b> (${formatar(total[pontos[0].name], formato)})<br>` +
-        pontos.map(p => `${p.marker}${p.seriesName}: <b>${formatadores.percentual.format(p.value)}</b>` +
+      formatter: pontos => `<b>${esc(pontos[0].name)}</b> (${formatar(total[pontos[0].name], formato)})<br>` +
+        pontos.map(p => `${p.marker}${esc(p.seriesName)}: <b>${formatadores.percentual.format(p.value)}</b>` +
           ` (${formatar(valor[`${pontos[0].name}|${p.seriesName}`] || 0, formato)})`).join("<br>"),
     },
     legend: { top: 0, left: 0, icon: "roundRect", itemWidth: 14, itemHeight: 8, textStyle: { color: "#3E4757" } },
@@ -555,7 +576,7 @@ function opcaoHeatmap(rel, linhas, medida, formato) {
   const cores = minimo < 0 ? ["#C0392B", "#F7DC6F", "#27AE60"] : ["#EAF0F7", "#8FB0D3", "#1F4E78"];
   return {
     ...base,
-    tooltip: { formatter: p => `<b>${xs[p.value[0]]} · ${ys[p.value[1]]}</b><br>${detalhes(rel, p.data.linha)}` },
+    tooltip: { formatter: p => `<b>${esc(xs[p.value[0]])} · ${esc(ys[p.value[1]])}</b><br>${detalhes(rel, p.data.linha)}` },
     grid: { left: 8, right: 8, top: 4, bottom: 48, containLabel: true },
     // interval: 0 mostra TODOS os nomes; o que não cabe quebra em duas linhas
     xAxis: eixoCategoria({ data: xs, axisLabel: { color: "#3E4757", interval: 0, width: 80, overflow: "break" } }),
@@ -607,14 +628,14 @@ function destaqueTexto(rel, linhas, medida, formato) {
       if (!aditivo) {   // sem série e não aditivo: o próprio valor
         const a = ok.find(l => l[rel.x] === ant), u = ok.find(l => l[rel.x] === ult);
         const dif = val(u) - val(a);
-        return `<b>${rotuloTempo(ult)}: ${f(val(u))}</b>, ${dif >= 0 ? "▲" : "▼"} ${formatar(Math.abs(dif), formato)} vs ${rotuloTempo(ant)}.`;
+        return `<b>${esc(rotuloTempo(ult))}: ${f(val(u))}</b>, ${dif >= 0 ? "▲" : "▼"} ${formatar(Math.abs(dif), formato)} vs ${esc(rotuloTempo(ant))}.`;
       }
       const a = soma(ant), u = soma(ult), var_ = a ? (u - a) / a : null;
-      return `<b>${rotuloTempo(ult)}: ${f(u)}</b>` + (var_ === null ? "" :
-        `, ${var_ >= 0 ? "▲" : "▼"} ${formatadores.percentual.format(Math.abs(var_))} vs ${rotuloTempo(ant)}.`);
+      return `<b>${esc(rotuloTempo(ult))}: ${f(u)}</b>` + (var_ === null ? "" :
+        `, ${var_ >= 0 ? "▲" : "▼"} ${formatadores.percentual.format(Math.abs(var_))} vs ${esc(rotuloTempo(ant))}.`);
     }
     const ultimos = ok.filter(l => l[rel.x] === ult).sort((a, b) => val(b) - val(a));
-    return `<b>${rotuloTempo(ult)}:</b> ` + ultimos.map(l => `${rotular(l[rel.serie])} ${f(val(l))}${ast(l)}`).join(" · ") + ".";
+    return `<b>${esc(rotuloTempo(ult))}:</b> ` + ultimos.map(l => `${esc(rotular(l[rel.serie]))} ${f(val(l))}${ast(l)}`).join(" · ") + ".";
   }
 
   if (rel.grafico === "empilhado") {
@@ -632,18 +653,18 @@ function destaqueTexto(rel, linhas, medida, formato) {
     });
     const lista = Object.entries(porBarra).map(([b, x]) => [b, x.total ? x.parte / x.total : 0]).sort((a, b) => b[1] - a[1]);
     const pct = v => formatadores.percentual.format(v);
-    return `Maior % de ${ultima}: <b>${lista[0][0]} (${pct(lista[0][1])})</b>` +
-      (lista.length > 1 ? ` · menor: ${lista[lista.length - 1][0]} (${pct(lista[lista.length - 1][1])})` : "") + ".";
+    return `Maior % de ${esc(ultima)}: <b>${esc(lista[0][0])} (${pct(lista[0][1])})</b>` +
+      (lista.length > 1 ? ` · menor: ${esc(lista[lista.length - 1][0])} (${pct(lista[lista.length - 1][1])})` : "") + ".";
   }
 
   const ordenadas = [...ok].sort((a, b) => val(b) - val(a));
   const maior = ordenadas[0], menor = ordenadas[ordenadas.length - 1];
-  const z = l => (usaZona(medida) ? `, ${zonaDe(val(l)).rotulo}` : "");
-  let texto = `Maior: <b>${nome(maior)} (${f(val(maior))}${ast(maior)}${z(maior)})</b>`;
-  if (ordenadas.length > 1) texto += ` · menor: ${nome(menor)} (${f(val(menor))}${ast(menor)}${z(menor)})`;
+  const z = l => (usaZona(medida) ? `, ${esc(zonaDe(val(l)).rotulo)}` : "");
+  let texto = `Maior: <b>${esc(nome(maior))} (${f(val(maior))}${ast(maior)}${z(maior)})</b>`;
+  if (ordenadas.length > 1) texto += ` · menor: ${esc(nome(menor))} (${f(val(menor))}${ast(menor)}${z(menor)})`;
   if (aditivo && val(maior) > 0) {
     const total = linhas.reduce((s, l) => s + (val(l) || 0), 0);
-    if (total) texto += `. ${nome(maior)} concentra ${formatadores.percentual.format(val(maior) / total)} do total`;
+    if (total) texto += `. ${esc(nome(maior))} concentra ${formatadores.percentual.format(val(maior) / total)} do total`;
   }
   return texto + ".";
 }
@@ -685,19 +706,19 @@ function tabelaHTML(rel, linhas, ordem) {
     const ativa = c === ordem.coluna;
     const seta = ativa ? `<span class="seta">${ordem.desc ? "▼" : "▲"}</span>` : "";
     const aria = ativa ? `aria-sort="${ordem.desc ? "descending" : "ascending"}"` : "";
-    return `<th class="${formatos[c] ? "numero" : ""}" ${aria}><button type="button" data-coluna="${c}"
-      title="Ordenar por ${nome}">${nome}${seta}</button></th>`;
+    return `<th scope="col" class="${formatos[c] ? "numero" : ""}" ${aria}><button type="button" data-coluna="${esc(c)}"
+      title="Ordenar por ${esc(nome)}">${esc(nome)}${seta}</button></th>`;
   }).join("");
   const corpo = ordenarLinhas(rel, linhas, ordem).map(l => "<tr>" + colunas.map(c => {
     if (!formatos[c]) {
       const texto = c === rel.x && rel.grafico === "linha" ? rotuloTempo(l[c]) : rotular(l[c]);
-      return `<td class="${texto === NAO_INFORMADO ? "nao-informado" : ""}">${texto}</td>`;
+      return `<td class="${texto === NAO_INFORMADO ? "nao-informado" : ""}">${esc(texto)}</td>`;
     }
     const asterisco = baseBaixa(rel, l) && c === rel.principal ? " *" : "";
     return `<td class="numero">${formatar(l[c], formatos[c])}${asterisco}</td>`;
   }).join("") + "</tr>").join("");
-  const filtro = rel.filtro ? `<p class="filtro">Filtro aplicado: <code>${rel.filtro}</code></p>` : "";
-  return `<table><thead><tr>${cabecalho}</tr></thead><tbody>${corpo}</tbody></table>${filtro}`;
+  const filtro = rel.filtro ? `<p class="filtro">Filtro aplicado: <code>${esc(rel.filtro)}</code></p>` : "";
+  return `<table><caption>${esc(rel.titulo)} — tabela de dados</caption><thead><tr>${cabecalho}</tr></thead><tbody>${corpo}</tbody></table>${filtro}`;
 }
 
 
@@ -708,32 +729,34 @@ function tabelaHTML(rel, linhas, ordem) {
 //    a largura errada. E cada gráfico "observa" o seu cartão (ResizeObserver):
 //    se o cartão mudar de tamanho, o gráfico se ajusta.
 // ---------------------------------------------------------------------------
+let seqCartao = 0;
 function criarCartao(rel, linhas) {
   const cartao = document.createElement("article");
+  const idTabela = `tabela-${++seqCartao}`, idGrafico = `grafico-${seqCartao}`;
   cartao.className = "cartao" + (rel.largo ? " largo" : "");
   const opcoes = rel.medidas.map(m =>
-    `<option value="${m.nome}" ${m.nome === rel.principal ? "selected" : ""}>${m.rotulo}</option>`
+    `<option value="${esc(m.nome)}" ${m.nome === rel.principal ? "selected" : ""}>${esc(m.rotulo)}</option>`
   ).join("");
   const nota = rel.base_minima && linhas.some(l => baseBaixa(rel, l))
-    ? `<p class="nota">* base abaixo de ${rel.base_minima.minimo} ${rel.base_minima.medida.replaceAll("_", " ")}: leia com cautela</p>`
+    ? `<p class="nota">* base abaixo de ${esc(rel.base_minima.minimo)} ${esc(rel.base_minima.medida.replaceAll("_", " "))}: leia com cautela</p>`
     : "";
   const comGrafico = rel.grafico !== "tabela";
   cartao.innerHTML = `
     <div class="cabecalho-cartao">
       <div>
-        <h2>${rel.titulo}</h2>
-        ${rel.descricao ? `<p class="subtitulo">${rel.descricao}</p>` : ""}
+        <h2>${esc(rel.titulo)}</h2>
+        ${rel.descricao ? `<p class="subtitulo">${esc(rel.descricao)}</p>` : ""}
         <p class="destaque"></p>
         ${nota}
         <p class="nota-cinza"></p>
       </div>
       ${comGrafico ? `<div class="controles">
         <select aria-label="Medida exibida">${opcoes}</select>
-        <button type="button">Ver tabela</button>
+        <button type="button" aria-expanded="false" aria-controls="${idTabela}">Ver tabela</button>
       </div>` : ""}
     </div>
-    <div class="grafico" role="img" aria-label="Gráfico: ${rel.titulo}" ${comGrafico ? "" : 'hidden'}></div>
-    <div class="tabela-wrap" ${comGrafico ? "" : 'style="display:block"'}></div>`;
+    <div class="grafico" id="${idGrafico}" role="img" aria-label="Gráfico: ${esc(rel.titulo)}. Os números estão no destaque acima e no botão Ver tabela." ${comGrafico ? "" : 'hidden'}></div>
+    <div class="tabela-wrap" id="${idTabela}" ${comGrafico ? "" : 'style="display:block"'}></div>`;
   document.getElementById("grade").appendChild(cartao);
   ligarTabela(cartao, rel, linhas);
   return cartao;
@@ -771,6 +794,12 @@ function desenharCartao(cartao, rel, linhas) {
     const formato = rel.medidas.find(m => m.nome === medida).formato;
     grafico.setOption(MONTADORES[rel.grafico](rel, linhas, medida, formato), true);
     destaque.innerHTML = destaqueTexto(rel, linhas, medida, formato);
+    // alternativa textual do gráfico acompanha a medida: título + leitura
+    // setAttribute não interpreta HTML: título cru aqui é seguro e o
+    // leitor de tela ouve o nome certo (esc() mostraria &quot;)
+    areaGrafico.setAttribute("aria-label",
+      ["Gráfico: ", rel.titulo, ". ", destaque.textContent,
+       " Os números completos estão no botão Ver tabela."].join(""));
     // a tabela acompanha a medida escolhida no seletor
     cartao.ordem = ordemPadrao(rel, medida);
     cartao.desenharTabela();
@@ -789,6 +818,7 @@ function desenharCartao(cartao, rel, linhas) {
     areaTabela.style.display = mostrandoTabela ? "none" : "block";
     areaGrafico.style.display = mostrandoTabela ? "block" : "none";
     botao.textContent = mostrandoTabela ? "Ver tabela" : "Ver gráfico";
+    botao.setAttribute("aria-expanded", String(!mostrandoTabela));
   });
 }
 
@@ -804,10 +834,10 @@ function desenharRegua(manifesto, dados) {
   const caixa = document.getElementById("regua");
   const nomeMedida = kpi ? kpi.titulo : ZONAS.medida;
   caixa.hidden = false;
-  caixa.innerHTML = `<h2>Zonas do ${nomeMedida}</h2>
+  caixa.innerHTML = `<h2>Zonas do ${esc(nomeMedida)}</h2>
     <p class="subtitulo">Em que zona está o resultado: ` + ZONAS.faixas.map((f, j) =>
-      `<b style="color:${f.cor}">${f.rotulo}</b> ${textoFaixa(f, j)}`).join(" · ") + `</p>
-    <div class="grafico-regua" role="img" aria-label="Régua das zonas"></div>`;
+      `<b style="color:${corSegura(f.cor)}">${esc(f.rotulo)}</b> ${esc(textoFaixa(f, j))}`).join(" · ") + `</p>
+    <div class="grafico-regua" role="img" aria-label="Régua das zonas do ${esc(nomeMedida)}: ${ZONAS.faixas.map((f, j) => `${esc(f.rotulo)} ${esc(textoFaixa(f, j))}`).join("; ")}. Valores por item na tabela do gráfico correspondente."></div>`;
   const area = caixa.querySelector(".grafico-regua");
   const grafico = echarts.init(area, null, { renderer: "canvas" });
   new ResizeObserver(() => grafico.resize()).observe(area);
@@ -820,7 +850,7 @@ function desenharRegua(manifesto, dados) {
              axisLabel: { color: "#5F6B7A" }, splitLine: { show: false } },
     yAxis: { type: "value", min: -1, max: 1, show: false },
     legend: { top: 0, left: 0, icon: "circle", itemWidth: 10, itemHeight: 10, textStyle: { color: "#3E4757" } },
-    tooltip: { trigger: "item", formatter: p => `<b>${p.name}</b>: ${formatar(p.value[0], "decimal")} (${zonaDe(p.value[0]).rotulo})` },
+    tooltip: { trigger: "item", formatter: p => `<b>${esc(p.name)}</b>: ${formatar(p.value[0], "decimal")} (${esc(zonaDe(p.value[0]).rotulo)})` },
     series: [
       { // as zonas: faixas coloridas com o nome e o intervalo
         type: "line", data: [], silent: true,
@@ -854,8 +884,8 @@ function desenharRegua(manifesto, dados) {
 //    chegaram = duplicadas + quarentena + silver.
 // ---------------------------------------------------------------------------
 const CORES_FLUXO = {
-  planilhas: "#1F4E78", sistema: "#16A085", duplicadas: "#A3ACB9",
-  quarentena: "#E07B39", silver: "#5B8DB8", gold: "#2E8B57",
+  planilhas: "#1F4E78", sistema: "#0F766E", duplicadas: "#6B7280",
+  quarentena: "#B85518", silver: "#2E75B6", gold: "#2F7A4D",
 };
 const LEGENDA_FLUXO = [
   ["planilhas", "Fonte: planilhas (Excel/CSV)"], ["sistema", "Fonte: sistema (banco de dados/API)"],
@@ -902,16 +932,16 @@ function textoFluxo(fluxo) {
   return `Das <b>${formatadores.inteiro.format(chegaram)}</b> linhas que chegaram (${n} ${n === 1 ? "tabela" : "tabelas"} de origem), ` +
     `<b>${pct(silver)}</b> viraram análise; ` +
     `${pct(dup)} eram duplicadas e ${pct(quar)} foram para a quarentena` +
-    (principal ? ` (motivo mais comum: ${principal[0]}, ${formatadores.inteiro.format(principal[1])} linhas)` : "") + ".";
+    (principal ? ` (motivo mais comum: ${esc(principal[0])}, ${formatadores.inteiro.format(principal[1])} linhas)` : "") + ".";
 }
 
 function tabelaFluxo(fluxo) {
   const f = v => formatadores.inteiro.format(v);
-  const linhas = fluxo.tabelas.map(t => `<tr><td>${t.tabela}</td><td>${t.origem === "sistema" ? `${t.fonte} (${t.tipo_fonte})` : `${t.arquivos} planilha(s)`}</td>
+  const linhas = fluxo.tabelas.map(t => `<tr><td>${esc(t.tabela)}</td><td>${t.origem === "sistema" ? `${esc(t.fonte)} (${esc(t.tipo_fonte)})` : `${esc(t.arquivos)} planilha(s)`}</td>
     <td class="numero">${f(t.linhas_bronze)}</td><td class="numero">${f(t.duplicadas)}</td><td class="numero">${f(t.quarentena)}</td>
     <td class="numero">${f(t.linhas_silver)}</td><td class="numero">${formatadores.percentual.format(t.linhas_bronze ? t.linhas_silver / t.linhas_bronze : 0)}</td></tr>`).join("");
-  return `<table><thead><tr><th>Tabela</th><th>Origem</th><th class="numero">Chegaram</th><th class="numero">Duplicadas</th>
-    <th class="numero">Quarentena</th><th class="numero">Silver</th><th class="numero">Aproveitado</th></tr></thead><tbody>${linhas}</tbody></table>`;
+  return `<table><caption>Linhas por tabela, da origem ao gold</caption><thead><tr><th scope="col">Tabela</th><th scope="col">Origem</th><th scope="col" class="numero">Chegaram</th><th scope="col" class="numero">Duplicadas</th>
+    <th scope="col" class="numero">Quarentena</th><th scope="col" class="numero">Silver</th><th scope="col" class="numero">Aproveitado</th></tr></thead><tbody>${linhas}</tbody></table>`;
 }
 
 function desenharFluxo(area, fluxo) {
@@ -929,7 +959,8 @@ function desenharFluxo(area, fluxo) {
   area.innerHTML = "";
   const svg = d3.select(area).append("svg").attr("class", "fluxo-svg")
     .attr("viewBox", `0 0 ${largura} ${altura}`).attr("height", altura)
-    .attr("role", "img").attr("aria-label", "Fluxo das linhas da origem ao gold");
+    .attr("role", "img").attr("aria-label", "Fluxo das linhas da origem ao gold. " +
+      textoFluxo(fluxo).replace(/<[^>]*>/g, "") + " Detalhes no botão Ver tabela.");
 
   svg.append("g").selectAll("path").data(links).join("path")
     .attr("class", "ligacao")
@@ -980,17 +1011,18 @@ function desenharFluxo(area, fluxo) {
 
 // o star schema do projeto (o mesmo desenho do gold, com o passo a passo do Power BI) num cartão largo
 function criarCartaoStarSchema(endereco, modelo = {}) {
+  if (!/^[\w.-]+\.html$/.test(String(endereco || ""))) return;
   const cartao = document.createElement("article");
   cartao.className = "cartao largo";
   cartao.innerHTML = `
     <div class="cabecalho-cartao">
       <div>
-        <h2>${modelo.titulo || "O modelo para o Power BI (star schema)"}</h2>
-        <p class="subtitulo">${modelo.descricao || "Explore o desenho do modelo e consulte as instrucoes especificas deste projeto."}</p>
+        <h2>${esc(modelo.titulo || "O modelo para o Power BI (star schema)")}</h2>
+        <p class="subtitulo">${esc(modelo.descricao || "Explore o desenho do modelo e consulte as instrucoes especificas deste projeto.")}</p>
       </div>
-      <div class="controles"><a class="botao-link" href="${endereco}" target="_blank" rel="noopener">Abrir em tela cheia ↗</a></div>
+      <div class="controles"><a class="botao-link" href="${esc(endereco)}" target="_blank" rel="noopener">Abrir em tela cheia ↗</a></div>
     </div>
-    <iframe class="quadro-star" src="${endereco}" title="${modelo.titulo || 'Modelagem do projeto'}" loading="lazy"></iframe>`;
+    <iframe class="quadro-star" src="${esc(endereco)}" title="${esc(modelo.titulo || 'Modelagem do projeto')}" loading="lazy"></iframe>`;
   document.getElementById("grade").appendChild(cartao);
 }
 
@@ -1005,12 +1037,12 @@ function criarCartaoFluxo(fluxo) {
           A largura de cada faixa é a quantidade de linhas.</p>
         <p class="destaque">${textoFluxo(fluxo)}</p>
       </div>
-      <div class="controles"><button type="button">Ver tabela</button></div>
+      <div class="controles"><button type="button" aria-expanded="false" aria-controls="tabela-fluxo">Ver tabela</button></div>
     </div>
     <div class="grafico-fluxo"></div>
     <div class="legenda-fluxo">${LEGENDA_FLUXO.map(([papel, texto]) =>
       `<span style="--cor:${CORES_FLUXO[papel]}">${texto}</span>`).join("")}</div>
-    <div class="tabela-wrap">${tabelaFluxo(fluxo)}</div>`;
+    <div class="tabela-wrap" id="tabela-fluxo">${tabelaFluxo(fluxo)}</div>`;
   document.getElementById("grade").appendChild(cartao);
   const area = cartao.querySelector(".grafico-fluxo");
   const tabela = cartao.querySelector(".tabela-wrap");
@@ -1020,6 +1052,7 @@ function criarCartaoFluxo(fluxo) {
     tabela.style.display = mostrando ? "none" : "block";
     area.style.display = mostrando ? "block" : "none";
     botao.textContent = mostrando ? "Ver tabela" : "Ver gráfico";
+    botao.setAttribute("aria-expanded", String(!mostrando));
   });
   // redesenha quando o cartão muda de largura (mesma lição dos gráficos do ECharts)
   let ultimaLargura = 0;
@@ -1150,12 +1183,12 @@ function dicaMapa(camadas, objeto, camadaId) {
     if (!l) return "";
     const linhas = c.medidas.map(m => {
       const parte = m.aditiva && m.nome === c.principal && c.total ? ` <span style="color:#5F6B7A">(${formatadores.percentual.format(l[m.nome] / c.total)} do total)</span>` : "";
-      return `<div>${m.rotulo}: <b>${formatar(l[m.nome], m.formato)}</b>${parte}</div>`;
+      return `<div>${esc(m.rotulo)}: <b>${formatar(l[m.nome], m.formato)}</b>${parte}</div>`;
     }).join("");
-    return `<div style="margin-top:6px"><span class="simbolo ${c.estilo}" style="--cor:${c.cor};display:inline-block;vertical-align:-2px;margin-right:6px"></span><b>${c.titulo}</b>${linhas}</div>`;
+    return `<div style="margin-top:6px"><span class="simbolo ${c.estilo === "anel" ? "anel" : "bolha"}" style="--cor:${corSegura(c.cor)};display:inline-block;vertical-align:-2px;margin-right:6px"></span><b>${esc(c.titulo)}</b>${linhas}</div>`;
   }).join("");
   return {
-    html: `<div style="font-size:14px;font-weight:600">${nomeLugar(origem, objeto)}</div>${blocos}`,
+    html: `<div style="font-size:14px;font-weight:600">${esc(nomeLugar(origem, objeto))}</div>${blocos}`,
     style: { background: "#fff", color: "#1B2230", fontFamily: getComputedStyle(document.body).fontFamily,
              fontSize: "12px", lineHeight: "1.5", padding: "10px 12px", borderRadius: "8px",
              boxShadow: "0 4px 16px rgba(16,24,40,.18)", maxWidth: "280px" },
@@ -1172,7 +1205,7 @@ function destaqueMapa(camadas) {
     const soma = top.reduce((s, l) => s + l[a.principal], 0);
     const nomes = top.map(l => rotular(l[a.rotulos[0]]));
     const lista = nomes.length > 1 ? `${nomes.slice(0, -1).join(", ")} e ${nomes[nomes.length - 1]}` : nomes[0];
-    partes.push(`${lista} ${nomes.length > 1 ? "concentram" : "concentra"} <b>${pct(soma / a.total)}</b> do ${minusculo(a.rotulo)}.`);
+    partes.push(`${esc(lista)} ${nomes.length > 1 ? "concentram" : "concentra"} <b>${pct(soma / a.total)}</b> do ${esc(minusculo(a.rotulo))}.`);
   }
   if (a && b && a.aditiva && b.aditiva && a.total && b.total) {
     // peso relativo: parte nos chamados ÷ parte no faturamento, só onde a cidade tem pelo menos 2% do faturamento
@@ -1183,11 +1216,11 @@ function destaqueMapa(camadas) {
     }).sort((x, y) => y.razao - x.razao);
     const maior = candidatos[0];
     if (maior && maior.razao >= 1.15) {
-      partes.push(`<b>${maior.nome}</b> tem ${pct(maior.pb)} dos ${minusculo(b.rotulo)} e ${pct(maior.pa)} do ${minusculo(a.rotulo)}: ` +
+      partes.push(`<b>${esc(maior.nome)}</b> tem ${pct(maior.pb)} dos ${esc(minusculo(b.rotulo))} e ${pct(maior.pa)} do ${esc(minusculo(a.rotulo))}: ` +
                   `é onde o atendimento mais pesa em relação às vendas.`);
     } else if (maior) {
-      partes.push(`Os ${minusculo(b.rotulo)} acompanham o ${minusculo(a.rotulo)}: nenhuma cidade com 2% ou mais do ` +
-                  `${minusculo(a.rotulo)} tem uma parte dos ${minusculo(b.rotulo)} 15% maior que a das vendas.`);
+      partes.push(`Os ${esc(minusculo(b.rotulo))} acompanham o ${esc(minusculo(a.rotulo))}: nenhuma cidade com 2% ou mais do ` +
+                  `${esc(minusculo(a.rotulo))} tem uma parte dos ${esc(minusculo(b.rotulo))} 15% maior que a das vendas.`);
     }
   }
   return partes.join(" ");
@@ -1195,7 +1228,7 @@ function destaqueMapa(camadas) {
 
 function notaSemLugar(camadas) {
   return camadas.filter(c => c.aditiva && c.semLugar > 0 && c.total).map(c =>
-    `${c.titulo}: ${formatar(c.semLugar, c.formato)} (${formatadores.percentual.format(c.semLugar / c.total)}) ` +
+    `${esc(c.titulo)}: ${formatar(c.semLugar, c.formato)} (${formatadores.percentual.format(c.semLugar / c.total)}) ` +
     `sem cidade conhecida ("${NAO_INFORMADO}"), fora do mapa.`).join(" ");
 }
 
@@ -1208,8 +1241,8 @@ function tabelaMapa(camadas) {
   const [a] = camadas;
   const linhas = [...lugares.values()].sort((x, y) =>
     ((a.porLugar.get(y.chave) || {})[a.principal] || 0) - ((a.porLugar.get(x.chave) || {})[a.principal] || 0));
-  const cab = camadas.map(c => `<th class="numero">${c.rotulo}</th>` + (c.aditiva ? `<th class="numero">% do total</th>` : "")).join("");
-  const corpo = linhas.map(lugar => `<tr><td>${lugar.nome}</td>${camadas.map(c => {
+  const cab = camadas.map(c => `<th scope="col" class="numero">${esc(c.rotulo)}</th>` + (c.aditiva ? `<th scope="col" class="numero">% do total</th>` : "")).join("");
+  const corpo = linhas.map(lugar => `<tr><td>${esc(lugar.nome)}</td>${camadas.map(c => {
     const v = (c.porLugar.get(lugar.chave) || {})[c.principal];
     return `<td class="numero">${formatar(v, c.formato)}</td>` +
            (c.aditiva ? `<td class="numero">${v ? formatadores.percentual.format(v / c.total) : "–"}</td>` : "");
@@ -1217,7 +1250,7 @@ function tabelaMapa(camadas) {
   const sem = camadas.some(c => c.semLugar) ? `<tr><td class="nao-informado">${NAO_INFORMADO} (sem cidade)</td>${camadas.map(c =>
     `<td class="numero">${formatar(c.semLugar || null, c.formato)}</td>` +
     (c.aditiva ? `<td class="numero">${c.semLugar ? formatadores.percentual.format(c.semLugar / c.total) : "–"}</td>` : "")).join("")}</tr>` : "";
-  return `<table><thead><tr><th>Lugar</th>${cab}</tr></thead><tbody>${corpo}${sem}</tbody></table>`;
+  return `<table><caption>Valores por lugar (alternativa textual do mapa)</caption><thead><tr><th scope="col">Lugar</th>${cab}</tr></thead><tbody>${corpo}${sem}</tbody></table>`;
 }
 
 // enquadra todos os pontos na tela (o zoom que mostra todas as cidades, sem cortar)
@@ -1245,8 +1278,8 @@ function criarCartaoMapa(mapa, dados) {
   cartao.innerHTML = `
     <div class="cabecalho-cartao">
       <div>
-        <h2>${titulo}</h2>
-        <p class="subtitulo">${subtitulo}.</p>
+        <h2>${esc(titulo)}</h2>
+        <p class="subtitulo">${esc(subtitulo)}.</p>
         <p class="destaque">${destaqueMapa(camadas)}</p>
         <p class="nota-cinza">${notaSemLugar(camadas)}</p>
       </div>
@@ -1254,17 +1287,17 @@ function criarCartaoMapa(mapa, dados) {
         <button type="button" class="zoom" data-zoom="1" aria-label="Aproximar">+</button>
         <button type="button" class="zoom" data-zoom="-1" aria-label="Afastar">−</button>
         <button type="button" data-acao="enquadrar">Ajustar</button>
-        <button type="button" data-acao="tabela">Ver tabela</button>
+        <button type="button" data-acao="tabela" aria-expanded="false" aria-controls="tabela-mapa">Ver tabela</button>
       </div>
     </div>
-    <div class="area-mapa" role="img" aria-label="${titulo}"></div>
+    <div class="area-mapa" role="img" aria-label="Mapa: ${esc(titulo)}. ${esc(destaqueMapa(camadas).replace(/<[^>]*>/g, ""))} Valores por lugar no botão Ver tabela."></div>
     <div class="legenda-mapa">
-      ${camadas.map(c => `<button type="button" class="chip" aria-pressed="true" data-camada="${c.id}">
-        <span class="simbolo ${c.estilo}" style="--cor:${c.cor}"></span>${c.titulo}
-        <small>tamanho = ${minusculo(c.rotulo)}</small></button>`).join("")}
-      <span class="ajuda">${ajuda} Arraste para mover; passe o mouse num ponto para ver os números.</span>
+      ${camadas.map(c => `<button type="button" class="chip" aria-pressed="true" data-camada="${esc(c.id)}">
+        <span class="simbolo ${c.estilo === "anel" ? "anel" : "bolha"}" style="--cor:${corSegura(c.cor)}"></span>${esc(c.titulo)}
+        <small>tamanho = ${esc(minusculo(c.rotulo))}</small></button>`).join("")}
+      <span class="ajuda">${esc(ajuda)} Arraste para mover; passe o mouse num ponto para ver os números.</span>
     </div>
-    <div class="tabela-wrap">${tabelaMapa(camadas)}</div>`;
+    <div class="tabela-wrap" id="tabela-mapa">${tabelaMapa(camadas)}</div>`;
   cartao.camadas = camadas;
   return cartao;
 }
@@ -1279,6 +1312,7 @@ function desenharMapa(cartao, contornoPromessa) {
     tabela.style.display = mostrando ? "none" : "block";
     area.style.display = mostrando ? "block" : "none";
     botaoTabela.textContent = mostrando ? "Ver tabela" : "Ver mapa";
+    botaoTabela.setAttribute("aria-expanded", String(!mostrando));
   });
   if (!window.deck) {   // sem internet, o deck.gl não carrega: a tabela continua servindo
     area.innerHTML = `<p class="sem-mapa">O mapa não carregou (a biblioteca deck.gl vem da internet). Os números estão em "Ver tabela".</p>`;
@@ -1327,8 +1361,8 @@ async function iniciar() {
     ZONAS = manifesto.zonas || null;
     document.getElementById("kpis").innerHTML = manifesto.kpis.map(k => {
       const z = usaZona(k.nome) ? zonaDe(k.valor) : null;
-      const selo = z ? `<span class="zona" style="background:${z.cor}">${z.rotulo}</span>` : "";
-      return `<div class="kpi"><span>${k.titulo}</span><strong>${formatar(k.valor, k.formato)}</strong>${selo}</div>`;
+      const selo = z ? `<span class="zona" style="background:${corSegura(z.cor)};color:${corTextoSobre(z.cor)}">${esc(z.rotulo)}</span>` : "";
+      return `<div class="kpi"><span>${esc(k.titulo)}</span><strong>${formatar(k.valor, k.formato)}</strong>${selo}</div>`;
     }).join("");
 
     // 1º: busca todos os dados ao mesmo tempo (mais rápido que um por um)
@@ -1362,6 +1396,14 @@ async function iniciar() {
       aviso.innerHTML = "<b>Sem internet, os gráficos não desenham</b> (a biblioteca vem de CDN), mas os números estão todos aqui: use o botão <b>Tabela</b> de cada cartão. Com internet, recarregue a página.";
       document.querySelector("main").prepend(aviso);
       document.querySelectorAll(".tabela-wrap").forEach(t => t.style.display = "block");
+      // sem gráficos, o botão "Ver tabela" não tem o que alternar:
+      // desativa com rótulo honesto em vez de botão morto
+      document.querySelectorAll(".cartao button:not([data-acao])").forEach(b => {
+        if (b.textContent === "Ver tabela") {
+          b.textContent = "Tabela aberta (gráficos sem internet)";
+          b.disabled = true;
+        }
+      });
     }
     requestAnimationFrame(() => {
       desenharRegua(manifesto, dados);
@@ -1374,7 +1416,7 @@ async function iniciar() {
       <div class="aviso"><b>Não consegui carregar os dados do painel.</b><br>
       O navegador bloqueia a leitura de arquivos quando a página é aberta com dois cliques.
       Abra pelo terminal, na pasta do projeto: <code>python lake.py servir</code><br>
-      <small>Detalhe técnico: ${erro}</small></div>`;
+      <small>Detalhe técnico: ${esc(erro)}</small></div>`;
   }
 }
 

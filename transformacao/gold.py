@@ -78,7 +78,10 @@ def _carregar_eventos(conn, schemas):
     ano_ini, ano_fim = conn.execute(text(
         f"SELECT extract(YEAR FROM min(data_pedido))::INT, extract(YEAR FROM max(data_pedido))::INT "
         f"FROM {schemas['silver']}.pedidos")).one()
-    ocorrencias = ev.tabela_de_ocorrencias(configuracao, ano_ini, ano_fim)
+    # anos vizinhos: intervalo/janela que cruza o ano começa no ano
+    # anterior (recesso 20/12-05/01) e o janeiro do primeiro ano precisa
+    # da ocorrência dele
+    ocorrencias = ev.tabela_de_ocorrencias(configuracao, ano_ini - 1, ano_fim + 1)
     g = schemas["gold"]
     conn.execute(text(f"DROP TABLE IF EXISTS {g}.eventos_ocorrencias CASCADE"))
     conn.execute(text(f"""CREATE TABLE {g}.eventos_ocorrencias (

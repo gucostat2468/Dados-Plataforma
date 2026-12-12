@@ -4,3 +4,8 @@
 PyMySQL>=1.1
 pymongo>=4.6
 databricks-sqlalchemy>=2.0
+# Espelho do lake publicado em nuvem (DATALAKE_NUVEM): instale só o seu
+boto3>=1.34
+azure-storage-blob>=12.19
+# Assinatura assimétrica Ed25519 do manifesto (nuvem.assinatura)
+cryptography>=42

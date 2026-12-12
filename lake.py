@@ -8,9 +8,9 @@ from pathlib import Path
 
 from descoberta import descobrir
 from motor_lake import config as cfg
-from motor_lake.caminhos import BRONZE, CONTROLE, PAINEL, raiz_do_lake
+from motor_lake.caminhos import BRONZE, CONTROLE, GOLD, PAINEL, raiz_do_lake
 from motor_lake.limpeza import chave_texto
-from motor_lake.motor import padrao_da_tabela, processar
+from motor_lake.motor import _glob_sem_caixa, padrao_da_tabela, processar
 from motor_lake.painel import gerar_indice_paineis, gerar_painel
 
 
@@ -61,7 +61,7 @@ def _validar_descoberta(raiz, projetos):
             tabelas_do_arquivo = [
                 (nt, tabela) for nt, tabela in tabelas.items()
                 if any(p.is_file() and p.resolve() == caminho.resolve()
-                       for p in pasta.glob(padrao_da_tabela(tabela)))
+                       for p in _glob_sem_caixa(pasta, padrao_da_tabela(tabela)))
             ]
             if not tabelas_do_arquivo:
                 return False, inventario, (
@@ -128,6 +128,10 @@ def _validar_descoberta(raiz, projetos):
 def cmd_rodar(alvo: str) -> None:
     raiz = raiz_do_lake()
     projetos = cfg.carregar()
+    if alvo != "todos" and alvo not in projetos:
+        raise SystemExit(f"❌ Projeto '{alvo}' não existe em "
+                         f"config/projetos.yaml. Projetos: "
+                         f"{', '.join(projetos)} (ou 'todos')")
     aprovado, inventario, motivo = _validar_descoberta(raiz, projetos)
     abas_lidas = [a for r in inventario["relatorios"] for a in r["abas"]]
     print(f"Descoberta: {inventario['arquivos']} arquivos, {len(abas_lidas)} abas, "
@@ -138,16 +142,41 @@ def cmd_rodar(alvo: str) -> None:
         print(f"Publicação pausada: {motivo}")
         return
     nomes = list(projetos) if alvo == "todos" else [alvo]
+    falhas = 0
     for nome in nomes:
-        r = processar(nome, raiz_lake=raiz)
+        try:
+            r = processar(nome, raiz_lake=raiz)
+        except Exception as erro:  # um projeto quebrado não para os demais
+            print(f"❌ [{nome}] erro inesperado: {erro}")
+            falhas += 1
+            continue
+        for aviso in r.get("avisos_migracao") or []:
+            print(f"   ⚠️ [{nome}] {aviso}")
         if r.get("publicado"):
             print(f"✅ [{nome}] publicado em {r['segundos']}s")
-            gerar_painel(nome, projetos[nome], raiz)
+            if r.get("nuvem"):
+                print(f"   Nuvem: {r['nuvem']['arquivos']} arquivos em "
+                      f"{r['nuvem']['endereco']} (versão {r['nuvem']['versao']})")
+            if r.get("aviso_nuvem"):
+                print(f"   ⚠️ [{nome}] publicado local, mas o espelho na "
+                      f"nuvem falhou: {r['aviso_nuvem']}")
+            print(f"   Relatório completo: {raiz / GOLD / nome / f'{nome}_relatorio_completo.xlsx'}")
+            print(f"   Erros/governança:   {raiz / GOLD / nome / f'{nome}_relatorio_erros.xlsx'}")
+            try:
+                gerar_painel(nome, projetos[nome], raiz)
+                print(f"   Painel:             {raiz / PAINEL / nome / 'index.html'}")
+            except Exception as erro:
+                print(f"   ⚠️ [{nome}] publicado, mas o painel falhou: {erro}")
         elif r.get("sem_planilhas"):
-            print(f"ℹ️  [{nome}] sem planilhas em {r['sem_planilhas']}")
+            print(f"ℹ️  [{nome}] sem arquivos de dados em {r['sem_planilhas']}")
         else:
-            print(f"❌ [{nome}] não publicado: {r.get('erros_de_configuracao') or [v for v in r.get('validacoes', []) if not v[2]]}")
-    gerar_indice_paineis(raiz)
+            # erro de execução (fonte fora do ar) também é falha e também
+            # aparece: antes saía "não publicado: []" com código 0
+            falhas += 1
+            print(f"❌ [{nome}] não publicado: {r.get('erros_de_execucao') or r.get('erros_de_configuracao') or [v for v in r.get('validacoes', []) if not v[2]]}")
+    gerar_indice_paineis(raiz, projetos.keys())
+    if falhas:  # todos tentados, mas a saída avisa que algo quebrou
+        raise SystemExit(1)
 
 
 def cmd_validar() -> None:
@@ -186,8 +215,12 @@ def cmd_descobrir() -> None:
     print(f"  Colunas verificadas: {sum(len(a['colunas']) for a in abas):,}".replace(",", "."))
     print(f"  Falhas de leitura: {len(inventario['erros_leitura'])}")
     for proposta in inventario.get("propostas", []):
-        print(f"  Candidato: {proposta['Arquivo']} -> {proposta['Projeto sugerido']} "
-              f"({proposta['Compatibilidade estrutural']}; requer confirmacao)")
+        if str(proposta.get("Estado", "")).startswith("Projeto cadastrado"):
+            print(f"  ✅ {proposta['Arquivo']} já está no projeto "
+                  f"{proposta['Projeto sugerido']} (cadastrado)")
+        else:
+            print(f"  Candidato: {proposta['Arquivo']} -> {proposta['Projeto sugerido']} "
+                  f"({proposta['Compatibilidade estrutural']}; requer confirmacao)")
     if inventario.get("relatorio_excel"):
         print(f"  Relatorio de governanca: {inventario['relatorio_excel']}")
     print("Fontes soltas organizadas em subpastas candidatas apos a leitura completa.")
@@ -196,13 +229,76 @@ def cmd_descobrir() -> None:
 def cmd_painel(alvo: str) -> None:
     raiz = raiz_do_lake()
     projetos = cfg.carregar()
+    if alvo != "todos" and alvo not in projetos:
+        raise SystemExit(f"❌ Projeto '{alvo}' não existe em "
+                         f"config/projetos.yaml. Projetos: "
+                         f"{', '.join(projetos)} (ou 'todos')")
     nomes = list(projetos) if alvo == "todos" else [alvo]
+    falhas = 0
     for nome in nomes:
         gerar_painel(nome, projetos[nome], raiz)
         print(f"📊 Painel gerado: {raiz / PAINEL / nome / 'index.html'}")
-    idx = gerar_indice_paineis(raiz)
+    idx = gerar_indice_paineis(raiz, projetos.keys())
     print(f"🌐 Índice atualizado: {idx}")
 
+
+
+def cmd_versoes(alvo: str) -> None:
+    """Lista as fotos do espelho na nuvem (time travel declarado)."""
+    from motor_lake.nuvem import (destino_do_projeto, destino_nuvem)
+    from motor_lake.time_travel import ErroTimeTravel, listar_versoes
+    projetos = cfg.carregar()
+    if alvo not in projetos:
+        raise SystemExit(f"❌ Projeto '{alvo}' não existe em "
+                         f"config/projetos.yaml. Projetos: "
+                         f"{', '.join(projetos)}")
+    destino = destino_nuvem()
+    if destino is None:
+        raise SystemExit("❌ DATALAKE_NUVEM não está definido no "
+                         ".env: sem espelho na nuvem não há versões "
+                         "para listar nem restaurar")
+    try:
+        info = listar_versoes(destino_do_projeto(destino, alvo))
+    except ErroTimeTravel as erro:
+        raise SystemExit(f"❌ {erro}") from erro
+    if not info["versoes"]:
+        print(f"Nenhuma versão no espelho do projeto '{alvo}'.")
+        return
+    for versao in info["versoes"]:
+        marca = " ← vigente" if versao["vigente"] else ""
+        print(f"{versao['versao']}  ({versao['arquivos']} "
+              f"arquivo(s)){marca}")
+    print("Para voltar uma foto: python lake.py restaurar "
+          f"{alvo} <versao> --motivo \"por que voltar\"")
+
+
+def cmd_restaurar(alvo: str, versao: str, motivo: str) -> None:
+    """Volta o ponteiro do espelho para uma foto anterior, auditado."""
+    from motor_lake.nuvem import (destino_do_projeto, destino_nuvem)
+    from motor_lake.time_travel import (ErroTimeTravel,
+                                        restaurar_versao)
+    raiz = raiz_do_lake()
+    projetos = cfg.carregar()
+    if alvo not in projetos:
+        raise SystemExit(f"❌ Projeto '{alvo}' não existe em "
+                         f"config/projetos.yaml. Projetos: "
+                         f"{', '.join(projetos)}")
+    destino = destino_nuvem()
+    if destino is None:
+        raise SystemExit("❌ DATALAKE_NUVEM não está definido no "
+                         ".env: sem espelho na nuvem não há foto "
+                         "anterior para restaurar")
+    try:
+        resultado = restaurar_versao(
+            alvo, projetos[alvo], destino_do_projeto(destino, alvo),
+            versao, motivo, raiz / CONTROLE)
+    except ErroTimeTravel as erro:
+        raise SystemExit(f"❌ {erro}") from erro
+    print(f"✅ Espelho de '{alvo}' voltou para a foto "
+          f"{resultado['versao_restaurada']} "
+          f"({resultado['arquivos']} arquivo(s)). "
+          f"{resultado['aviso']}. Auditoria: "
+          f"{resultado['auditoria']}")
 
 def cmd_servir(porta: int = 8080) -> None:
     pasta = raiz_do_lake() / PAINEL
@@ -234,19 +330,35 @@ def main() -> None:
     p_rod.add_argument("projeto", nargs="?", default="todos")
     p_pan = sub.add_parser("painel", help="Gera os painéis HTML")
     p_pan.add_argument("projeto", nargs="?", default="todos")
+    p_ver = sub.add_parser("versoes", help="Lista as fotos do espelho na nuvem de um projeto")
+    p_ver.add_argument("projeto")
+    p_res = sub.add_parser("restaurar", help="Volta o espelho para uma foto anterior, com auditoria (time travel declarado)")
+    p_res.add_argument("projeto")
+    p_res.add_argument("versao")
+    p_res.add_argument("--motivo", default="", help="Por que voltar (obrigatório se exigir_motivo)")
     p_srv = sub.add_parser("servir", help="Abre o servidor local dos painéis")
     p_srv.add_argument("--porta", type=int, default=8080)
     args = p.parse_args()
-    if args.cmd == "validar":
-        cmd_validar()
-    elif args.cmd == "descobrir":
-        cmd_descobrir()
-    elif args.cmd == "rodar":
-        cmd_rodar(args.projeto)
-    elif args.cmd == "painel":
-        cmd_painel(args.projeto)
-    elif args.cmd == "servir":
-        cmd_servir(args.porta)
+    try:
+        if args.cmd == "validar":
+            cmd_validar()
+        elif args.cmd == "descobrir":
+            cmd_descobrir()
+        elif args.cmd == "rodar":
+            cmd_rodar(args.projeto)
+        elif args.cmd == "painel":
+            cmd_painel(args.projeto)
+        elif args.cmd == "versoes":
+            cmd_versoes(args.projeto)
+        elif args.cmd == "restaurar":
+            cmd_restaurar(args.projeto, args.versao, args.motivo)
+        elif args.cmd == "servir":
+            cmd_servir(args.porta)
+    except (KeyError, ValueError, FileNotFoundError) as erro:
+        # Erro esperado de uso/configuração: mensagem simples, sem
+        # traceback cru para quem só seguiu a documentação.
+        mensagem = erro.args[0] if erro.args else str(erro)
+        raise SystemExit(f"❌ {mensagem}") from erro
 
 
 if __name__ == "__main__":

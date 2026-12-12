@@ -20,7 +20,8 @@ def fmt_valor(valor, moeda=False, casas=0):
     if valor is None or (isinstance(valor, float) and pd.isna(valor)):
         return "—"
     texto = f"{float(valor):,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
-    return f"R$ {texto}" if moeda else texto
+    from motor_lake import config as _cfg
+    return f"{_cfg.simbolo_atual()} {texto}" if moeda else texto
 
 
 def fmt_periodo(data):

@@ -43,7 +43,7 @@ def fmt_valor(valor, formato="decimal"):
         return "—"
     if formato == "moeda":
         texto = f"{abs(valor):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-        return f"{'-' if valor < 0 else ''}R$ {texto}"
+        return f"{'-' if valor < 0 else ''}{cfg.simbolo_atual()} {texto}"
     if formato == "percentual":
         return f"{valor * 100:.1f}%".replace(".", ",")
     if formato == "inteiro":
@@ -74,6 +74,15 @@ def _medida_principal(regra, df, formatos):
 def _soma(regra, medida):
     cm = (regra.get("medidas") or {}).get(medida) or {}
     return bool(cm.get("soma") or cm.get("contagem") or cm.get("distintos"))
+
+
+def _variacao(atual, base):
+    """Variação percentual só com base positiva: de -100 para +50 não é
+    '-150%' nem de 0 para 80 é 'infinito' — é virada de sinal, e a frase
+    certa é o valor absoluto, não um percentual inventado."""
+    if base is None or atual is None or not np.isfinite(base) or base <= 0:
+        return None
+    return float(atual) / float(base) - 1
 
 
 def _eh_tempo(coluna):
@@ -156,18 +165,27 @@ def rankings(contexto):
         total = float(dados.sum())
         if total <= 0:
             continue
+        # Categoria negativa (devolução/estorno) torna a participação
+        # sobre o total líquido absurda (90% + 45% = acumulado 136%):
+        # nesses casos participação/concentração não se aplicam.
+        tem_negativo = bool((dados.values < 0).any())
+        participacao = (np.full(len(dados), np.nan) if tem_negativo
+                        else dados.values / total)
         tabela = pd.DataFrame({
             _legivel(grupos[0]): [rotulo_valor(v) for v in dados.index],
             _legivel(medida): dados.values,
-            "Participação": dados.values / total,
-            "Acumulado": np.cumsum(dados.values) / total,
+            "Participação": participacao,
+            "Acumulado": (np.full(len(dados), np.nan) if tem_negativo
+                          else np.cumsum(dados.values) / total),
         })
         oportunidade = _oportunidade(df, grupos[0], medida, formatos)
         saida.append({
             "relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome),
             "dimensao": grupos[0], "medida": medida, "formato": formatos.get(medida, "decimal"),
             "tabela": tabela, "total": total, "destaque": grupos[0] in destaques,
-            "top3_share": float(dados.head(3).sum() / total),
+            "top3_share": (None if tem_negativo
+                           else float(dados.head(3).sum() / total)),
+            "tem_negativo": tem_negativo,
             "oportunidade": oportunidade,
         })
     saida.sort(key=lambda r: (not r["destaque"], -len(r["tabela"])))
@@ -223,10 +241,25 @@ def tendencias(contexto):
         if len(serie) < 2:
             continue
         valores = serie.astype(float)
-        variacao = valores.pct_change()
+        if grupos[0] == "ano_mes":
+            # Buraco na série (mês sem linha): sem a grade, a "variação do
+            # mês" comparava 2 meses como 1 e o "ano anterior" caía no
+            # mês errado. Grade completa, buraco = sem dado (NaN).
+            meses = pd.to_datetime(valores.index.astype(str), errors="coerce")
+            if meses.notna().all():
+                grade = pd.period_range(meses.min(), meses.max(), freq="M")
+                valores.index = meses.strftime("%Y-%m")
+                valores = valores.reindex(grade.strftime("%Y-%m"))
+        def _pct(serie_v, passo=1):
+            base = serie_v.shift(passo)
+            return pd.Series(
+                [_variacao(a, b) if pd.notna(a) and pd.notna(b) else np.nan
+                 for a, b in zip(serie_v, base)], index=serie_v.index,
+                dtype=float)
+        variacao = _pct(valores)
         # mesmo período do ano anterior: 12 meses atrás (ou 1 ano, se anual)
         passo = 12 if grupos[0] == "ano_mes" else 1
-        variacao_ano = valores.pct_change(passo) if len(valores) > passo else pd.Series(dtype=float)
+        variacao_ano = _pct(valores, passo) if len(valores) > passo else pd.Series(dtype=float)
         tabela = pd.DataFrame({
             "Período": [rotulo_valor(v) for v in valores.index],
             _legivel(medida): valores.values,
@@ -239,8 +272,9 @@ def tendencias(contexto):
             "relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome),
             "medida": medida, "formato": formatos.get(medida, "decimal"),
             "tabela": tabela, "serie": valores,
-            "crescimento_total": (float(valores.iloc[-1] / valores.iloc[0] - 1)
-                                  if valores.iloc[0] else None),
+            "crescimento_total": _variacao(
+                valores.dropna().iloc[-1] if valores.notna().any() else None,
+                valores.dropna().iloc[0] if valores.notna().any() else None),
         })
     return saida
 
@@ -266,14 +300,18 @@ def cruzamentos(contexto, limite=4):
         if total <= 0:
             continue
         tabela = dados.head(15).copy()
-        tabela["Participação"] = tabela[medida] / total
+        tem_negativo = bool((dados[medida] < 0).any())
+        tabela["Participação"] = (np.nan if tem_negativo
+                                  else tabela[medida] / total)
         for g in grupos:
             tabela[g] = tabela[g].map(rotulo_valor)
         tabela.columns = [_legivel(c) if c != "Participação" else c for c in tabela.columns]
         saida.append({"relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome), "grupos": grupos,
                       "medida": medida, "formato": formatos.get(medida, "decimal"),
                       "tabela": tabela, "total": total,
-                      "melhor": dados.iloc[0], "share_melhor": float(dados.iloc[0][medida] / total)})
+                      "melhor": dados.iloc[0],
+                      "share_melhor": (None if tem_negativo
+                                       else float(dados.iloc[0][medida] / total))})
         if len(saida) >= limite:
             break
     return saida
@@ -303,7 +341,9 @@ def distribuicoes(contexto):
                 "Mediana (valor típico)": float(mediana), "Metade do meio termina em": float(q3),
                 "Máximo": float(serie.max()), "Média": float(serie.mean()),
                 "Valores muito fora do padrão": atipicos,
-                "_moeda": any(k in coluna for k in ("valor", "preco", "salario", "custo", "receita")),
+                "_moeda": any(k in coluna for k in ("valor", "preco", "salario", "custo", "receita",
+                                                     "amount", "revenue", "price", "salary", "cost",
+                                                     "importe", "precio", "ingreso", "gasto")),
             })
     return pd.DataFrame(linhas)
 
@@ -406,16 +446,32 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
     for r in [x for x in ranks if x["dimensao"] not in triviais][:6]:
         tab, dim, med = r["tabela"], _legivel(r["dimensao"]).lower(), _legivel(r["medida"]).lower()
         lider, ultimo = tab.iloc[0], tab.iloc[-1]
+        # Com 3 categorias ou menos, "os 3 primeiros somam 100%" é verdade
+        # por definição, não concentração: não vira fato nem recomendação.
+        poucos = len(tab) <= 3
+        participacao_lider = lider["Participação"]
         add(f"{lider.iloc[0]} lidera em {med}",
-            f"{lider.iloc[0]} responde por {fmt_pct(lider['Participação'])} de {med} "
-            f"({fmt_valor(lider.iloc[1], r['formato'])} de {fmt_valor(r['total'], r['formato'])}); "
-            f"os 3 primeiros somam {fmt_pct(r['top3_share'])}.",
+            (f"{lider.iloc[0]} lidera {med} com "
+             f"{fmt_valor(lider.iloc[1], r['formato'])}; há categorias "
+             f"negativas (devoluções/estornos), então participação sobre o "
+             f"total líquido não se aplica."
+             if r.get("tem_negativo") else
+             f"{lider.iloc[0]} responde por {fmt_pct(participacao_lider)} de {med} "
+             f"({fmt_valor(lider.iloc[1], r['formato'])} de {fmt_valor(r['total'], r['formato'])})"
+             + (f"; são só {len(tab)} categorias neste recorte."
+                if poucos else
+                f"; os 3 primeiros somam {fmt_pct(r['top3_share'])}.")),
             "Concentração alta pode ser força (foco) ou risco (dependência de poucos itens) — "
             "o dado sozinho não diz qual dos dois.",
-            f"Proteja o líder (capacidade, qualidade e continuidade) e defina um plano para reduzir a "
-            f"dependência se os 3 primeiros passarem de 70%.",
-            40 + 60 * float(lider["Participação"]))
-        if len(tab) >= 4 and float(ultimo["Participação"]) < 0.02:
+            (f"Proteja o líder (capacidade, qualidade e continuidade); com "
+             f"poucas categorias, acompanhe a participação de cada uma."
+             if poucos else
+             f"Proteja o líder (capacidade, qualidade e continuidade) e defina um plano para reduzir a "
+             f"dependência se os 3 primeiros passarem de 70%."),
+            40 + 60 * (float(participacao_lider)
+                       if pd.notna(participacao_lider) else 0.5))
+        if (len(tab) >= 4 and pd.notna(ultimo["Participação"])
+                and float(ultimo["Participação"]) < 0.02):
             add(f"{ultimo.iloc[0]} quase não aparece em {med}",
                 f"{ultimo.iloc[0]} é o menor {dim}: {fmt_valor(ultimo.iloc[1], r['formato'])} "
                 f"({fmt_pct(ultimo['Participação'])} do total).",
@@ -437,7 +493,7 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
         serie, med = t["serie"], _legivel(t["medida"]).lower()
         if len(serie) >= 3:
             ultimo, anterior = float(serie.iloc[-1]), float(serie.iloc[-2])
-            var = ultimo / anterior - 1 if anterior else None
+            var = _variacao(ultimo, anterior)
             if var is not None and abs(var) >= 0.05:
                 direcao = "subiu" if var > 0 else "caiu"
                 add(f"{_legivel(t['medida'])} {direcao} {fmt_pct(abs(var))} no último período",
@@ -461,12 +517,16 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
         melhor = cz["melhor"]
         combo = " + ".join(rotulo_valor(melhor[g]) for g in cz["grupos"])
         add(f"Melhor combinação: {combo}",
-            f"{combo} concentra {fmt_pct(cz['share_melhor'])} de {_legivel(cz['medida']).lower()} "
-            f"({fmt_valor(float(melhor[cz['medida']]), cz['formato'])}).",
+            (f"{combo} é a combinação mais forte de {_legivel(cz['medida']).lower()} "
+             f"({fmt_valor(float(melhor[cz['medida']]), cz['formato'])}); há "
+             f"combinações negativas, então concentração não se aplica."
+             if cz["share_melhor"] is None else
+             f"{combo} concentra {fmt_pct(cz['share_melhor'])} de {_legivel(cz['medida']).lower()} "
+             f"({fmt_valor(float(melhor[cz['medida']]), cz['formato'])})."),
             "Combinações fortes costumam indicar onde o público e a oferta se encontram; "
             "não prova que replicar a combinação em outro recorte dê o mesmo resultado.",
             "Replique a combinação em um recorte parecido como teste controlado e compare.",
-            35 + 50 * cz["share_melhor"])
+            35 + 50 * (cz["share_melhor"] or 0.3))
     if fluxo_dados:
         por_ano = fluxo_dados["por_ano"]
         rot_e, rot_s = fluxo_dados["rotulo_entrada"], fluxo_dados["rotulo_saida"]
@@ -509,6 +569,7 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
 
 def analisar(contexto):
     """Pacote completo da análise descritiva para o relatório."""
+    cfg.definir_moeda_atual(contexto.get("projeto"))
     score = score_qualidade(contexto)
     ranks = rankings(contexto)
     tends = tendencias(contexto)

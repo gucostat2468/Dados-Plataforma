@@ -20,7 +20,8 @@ import pandas as pd
 from openpyxl import load_workbook
 
 VERSAO_DESCOBERTA = 4
-EXTENSOES = {".xlsx", ".xlsm", ".xls", ".xltx", ".xltm", ".csv", ".parquet", ".json"}
+EXTENSOES = {".xlsx", ".xlsm", ".xls", ".xltx", ".xltm", ".csv", ".tsv",
+             ".parquet", ".json", ".jsonl", ".ndjson"}
 PALETA = {
     "navy": "#17365D", "blue": "#4472C4", "light": "#D9EAF7",
     "bg": "#F3F6FA", "white": "#FFFFFF", "red": "#C00000",

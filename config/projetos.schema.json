@@ -1,0 +1,1324 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Projetos da Plataforma de Dados (config/projetos.yaml)",
+  "description": "Cada chave de primeiro nível é um projeto. Schema de apoio ao editor (autocompletar); a validação de verdade é `python lake.py validar`. Campos novos são aceitos para não fechar a evolução da configuração.",
+  "type": "object",
+  "additionalProperties": {
+    "type": "object",
+    "properties": {
+      "analise": {
+        "description": "",
+        "type": "object",
+        "properties": {
+          "ano_fiscal_fim": {
+            "description": ""
+          },
+          "calendario_fiscal": {
+            "description": "Calendário fiscal 4-4-5: {tipo: 4-4-5|4-5-4|5-4-4, inicio: AAAA-MM-DD} — colunas ano_fiscal/periodo_fiscal/semana_fiscal no dim_calendario e DAX de tempo fiscal; não combina com ano_fiscal_fim (réguas diferentes). Semana ISO (ano_iso/semana_iso) entra sempre",
+            "type": "object",
+            "properties": {
+              "tipo": {
+                "enum": [
+                  "4-4-5",
+                  "4-5-4",
+                  "5-4-4"
+                ]
+              },
+              "inicio": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          },
+          "bidirecionais": {
+            "description": "Filtro bidirecional declarado [{dimensao, fato}] — medida CROSSFILTER BOTH"
+          },
+          "condicoes": {
+            "description": ""
+          },
+          "dax": {
+            "description": ""
+          },
+          "decisao": {
+            "description": ""
+          },
+          "descritiva": {
+            "description": ""
+          },
+          "destaques": {
+            "description": ""
+          },
+          "fluxo": {
+            "description": ""
+          },
+          "metas": {
+            "description": ""
+          },
+          "nome_exibicao": {
+            "description": ""
+          },
+          "personas": {
+            "description": ""
+          },
+          "qualidade": {
+            "description": ""
+          },
+          "razoes": {
+            "description": ""
+          },
+          "treatas": {
+            "description": "TREATAS declarado [{fato, coluna_fato, dimensao, coluna_dimensao, rotulo}]"
+          },
+          "turnos": {
+            "description": "Turnos/escala: {coluna_hora, turnos: {nome: {inicio: HH:MM, fim: HH:MM}} (fim < inicio cruza a meia-noite; sobreposição reprova), escala: {tipo: 12x36|6x1|5x2, ancora: AAAA-MM-DD, equipes: {nome: {deslocamento_dias}}}} — fato ganha turno/data_operacional (madrugada pertence ao dia em que o turno começou), calendário ganha escala_<equipe>, DAX por turno; escala é padrão declarado, não ponto real",
+            "type": "object",
+            "properties": {
+              "coluna_hora": {
+                "type": "string"
+              },
+              "turnos": {
+                "type": "object"
+              },
+              "escala": {
+                "type": "object"
+              }
+            },
+            "additionalProperties": true
+          },
+          "calendario_operacional": {
+            "description": "Ano letivo/safra/calendário operacional: {tipo: ano_letivo|safra|operacional, nome, inicio: MM-DD, periodos: [{nome, inicio: MM-DD}]} (2 a 24 períodos na ordem do ciclo, primeiro no inicio; 29/02 reprova) — colunas ano_operacional/rotulo_ano_operacional/periodo_operacional/dia_no_ano_operacional no dim_calendario e DAX de mesmo período/mesmo dia do ciclo; período operacional não é mês civil",
+            "type": "object",
+            "properties": {
+              "tipo": {
+                "enum": [
+                  "ano_letivo",
+                  "safra",
+                  "operacional"
+                ]
+              },
+              "nome": {
+                "type": "string"
+              },
+              "inicio": {
+                "type": "string"
+              },
+              "periodos": {
+                "type": "array"
+              }
+            },
+            "additionalProperties": true
+          },
+          "semana_trabalho": {
+            "description": "Semana de trabalho customizada: {dias_uteis: [seg, ter, qua, qui], equipes: {slug: {dias_uteis: [...]}}} ou [1,2,3,4] (1=segunda..7=domingo) — dia_util/dia_trabalho e dia_util_equipe_<slug> no dim_calendario e DAX por dia útil seguem os dias declarados; sem declaração vale segunda a sexta; feriado continua em eventos; semana por região vai em eventos.regionais.<slug>.semana_trabalho",
+            "type": "object",
+            "properties": {
+              "dias_uteis": {
+                "type": "array"
+              },
+              "equipes": {
+                "type": "object"
+              },
+              "compostas": {
+                "description": "Régua composta região+equipe+escala: {slug: {regiao: sp, equipe: varejo, escala: equipe_a}} com pelo menos dois componentes declarados — vira dia_util_composto_<slug> (dia de trabalho da equipe/região fora do feriado local e só no dia de trabalho da escala de turno), com DAX de dias úteis da régua composta",
+                "type": "object"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      },
+      "descricao": {
+        "description": ""
+      },
+      "eventos": {
+        "description": "",
+        "type": "object",
+        "properties": {
+          "eventos": {
+            "description": ""
+          },
+          "feriados_br": {
+            "description": "",
+            "type": "boolean"
+          },
+          "feriados_pais": {
+            "description": "Calendário nacional: BR, US ou ES"
+          },
+          "herdar": {
+            "description": ""
+          },
+          "remover": {
+            "description": ""
+          },
+          "regionais": {
+            "description": "Feriados regionais/municipais: {slug: {nome, feriados: [{evento, regra}], remover: [feriado da base], semana_trabalho: {dias_uteis: [seg..sab]}}} — semana regional vira dia_trabalho_<slug> e dia_util_<slug> segue a régua regional — soma sobre a base (herdar/feriados_br) e gera colunas feriado_<slug>/eh_feriado_<slug>/dia_util_<slug> no dim_calendario, com DAX de dias úteis locais; eh_feriado/dia_util nacionais existem sempre",
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      },
+      "fontes": {
+        "description": "Fontes de sistema que a esteira busca sozinha (API/banco/nuvem)",
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "properties": {
+            "cabecalhos": {
+              "type": "object"
+            },
+            "chave_registro": {
+              "description": "Coluna-chave do registro para deduplicar páginas sobrepostas"
+            },
+            "conexao": {
+              "description": "Nome no .env (URL ou prefixo PG)",
+              "type": "string"
+            },
+            "consulta": {
+              "description": "SELECT somente-leitura (fonte banco)",
+              "type": "string"
+            },
+            "graphql": {
+              "description": "GraphQL (só query): {consulta, variaveis, campo_no, limite_profundidade, aceitar_erros_parciais} — POST no url, erro parcial recusa por padrão",
+              "type": "object",
+              "properties": {
+                "aceitar_erros_parciais": {
+                  "type": "boolean"
+                },
+                "campo_no": {
+                  "description": "Registro dentro da edge (ex.: node)",
+                  "type": "string"
+                },
+                "consulta": {
+                  "type": "string"
+                },
+                "limite_profundidade": {
+                  "type": "integer"
+                },
+                "variaveis": {
+                  "description": "Variáveis da query (segredo como {NOME_NO_ENV})",
+                  "type": "object"
+                }
+              }
+            },
+            "lista": {
+              "description": "Caminho da lista no JSON (ex.: dados.itens)",
+              "type": "string"
+            },
+            "modo": {
+              "enum": [
+                "foto",
+                "acumular"
+              ]
+            },
+            "oauth": {
+              "description": "OAuth2: {url_token, client_id_env, client_secret_env, refresh_token_env?, escopo?} — token renova sozinho"
+            },
+            "paginacao": {
+              "type": "object",
+              "properties": {
+                "parametro_pagina": {
+                  "type": "string"
+                },
+                "parametro_tamanho": {
+                  "type": "string"
+                },
+                "tamanho": {
+                  "type": "integer"
+                },
+                "campo_proxima": {
+                  "type": "string"
+                },
+                "pagina_inicial": {
+                  "type": "integer"
+                },
+                "maximo_paginas": {
+                  "type": "integer"
+                },
+                "parametro_cursor": {
+                  "description": "Cursor opaco REST: parâmetro que recebe o cursor",
+                  "type": "string"
+                },
+                "campo_cursor": {
+                  "description": "Caminho do cursor na resposta (ex.: page_info.end_cursor)",
+                  "type": "string"
+                },
+                "campo_tem_proxima": {
+                  "description": "Caminho do hasNextPage na resposta",
+                  "type": "string"
+                },
+                "variavel_cursor": {
+                  "description": "Cursor GraphQL: variável que recebe o cursor (ex.: after)",
+                  "type": "string"
+                },
+                "variavel_tamanho": {
+                  "description": "Variável GraphQL do tamanho da página (ex.: first)",
+                  "type": "string"
+                }
+              }
+            },
+            "privacidade": {
+              "description": ""
+            },
+            "regras": {
+              "description": ""
+            },
+            "tabelas": {
+              "description": ""
+            },
+            "tentativas": {
+              "type": "integer"
+            },
+            "timeout_segundos": {
+              "type": "number"
+            },
+            "tipo": {
+              "enum": [
+                "api",
+                "banco",
+                "nuvem"
+              ]
+            },
+            "token_env": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "endereco": {
+              "description": "Fonte nuvem: s3://bucket/pasta/arquivo.csv ou abfss://container@conta.dfs.core.windows.net/... (credencial só no ambiente AWS_*/AZURE_*)",
+              "type": "string"
+            },
+            "sha256": {
+              "description": "Fonte nuvem: hash esperado do arquivo (64 hex); divergência não substitui a foto",
+              "type": "string"
+            },
+            "padrao": {
+              "description": "Fonte nuvem com vários arquivos: endereco de prefixo (termina em /) + padrão de nomes (ex.: vendas_*.csv); conjunto só troca inteiro, removido na origem some do Bronze no modo foto",
+              "type": "string"
+            },
+            "versao": {
+              "description": "Fonte nuvem de UM objeto em bucket versionado: id da versão a baixar (foto antiga de propósito); sem declaração vale a versão atual e delete marker na atual é nomeado com a versão anterior disponível",
+              "type": "string"
+            },
+            "criptografia": {
+              "description": "Fonte nuvem: criptografia em repouso esperada no objeto {modo: provedor|kms, chave_env: NOME_NO_ENV}; objeto diferente do declarado não substitui a foto; id/credencial da chave nunca vão no YAML",
+              "type": "object",
+              "properties": {
+                "modo": {
+                  "enum": [
+                    "provedor",
+                    "kms"
+                  ]
+                },
+                "chave_env": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            },
+            "retencao_legal": {
+              "description": "Fonte nuvem: Object Lock/legal hold: {modo: legal_hold} ou {modo: governanca|conformidade, dias: N} / {modo: ..., ate: AAAA-MM-DD} — aplicado/conferido objeto a objeto, limpeza nunca apaga objeto sob retenção vigente; bucket sem Object Lock reprova com erro claro",
+              "type": "object",
+              "properties": {
+                "modo": {
+                  "enum": [
+                    "legal_hold",
+                    "governanca",
+                    "conformidade"
+                  ]
+                },
+                "dias": {
+                  "description": ""
+                },
+                "ate": {
+                  "description": ""
+                }
+              },
+              "additionalProperties": true
+            },
+            "replicacao": {
+              "description": "Replicação entre buckets: {destino_env: DATALAKE_NUVEM_REPLICA} — endereço do bucket secundário só no .env; mesma foto nos dois, manifesto da réplica nomeia a versão de origem, falha parcial é nomeada sem desfazer o primário e a origem nunca é apagada",
+              "type": "object",
+              "properties": {
+                "destino_env": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            },
+            "arquivamento": {
+              "description": "Fonte nuvem: classe de armazenamento esperada {classe: frequente|infrequente|fria|arquivo|arquivo_profundo, restauracao: {dias: 1-365, velocidade: expressa|padrao|massa}} — objeto em arquivo/arquivo_profundo pede restauração antes de baixar; restauração em andamento reprova com erro claro, foto anterior fica e nada é apagado; expiração/apagar reprovam (arquivar nunca apaga)",
+              "type": "object",
+              "properties": {
+                "classe": {
+                  "enum": [
+                    "frequente",
+                    "infrequente",
+                    "fria",
+                    "arquivo",
+                    "arquivo_profundo"
+                  ]
+                },
+                "restauracao": {
+                  "type": "object"
+                }
+              },
+              "additionalProperties": true
+            },
+            "regiao": {
+              "description": "Região do espelho primário (ex.: sa-east-1, eastus) — réplica declarada na mesma região reprova",
+              "type": "string"
+            },
+            "replicacao_regioes": {
+              "description": "Replicação entre regiões: [{regiao, destino_env: VARIAVEL_NO_ENV, atraso_maximo_minutos: int 1..10080}] (1 a 5 regiões; mesma região do primário, região/destino repetidos e junto de replicacao reprovam) — mesma foto em cada região com manifesto próprio nomeando região/versão de origem, falha parcial e atraso acima do máximo nomeados sem desfazer o primário, origem nunca apagada",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "regiao": {
+                    "type": "string"
+                  },
+                  "destino_env": {
+                    "type": "string"
+                  },
+                  "atraso_maximo_minutos": {
+                    "type": "integer"
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      },
+      "limite_quarentena_pct": {
+        "description": "",
+        "type": "number"
+      },
+      "metas": {
+        "description": ""
+      },
+      "ml": {
+        "description": "",
+        "type": "object",
+        "properties": {
+          "alvo": {
+            "description": ""
+          },
+          "anomalias": {
+            "description": ""
+          },
+          "classificacao": {
+            "description": ""
+          },
+          "data": {
+            "description": ""
+          },
+          "monitoramento": {
+            "description": ""
+          },
+          "segmentacao": {
+            "description": ""
+          },
+          "serie": {
+            "description": ""
+          },
+          "tabela": {
+            "description": ""
+          },
+          "texto": {
+            "description": ""
+          }
+        },
+        "additionalProperties": true
+      },
+      "modelo": {
+        "description": "",
+        "type": "object",
+        "properties": {
+          "dimensoes": {
+            "description": "",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "atributos": {
+                  "description": ""
+                },
+                "chave": {
+                  "description": ""
+                },
+                "enriquecer": {
+                  "description": ""
+                },
+                "tabela": {
+                  "description": ""
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "fatos": {
+            "description": "",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "data": {
+                  "description": ""
+                },
+                "datas_papel": {
+                  "description": "Outras datas do fato (entrega/pagamento): relação inativa com o calendário, medida USERELATIONSHIP"
+                },
+                "degeneradas": {
+                  "description": ""
+                },
+                "dimensoes": {
+                  "description": ""
+                },
+                "grao": {
+                  "description": ""
+                },
+                "limite_orfas_pct": {
+                  "description": ""
+                },
+                "medidas": {
+                  "description": ""
+                },
+                "tabela": {
+                  "description": ""
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "incremental": {
+            "description": "Incremental refresh/hybrid declarado: {fato: {coluna_data, arquivar: {quantidade, unidade: anos|meses|dias}, atualizar: {quantidade, unidade}, hibrido: bool, detectar_mudancas}} — só vale no Power BI publicado; correção fora da janela de atualização não entra e histórico além do arquivo sai do modelo",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "coluna_data": {
+                  "description": ""
+                },
+                "arquivar": {
+                  "description": ""
+                },
+                "atualizar": {
+                  "description": ""
+                },
+                "hibrido": {
+                  "description": ""
+                },
+                "detectar_mudancas": {
+                  "description": ""
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "agregacoes": {
+            "description": "Aggregation table/dual: {nome: {fato, modo: dual|directquery, granularidade: ['dim_x.atributo', 'dim_calendario.ano_mes'], medidas: {coluna: soma|contagem|minimo|maximo}}} — média/distintos reprovam (não se recompõem do resumo); quem usa o resumo é o Power BI, medidas oficiais não mudam",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "fato": {
+                  "description": ""
+                },
+                "modo": {
+                  "description": ""
+                },
+                "granularidade": {
+                  "description": ""
+                },
+                "medidas": {
+                  "description": ""
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "remotas": {
+            "description": "Modelo composto/DirectQuery: {nome: {modo: directquery|dual, origem (descrição, nunca credencial), tabela na origem, colunas, relacionamentos: [{tabela_local, coluna_local, coluna_remota}]}} — remota não entra nos artefatos nem nas medidas oficiais",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "modo": {
+                  "description": ""
+                },
+                "origem": {
+                  "description": ""
+                },
+                "tabela": {
+                  "description": ""
+                },
+                "colunas": {
+                  "description": ""
+                },
+                "relacionamentos": {
+                  "description": ""
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "grupos_calculo": {
+            "description": "Calculation groups: {nome: {precedencia: int >= 0 (maior aplica primeiro; repetida reprova), itens: {item: expressão DAX com SELECTEDMEASURE()}}} — só no Power BI publicado, medidas oficiais não mudam; item que referencia [medida oculta] de um papel reprova (vazaria a restrita aplicado sobre medida visível)",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "precedencia": {
+                  "description": ""
+                },
+                "itens": {
+                  "description": ""
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "parametros_campo": {
+            "description": "Field parameters: {nome: {campos: [{campo: 'tabela.coluna', rotulo}]}} com pelo menos 2 campos publicados e não mascarados — troca o campo do visual, não é filtro",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "campos": {
+                  "description": ""
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "particoes": {
+            "description": "Chave de partição do lake: {tabela: [coluna]} (1 a 3; ano/ano_mes/mes derivam da data do fato; atributo particiona a dimensão) — dataset Hive modelo/<tabela>/coluna=valor/dados.parquet com leitura com poda; coluna mascarada/medida/data crua/sk_ reprovam (valor vai no nome da pasta)",
+            "type": "object",
+            "additionalProperties": true
+          },
+          "perspectivas": {
+            "description": "Perspectivas do modelo: {nome: {descricao, objetos: {tabela: [coluna]}, medidas: [nome exato do catálogo]}} — só organiza a tela do Power BI, NÃO é segurança (restrição é RLS/OLS); objeto inexistente/mascarado reprova; medida declarada oculta para um papel é avisada nomeando os dois, e perspectiva com fato sem medidas declaradas havendo medida oculta avisa para declarar só as da audiência",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "descricao": {
+                  "description": ""
+                },
+                "objetos": {
+                  "description": ""
+                },
+                "medidas": {
+                  "description": "Medidas que a perspectiva mostra (nomes exatos, sem colchetes); fora da lista fica fora da perspectiva"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "pastas_exibicao": {
+            "description": "Pastas de exibição/ocultos: {tabela: {coluna: {pasta: 'Nivel\\\\Subnivel' (até 3), ordem: int >= 0 (única na pasta), oculta: bool}}} — oculto continua no modelo e na medida; medidas oficiais não mudam",
+            "type": "object",
+            "additionalProperties": true
+          },
+          "hierarquias": {
+            "description": "Hierarquias declaradas: {nome: {descricao, tabela, niveis: [coluna | {coluna, rotulo}]}} (2 a 8 níveis publicados, ordem do geral ao detalhe; sk_/medida/mascarada reprovam) — escada de navegação do Power BI, não muda total nem DAX oficial; valor sob dois pais avisa no guia",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "descricao": {
+                  "type": "string"
+                },
+                "tabela": {
+                  "type": "string"
+                },
+                "niveis": {
+                  "type": "array"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "drillthrough": {
+            "description": "Páginas de detalhe declaradas: {nome: {descricao, campos: ['tabela.coluna'], manter_filtros: bool}} (1 a 10 campos publicados; sk_/mascarada reprovam) — clique leva o filtro para a página de detalhe, sem furar RLS/OLS",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "descricao": {
+                  "type": "string"
+                },
+                "campos": {
+                  "type": "array"
+                },
+                "manter_filtros": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "bookmarks": {
+            "description": "Bookmarks declarados: {nome: {descricao, pagina, filtros: {'tabela.coluna': [valor]}, capturar_dados/exibicao/pagina_atual: bool}} (campo publicado; sk_/mascarada reprovam; capturar_dados false com filtros reprova) — foto do estado da tela do Power BI, NÃO é segurança (restrição é RLS/OLS), valor gravado envelhece e o guia avisa valor ausente nesta foto",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "descricao": {
+                  "type": "string"
+                },
+                "pagina": {
+                  "type": "string"
+                },
+                "filtros": {
+                  "type": "object"
+                },
+                "capturar_dados": {
+                  "type": "boolean"
+                },
+                "capturar_exibicao": {
+                  "type": "boolean"
+                },
+                "pagina_atual": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "relatorio_paginado": {
+            "description": "Relatório paginado declarado: {nome: {descricao, parametros: {nome: {tipo: texto|inteiro|numero|data|booleano, padrao, campo: 'tabela.coluna'}}, campos: ['tabela.coluna'], agrupar_por: ['tabela.coluna']}} (campo publicado e agrupamento dentro de campos; sk_/mascarada reprovam) — relatório de impressão do Report Builder sobre o mesmo modelo, parâmetro não restringe acesso",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "descricao": {
+                  "type": "string"
+                },
+                "parametros": {
+                  "type": "object"
+                },
+                "campos": {
+                  "type": "array"
+                },
+                "agrupar_por": {
+                  "type": "array"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "alertas": {
+            "description": "Alertas de dados declarados: {nome: {descricao, medida: 'nome exato do catálogo', condicao: acima_de|abaixo_de, limite: numero, papeis: [papel de seguranca.papeis]}} (medida oculta para papel destinatário reprova; e-mail não vai no YAML) — aviso sai do Power BI por e-mail/Teams, só na atualização dos dados",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "descricao": {
+                  "type": "string"
+                },
+                "medida": {
+                  "type": "string"
+                },
+                "condicao": {
+                  "enum": [
+                    "acima_de",
+                    "abaixo_de"
+                  ]
+                },
+                "limite": {
+                  "type": "number"
+                },
+                "papeis": {
+                  "type": "array"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "assinaturas": {
+            "description": "Assinaturas declaradas (foto da página enviada): {nome: {descricao, pagina, frequencia: diaria|semanal|mensal, papeis: [papel], medidas: ['nome exato'], filtros: {'tabela.coluna': [valor]}}} (medida oculta para papel destinatário e filtro sobre coluna restrita/mascarada reprovam) — foto sai do Power BI sem RLS/OLS junto",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "descricao": {
+                  "type": "string"
+                },
+                "pagina": {
+                  "type": "string"
+                },
+                "frequencia": {
+                  "enum": [
+                    "diaria",
+                    "semanal",
+                    "mensal"
+                  ]
+                },
+                "papeis": {
+                  "type": "array"
+                },
+                "medidas": {
+                  "type": "array"
+                },
+                "filtros": {
+                  "type": "object"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "metricas": {
+            "description": "Métricas/goals (scorecards) declarados: {nome: {descricao, papeis: [papel que vê], objetivos: {nome: {descricao, medida: 'nome exato do catálogo', alvo: numero, direcao: maior_melhor|menor_melhor, responsavel_papel: papel, filtros: {'tabela.coluna': [valor]}}}}} (medida oculta para papel que vê/responde, campo cru e filtro sobre coluna restrita/mascarada reprovam; e-mail não vai no YAML) — scorecard não é segurança e check-in sai do Power BI sem RLS/OLS junto",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "descricao": {
+                  "type": "string"
+                },
+                "papeis": {
+                  "type": "array"
+                },
+                "objetivos": {
+                  "type": "object"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "apps": {
+            "description": "Apps e audiências declarados: {nome: {descricao, audiencias: {nome: {descricao, papeis: [papel que abre], paginas: [pagina], medidas: ['nome exato do catálogo'], filtros: {'tabela.coluna': [valor]}}}}} (medida oculta para papel da audiência, campo cru e filtro sobre coluna restrita/mascarada reprovam; e-mail não vai no YAML) — audiência não é segurança, esconde página e não dado; RLS/OLS continua sendo a trava",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "descricao": {
+                  "type": "string"
+                },
+                "audiencias": {
+                  "type": "object"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "nome_exibicao": {
+        "description": "",
+        "type": "string"
+      },
+      "nuvem": {
+        "description": "Espelho na nuvem: {criptografia: {modo: provedor|kms, chave_env: NOME_NO_ENV}} — endereço continua no .env (DATALAKE_NUVEM); cada objeto sobe pedindo a criptografia declarada e a conferência relê os metadados antes de trocar o manifesto",
+        "type": "object",
+        "properties": {
+          "criptografia": {
+            "type": "object",
+            "properties": {
+              "modo": {
+                "enum": [
+                  "provedor",
+                  "kms"
+                ]
+              },
+              "chave_env": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          },
+          "retencao_legal": {
+            "description": "Espelho: Object Lock/legal hold: {modo: legal_hold} ou {modo: governanca|conformidade, dias: N} / {modo: ..., ate: AAAA-MM-DD} — aplicado/conferido objeto a objeto, limpeza nunca apaga objeto sob retenção vigente; bucket sem Object Lock reprova com erro claro",
+            "type": "object",
+            "properties": {
+              "modo": {
+                "enum": [
+                  "legal_hold",
+                  "governanca",
+                  "conformidade"
+                ]
+              },
+              "dias": {
+                "description": ""
+              },
+              "ate": {
+                "description": ""
+              }
+            },
+            "additionalProperties": true
+          },
+          "arquivamento": {
+            "description": "Espelho: classe de armazenamento da foto {classe: frequente|infrequente|fria|arquivo|arquivo_profundo} — arquivos sobem nessa classe e são conferidos, manifesto fica sempre frequente (ponteiro legível); classe de arquivo pede restauração para ler/rollback; arquivar nunca apaga",
+            "type": "object",
+            "properties": {
+              "classe": {
+                "enum": [
+                  "frequente",
+                  "infrequente",
+                  "fria",
+                  "arquivo",
+                  "arquivo_profundo"
+                ]
+              }
+            },
+            "additionalProperties": true
+          },
+          "replicacao": {
+            "description": "Replicação entre buckets: {destino_env: DATALAKE_NUVEM_REPLICA} — endereço do bucket secundário só no .env; mesma foto nos dois, falha parcial nomeada sem desfazer o primário e a origem nunca é apagada",
+            "type": "object",
+            "properties": {
+              "destino_env": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          },
+          "replicacao_objetos": {
+            "description": "Replicação de objetos entre buckets: {destino_env: DATALAKE_NUVEM_OBJETOS, preservar_retencao_legal: true} — cópia objeto a objeto da foto vigente preservando legal hold/conformidade, manifesto do destino só troca no fim, falha parcial nomeada sem apagar a origem; junto de replicacao/replicacao_regioes reprova",
+            "type": "object",
+            "properties": {
+              "destino_env": {
+                "type": "string"
+              },
+              "preservar_retencao_legal": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": true
+          },
+          "replicacao_bidirecional": {
+            "description": "Replicação bidirecional/conflito: {destino_env: DATALAKE_NUVEM_BIDIRECIONAL, resolucao: manual|mais_recente|primario_vence|secundario_vence, preservar_conflito: true} — sincroniza os dois espelhos arquivo a arquivo; conflito de hash no mesmo arquivo segue a resolução declarada, cópia perdedora preservada em conflitos/ nos dois lados, nada é apagado; junto de replicacao/replicacao_objetos reprova; retenção legal vigente de qualquer lado (ou nuvem.retencao_legal declarada) viaja com a cópia e com o perdedor preservado pela trava mais forte, conferida no destino — preservar_retencao_legal: false reprova e nada retido é apagado; criptografia KMS é por região: nuvem.criptografia (primário) + replicacao_bidirecional.criptografia (outro lado) ou regioes[].criptografia — cópia, perdedor e manifesto sobem com a chave da região de destino, conferidos; manifesto que declara criptografia sem declaração do lado reprova antes de copiar; arquivamento frio é por região: nuvem.arquivamento (primário) + replicacao_bidirecional.arquivamento (outro lado) ou regioes[].arquivamento — cópia e perdedor sobem na classe da região de destino, conferidos, convergido na classe errada é recopiado, manifesto registra só a classe do próprio lado e fica quente; objeto em arquivo/arquivo_profundo sem restauração pronta pede a restauração declarada e a sincronização para nomeando objeto/lado/classe, sem copiar nem apagar; assinatura é por região: nuvem.assinatura (primário) + replicacao_bidirecional.assinatura (outro lado) ou regioes[].assinatura — cada manifesto é verificado e re-assinado com a chave da região dele, graça conferida por lado, manifesto assinado sem declaração do lado reprova antes de copiar e chave privada nunca vai ao manifesto",
+            "type": "object",
+            "properties": {
+              "destino_env": {
+                "type": "string"
+              },
+              "resolucao": {
+                "enum": [
+                  "manual",
+                  "mais_recente",
+                  "primario_vence",
+                  "secundario_vence"
+                ]
+              },
+              "preservar_conflito": {
+                "type": "boolean"
+              },
+              "regioes": {
+                "description": "Bidirecional entre regiões: [{regiao, destino_env, atraso_maximo_minutos, criptografia: {modo: kms, chave_env}}] — cada região também escreve e sincroniza com o primário pela resolução declarada (manual nomeia conflito sem sobrescrever, atraso acima do máximo sai sincronizada_com_atraso); destino_env único junto da lista e secundario_vence com regiões reprovam",
+                "type": "array",
+                "items": {
+                  "properties": {
+                    "vacuum": {
+                      "description": "Vacuum do outro lado/região: {manter_versoes: N>=2, idade_minima_dias: D, simulacao: bool} — depois de convergir, cada região limpa as próprias versões antigas pela própria regra; vigente, rollback, perdedor, retido e chave referenciada pelo manifesto nunca são apagados; conflito manual não limpa",
+                      "type": "object",
+                      "properties": {
+                        "manter_versoes": {
+                          "type": "integer"
+                        },
+                        "idade_minima_dias": {
+                          "type": "integer"
+                        },
+                        "simulacao": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": true
+                    },
+                    "compaction": {
+                      "description": "Compaction do espelho/região: {minimo_arquivos: N>=2, tamanho_maximo_kb: K, simulacao: bool} — depois de convergir, cada região consolida os próprios arquivos pequenos num objeto determinístico em compactado/ com a chave/classe/trava da região, conferido por hash; original nunca é apagado (compaction não é vacuum), conflito manual não compacta, manifesto registra só a regra do próprio lado",
+                      "type": "object",
+                      "properties": {
+                        "minimo_arquivos": {
+                          "type": "integer"
+                        },
+                        "tamanho_maximo_kb": {
+                          "type": "integer"
+                        },
+                        "simulacao": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              },
+              "vacuum": {
+                "description": "Vacuum do outro lado/região: {manter_versoes: N>=2, idade_minima_dias: D, simulacao: bool} — depois de convergir, cada região limpa as próprias versões antigas pela própria regra; vigente, rollback, perdedor, retido e chave referenciada pelo manifesto nunca são apagados; conflito manual não limpa",
+                "type": "object",
+                "properties": {
+                  "manter_versoes": {
+                    "type": "integer"
+                  },
+                  "idade_minima_dias": {
+                    "type": "integer"
+                  },
+                  "simulacao": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": true
+              },
+              "compaction": {
+                "description": "Compaction do espelho/região: {minimo_arquivos: N>=2, tamanho_maximo_kb: K, simulacao: bool} — depois de convergir, cada região consolida os próprios arquivos pequenos num objeto determinístico em compactado/ com a chave/classe/trava da região, conferido por hash; original nunca é apagado (compaction não é vacuum), conflito manual não compacta, manifesto registra só a regra do próprio lado",
+                "type": "object",
+                "properties": {
+                  "minimo_arquivos": {
+                    "type": "integer"
+                  },
+                  "tamanho_maximo_kb": {
+                    "type": "integer"
+                  },
+                  "simulacao": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": true
+              }
+            },
+            "additionalProperties": true
+          },
+          "assinatura": {
+            "description": "Assinatura/atestação do manifesto: {algoritmo: hmac_sha256, chave_env: DATALAKE_ASSINATURA_CHAVE, chave_env_anterior?} ou {algoritmo: ed25519, chave_privada_env, chave_publica_env, chave_publica_env_anterior?}, aceitar_anterior_sem_assinatura? — chave só no .env (HMAC mín. 32 caracteres; Ed25519 privada assina e pública verifica sem segredo); manifesto anterior adulterado/sem assinatura para a publicação sem apagar nada; rotacao.prazo_graca_dias (só Ed25519 assistida, 0 até o intervalo): época vencida com o mesmo par avisa com data limite dentro da graça e a publicação para depois dela; manifesto antigo segue verificável; chaves_publicas_env_anteriores: [ENV...] públicas históricas só para verificar manifesto retido antigo após várias rotações (nunca assinam); sincronizar/replicar re-assinando fora da graça para sem trocar manifesto retido",
+            "type": "object",
+            "properties": {
+              "algoritmo": {
+                "enum": [
+                  "hmac_sha256",
+                  "ed25519"
+                ]
+              },
+              "chave_env": {
+                "type": "string"
+              },
+              "chave_env_anterior": {
+                "type": "string"
+              },
+              "rotacao": {
+                "description": "Rotação de chave: {intervalo_dias: 90, janela_sobreposicao_dias: 14} — no HMAC a chave de cada época deriva da mestra do ambiente; no Ed25519 é assistida (manifesto registra época/próxima rotação, época vencida com o mesmo par avisa rotação devida e pede par novo + chave_publica_env_anterior); manifesto antigo verificável e época anterior só vira base de publicação dentro da janela; junto de chave_env_anterior reprova",
+                "type": "object",
+                "properties": {
+                  "intervalo_dias": {
+                    "type": "integer"
+                  },
+                  "janela_sobreposicao_dias": {
+                    "type": "integer"
+                  }
+                },
+                "additionalProperties": true
+              },
+              "chave_privada_env": {
+                "type": "string"
+              },
+              "chave_publica_env": {
+                "type": "string"
+              },
+              "chave_publica_env_anterior": {
+                "type": "string"
+              },
+              "aceitar_anterior_sem_assinatura": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": true
+          },
+          "compaction": {
+            "description": "Compaction do espelho/região: {minimo_arquivos: N>=2, tamanho_maximo_kb: K, simulacao: bool} — depois de convergir, cada região consolida os próprios arquivos pequenos num objeto determinístico em compactado/ com a chave/classe/trava da região, conferido por hash; original nunca é apagado (compaction não é vacuum), conflito manual não compacta, manifesto registra só a regra do próprio lado",
+            "type": "object",
+            "properties": {
+              "minimo_arquivos": {
+                "type": "integer"
+              },
+              "tamanho_maximo_kb": {
+                "type": "integer"
+              },
+              "simulacao": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      },
+      "privacidade": {
+        "description": "",
+        "type": "object",
+        "properties": {
+          "mascarar": {
+            "description": ""
+          },
+          "mascarar_automatico": {
+            "description": "",
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "regional": {
+        "description": "Regional: {idioma: pt-BR|en|es, moeda: BRL|USD|EUR|..., formato_data: DMY|MDY}"
+      },
+      "retencao": {
+        "description": "Retenção/limpeza declarada: {versoes_nuvem: int >= 2 (vigente+rollback sempre ficam), bronze_acumulado_dias: int > 0 (só foto acumulada vencida de fonte modo acumular; a mais recente fica), vacuum: {manter_versoes: int >= 2, idade_minima_dias: int >= 0, simulacao: bool}} — limpeza auditada em 5_controle/limpeza.jsonl sem nome de arquivo/conteúdo",
+        "type": "object",
+        "properties": {
+          "versoes_nuvem": {
+            "description": ""
+          },
+          "bronze_acumulado_dias": {
+            "description": ""
+          },
+          "vacuum": {
+            "description": "Vacuum de versões antigas do espelho: {manter_versoes: int >= 2 (vigente+rollback nunca apagados), idade_minima_dias: int >= 0 (só apaga versão mais velha), simulacao: bool (true só audita o que apagaria)} — versão mais nova que a vigente, sem idade reconhecível, manifesto ilegível e objeto sob retenção legal nunca são apagados",
+            "type": "object",
+            "properties": {
+              "manter_versoes": {
+                "type": "integer"
+              },
+              "idade_minima_dias": {
+                "type": "integer"
+              },
+              "simulacao": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": true
+          },
+          "time_travel": {
+            "description": "Time travel declarado: {permitido: bool, exigir_motivo: bool (padrão true), manter_vigente_como_rollback: true (único aceito)} — lake.py versoes/restaurar volta o ponteiro do espelho para foto anterior conferida arquivo a arquivo, com auditoria em 5_controle/restauracoes.jsonl gravada antes da troca; vigente vira rollback e nada é apagado; lake local não é reescrito",
+            "type": "object",
+            "properties": {
+              "permitido": {
+                "type": "boolean"
+              },
+              "exigir_motivo": {
+                "type": "boolean"
+              },
+              "manter_vigente_como_rollback": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      },
+      "regras": {
+        "description": ""
+      },
+      "relatorios": {
+        "description": "",
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "properties": {
+            "aba": {
+              "description": ""
+            },
+            "agrupar_por": {
+              "description": ""
+            },
+            "base_minima": {
+              "description": ""
+            },
+            "calculadas": {
+              "description": ""
+            },
+            "cor": {
+              "description": ""
+            },
+            "cor_por": {
+              "description": ""
+            },
+            "cores": {
+              "description": ""
+            },
+            "descricao": {
+              "description": ""
+            },
+            "fato": {
+              "description": ""
+            },
+            "filtro": {
+              "description": ""
+            },
+            "grafico": {
+              "description": "",
+              "enum": [
+                "barras",
+                "empilhado",
+                "heatmap",
+                "linha",
+                "mapa",
+                "tabela"
+              ]
+            },
+            "medidas": {
+              "description": ""
+            },
+            "ordem": {
+              "description": ""
+            },
+            "principal": {
+              "description": ""
+            },
+            "titulo": {
+              "description": ""
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "seguranca": {
+        "description": "RLS/OLS declarado: papeis {nome: {descricao, filtros: [{tabela, coluna, valores|usuario|dinamico:{tabela_acesso, coluna_identidade, coluna_valor, identidade: usuario|grupo}}], colunas_ocultas/objetos_ocultos: [tabela ou tabela.coluna]}} — só vale no Power BI publicado, não nos artefatos; dinâmico sem linha no mapa vê nada",
+        "type": "object",
+        "properties": {
+          "papeis": {
+            "description": "Papéis de segurança de linha/coluna do modelo",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "colunas_ocultas": {
+                  "description": "OLS: ['tabela.coluna', ...] que o papel não enxerga"
+                },
+                "objetos_ocultos": {
+                  "description": "OLS por papel: ['tabela' ou 'tabela.coluna', ...] que o papel não enxerga, inclusive tabela/coluna remota DirectQuery declarada em modelo.remotas — OLS é por papel, não dinâmico por pessoa (visão diferente pede papel diferente) e não fecha o acesso direto ao banco de origem"
+                },
+                "medidas_ocultas": {
+                  "description": "Segurança por medida: nomes exatos de medidas oficiais do catálogo DAX (e das medidas de exemplo da tabela remota DirectQuery, Linhas/Chaves <remota>) que o papel não enxerga — medida visível que referencia a oculta vaza a parcela por conta e medida de exemplo oculta com a remota visível vaza pela consulta direta à origem; ambos avisados"
+                },
+                "descricao": {
+                  "description": ""
+                },
+                "filtros": {
+                  "description": "RLS: [{tabela, coluna, valores: [...]}] ou [{tabela, coluna, usuario: true}] ou [{tabela, coluna, dinamico: {tabela_acesso, coluna_identidade, coluna_valor, identidade: usuario|grupo}}] (mapa desconectado; sem linha no mapa vê nada)"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "tabelas": {
+        "description": "",
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "properties": {
+            "aba": {
+              "description": ""
+            },
+            "arquivos": {
+              "description": ""
+            },
+            "cabecalho_linha": {
+              "description": ""
+            },
+            "chave": {
+              "description": ""
+            },
+            "colunas": {
+              "description": "",
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "formato_data": {
+                    "description": "Formato da data nesta coluna: DMY, MDY ou strftime (%m/%d/%Y)"
+                  },
+                  "fuso": {
+                    "description": "Fuso IANA da coluna de data (ex.: America/Sao_Paulo): instante UTC vira o dia local",
+                    "type": "string"
+                  },
+                  "maiusculas": {
+                    "description": "",
+                    "type": "boolean"
+                  },
+                  "mapa": {
+                    "description": ""
+                  },
+                  "maximo": {
+                    "description": "",
+                    "type": "number"
+                  },
+                  "minimo": {
+                    "description": "",
+                    "type": "number"
+                  },
+                  "obrigatoria": {
+                    "description": "",
+                    "type": "boolean"
+                  },
+                  "origem": {
+                    "description": ""
+                  },
+                  "padronizar": {
+                    "description": "",
+                    "type": "boolean"
+                  },
+                  "tipo": {
+                    "description": "",
+                    "enum": [
+                      "booleano",
+                      "cpf",
+                      "data",
+                      "email",
+                      "inteiro",
+                      "numero",
+                      "telefone",
+                      "texto"
+                    ]
+                  },
+                  "valores": {
+                    "description": ""
+                  }
+                },
+                "additionalProperties": true
+              }
+            },
+            "derivadas": {
+              "description": ""
+            },
+            "fonte": {
+              "description": ""
+            },
+            "lista": {
+              "description": ""
+            },
+            "regras": {
+              "description": ""
+            },
+            "remover_linha_total": {
+              "description": "",
+              "type": "boolean"
+            },
+            "compaction": {
+              "description": "Compaction de arquivos pequenos: {minimo_arquivos: N >= 2} — consolida em _compactado/<tabela>.parquet com manifesto (hash/linhas por origem) e _arquivo/_linha originais por linha; originais nunca apagados, cobertos pulados sem duplicar, origem removida/alterada invalida o consolidado",
+              "type": "object",
+              "properties": {
+                "minimo_arquivos": {
+                  "type": "integer"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "zonas": {
+        "description": ""
+      }
+    },
+    "additionalProperties": true
+  }
+}

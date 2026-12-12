@@ -39,6 +39,26 @@ class SemML(Exception):
 
 warnings.filterwarnings('ignore', category=Warning, module='sklearn.*')
 
+# Aliases de frequência removidos no pandas 3 ("M" de mês, "Q", "A", "H",
+# "T", "S"): configuração antiga com frequencia: M quebrava com ValueError
+# cru. Normaliza para o alias atual equivalente, sem mudar a semântica.
+_FREQ_LEGADA = {"M": "ME", "Q": "QE", "A": "YE", "Y": "YE", "H": "h",
+                "T": "min", "S": "s"}
+
+
+def _frequencia(frequencia) -> str:
+    texto = str(frequencia or "MS").strip()
+    m = re.fullmatch(r"(\d*)([A-Za-z]+)", texto)
+    if m and m.group(2) in _FREQ_LEGADA:
+        texto = m.group(1) + _FREQ_LEGADA[m.group(2)]
+    try:
+        pd.tseries.frequencies.to_offset(texto)
+    except (ValueError, TypeError) as erro:
+        raise SemML(
+            f"Frequência '{frequencia}' não reconhecida: use MS (mês), "
+            "W (semana), D (dia), QE (trimestre) ou YE (ano).") from erro
+    return texto
+
 
 def _sklearn():
     try:
@@ -65,7 +85,10 @@ def metricas_regressao(y_real, y_prev) -> dict:
         # percentual só onde o realizado não é zero (senão vira astronômico)
         "mape": float(np.mean(np.abs(erro[com_real]) / np.abs(y[com_real])))
                 if com_real.any() else 0.0,
-        "smape": float(np.mean(2 * np.abs(erro) / np.maximum(denom, 1e-9))),
+        # previsão infinita (série explosiva) dava inf/inf = NaN aqui
+        "smape": float(np.mean(np.where(np.isfinite(denom),
+                        2 * np.abs(erro) / np.maximum(np.where(np.isfinite(denom), denom, 1.0), 1e-9),
+                        2.0))) if len(y) else 0.0,
         "vies": float(np.mean(p - y)),
         "n": int(len(y)),
     }
@@ -173,6 +196,9 @@ def _serie_saneada(serie: pd.Series) -> pd.Series:
     desalinhavam em silêncio. Buraco nas pontas é cortado.
     """
     serie = serie.sort_index()
+    if serie.index.has_duplicates:
+        raise SemML("Série com data repetida: some/agrupe os períodos antes de "
+                    "prever (data duplicada desalinharia lag e sazonalidade).")
     valores = serie.to_numpy(dtype=float)
     if np.isinf(valores).any():
         raise SemML("Série com valor infinito: corrija a fonte antes de prever. "
@@ -184,16 +210,33 @@ def _serie_saneada(serie: pd.Series) -> pd.Series:
         if len(grade) > len(serie) and (serie.index.day == 1).all() and \
                 set(serie.index) <= set(grade):
             serie = serie.reindex(grade).interpolate(limit_area="inside").dropna()
+        elif len(serie) >= 3:
+            # passo fixo (semanal etc.): buraco é múltiplo do passo e some
+            # da grade do mesmo jeito; diário fica de fora porque fim de
+            # semana também é "buraco" legítimo
+            diffs = serie.index.to_series().diff().dropna()
+            passo = diffs.min()
+            if passo >= pd.Timedelta(days=2) and (diffs % passo == pd.Timedelta(0)).all():
+                grade = pd.date_range(serie.index.min(), serie.index.max(), freq=passo)
+                if len(grade) > len(serie):
+                    serie = serie.reindex(grade).interpolate(limit_area="inside").dropna()
     return serie
 
 
 def backtest_serie(serie: pd.Series, periodo=12, janelas=12, eventos=None) -> dict:
     """Backtest de origem móvel: cada janela treina só com o passado dela."""
     _sklearn()
+    if int(periodo) < 2 or int(janelas) < 1:
+        raise SemML("Período sazonal precisa ser >= 2 e janelas >= 1.")
+    periodo, janelas = int(periodo), int(janelas)
     serie = _serie_saneada(serie)
     valores = serie.to_numpy(dtype=float)
     datas = pd.DatetimeIndex(serie.index)
     n = len(valores)
+    # primeira janela precisa de treino de verdade antes dela
+    if n - janelas < max(periodo, 3) + 5:
+        raise SemML(f"Série com {n} pontos não sustenta {janelas} janelas com "
+                    f"período {periodo}: reduza as janelas ou junte mais histórico.")
     if n < max(18, periodo + 8):
         raise SemML(f"Série com {n} pontos: histórico insuficiente para backtest "
                     f"confiável (mínimo {max(18, periodo + 8)}). Nenhuma previsão inventada.")
@@ -255,6 +298,9 @@ def prever_serie(serie: pd.Series, horizonte=6, periodo=12, eventos=None,
                  frequencia="MS") -> dict:
     """Backtest + previsão futura com faixa. Se nenhum modelo bater o baseline,
     a previsão publicada é a do baseline, rotulada como tal."""
+    if int(horizonte) < 1:
+        raise SemML("Horizonte de previsão precisa ser de pelo menos 1 período.")
+    horizonte = int(horizonte)
     bt = backtest_serie(serie, periodo=periodo, eventos=eventos)
     serie = _serie_saneada(serie)
     valores = list(serie.to_numpy(dtype=float))
@@ -268,7 +314,8 @@ def prever_serie(serie: pd.Series, horizonte=6, periodo=12, eventos=None,
                                   periodo, eventos_set)
         fabrica = dict((n, f) for n, t, f in _candidatos_serie(len(valores), periodo))[nome]
         modelo = fabrica().fit(X, y)
-    futuras = pd.date_range(datas[-1], periods=horizonte + 1, freq=frequencia)[1:]
+    futuras = pd.date_range(datas[-1], periods=horizonte + 1,
+                                freq=_frequencia(frequencia))[1:]
     previsoes = []
     for d in futuras:
         hist = np.array(valores, dtype=float)
@@ -279,6 +326,9 @@ def prever_serie(serie: pd.Series, horizonte=6, periodo=12, eventos=None,
             Xf, _, idxf = _features_serie(np.array(valores + [0.0]), todas_datas,
                                           periodo, eventos_set)
             prev = float(modelo.predict(Xf.iloc[[-1]])[0])
+        if not math.isfinite(prev):
+            raise SemML("A previsão explodiu para infinito (série explosiva): "
+                        "nenhuma previsão inventada; revise a escala da série.")
         q80 = bt["faixa"]["q80"] * abs(prev)
         q95 = bt["faixa"]["q95"] * abs(prev)
         previsoes.append({"data": d, "previsao": prev,
@@ -305,8 +355,19 @@ def classificar(df: pd.DataFrame, alvo: str, features: list[str],
     from sklearn.pipeline import Pipeline
     from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
+    if not 0.0 <= float(limiar) <= 1.0:
+        raise SemML("Limiar de classificação precisa estar entre 0 e 1.")
+    if float(custo_fp) < 0 or float(custo_fn) < 0:
+        raise SemML("Custo de falso positivo/negativo não pode ser negativo.")
+    if not features:
+        raise SemML("Classificação sem nenhuma variável explicativa declarada.")
     dados = df.dropna(subset=[alvo]).copy()
-    classes = sorted(dados[alvo].astype(str).unique())
+    # alvo numérico ordena como número (2 < 10); como texto, "10" < "2" e a
+    # classe positiva saía trocada
+    if pd.api.types.is_numeric_dtype(dados[alvo]):
+        classes = [str(c) for c in sorted(dados[alvo].unique())]
+    else:
+        classes = sorted(dados[alvo].astype(str).unique())
     if len(classes) != 2:
         raise SemML(f"Alvo '{alvo}' tem {len(classes)} classes; esta fase trata "
                     "classificação binária declarada (ex.: cancelou sim/não).")
@@ -316,6 +377,15 @@ def classificar(df: pd.DataFrame, alvo: str, features: list[str],
         raise SemML("Poucos exemplos de uma das classes (mínimo 20 de cada) "
                     "para validar com confiabilidade.")
     X = dados[features].copy()
+    # infinito vira vazio (imputado pela mediana); variável 100% vazia sai,
+    # senão o imputador derruba o pipeline com erro técnico cru
+    for c in X.columns:
+        if pd.api.types.is_numeric_dtype(X[c]):
+            X[c] = X[c].replace([np.inf, -np.inf], np.nan)
+    features = [c for c in features if X[c].notna().any()]
+    if not features:
+        raise SemML("Todas as variáveis explicativas estão vazias.")
+    X = X[features]
     num = [c for c in features if pd.api.types.is_numeric_dtype(X[c])]
     cat = [c for c in features if c not in num]
     pre = ColumnTransformer([
@@ -344,7 +414,14 @@ def classificar(df: pd.DataFrame, alvo: str, features: list[str],
                                random_state=SEED))])))
     # dobras: temporal se houver data (passado -> futuro), senão estratificada
     if coluna_data and coluna_data in dados:
-        ordem = np.argsort(pd.to_datetime(dados[coluna_data], errors="coerce").to_numpy())
+        datas_clf = pd.to_datetime(dados[coluna_data], errors="coerce")
+        if datas_clf.isna().all():
+            raise SemML(f"Coluna de data '{coluna_data}' sem nenhuma data válida "
+                        "para o backtest temporal.")
+        # linha sem data não tem lugar no tempo: fora do backtest temporal
+        # (antes o NaT caía no fim e virava "futuro" inventado)
+        validas = np.where(datas_clf.notna().to_numpy())[0]
+        ordem = validas[np.argsort(datas_clf.iloc[validas].to_numpy())]
         cortes = np.array_split(ordem, 5)
         dobras = [(np.concatenate(cortes[:i]), cortes[i]) for i in range(2, 5)]
         como = "backtest temporal (treina no passado, testa no futuro, 3 janelas)"
@@ -355,6 +432,8 @@ def classificar(df: pd.DataFrame, alvo: str, features: list[str],
     for nome, tipo, fabrica in candidatos:
         reais, probs = [], []
         for treino, teste in dobras:
+            if len(np.unique(y[treino])) < 2:
+                continue  # classe ainda não existia no passado (drift): janela inválida
             modelo = fabrica()
             if tipo == "baseline":
                 modelo.fit(np.zeros((len(treino), 1)), y[treino])
@@ -363,6 +442,10 @@ def classificar(df: pd.DataFrame, alvo: str, features: list[str],
                 modelo.fit(X.iloc[treino], y[treino])
                 prob = modelo.predict_proba(X.iloc[teste])[:, 1]
             reais.extend(y[teste]); probs.extend(prob)
+        if not reais or len(np.unique(reais)) < 2:
+            raise SemML("No backtest temporal, o passado não contém as duas "
+                        "classes (a classe positiva só aparece no fim): sem "
+                        "validação confiável, nenhum modelo publicado.")
         resultados[nome] = {"tipo": tipo, **metricas_classificacao(reais, probs, limiar)}
         resultados[nome]["_reais"], resultados[nome]["_probs"] = reais, probs
     base = resultados["Baseline: classe mais comum"]
@@ -405,17 +488,28 @@ def segmentar(df: pd.DataFrame, cliente: str, data: str, valor: str,
     from sklearn.metrics import adjusted_rand_score, silhouette_score
     from sklearn.preprocessing import StandardScaler
 
+    if int(grupos) < 2:
+        raise SemML("Segmentação precisa de pelo menos 2 grupos.")
+    grupos = int(grupos)
     dados = df.copy()
     dados[data] = pd.to_datetime(dados[data], errors="coerce")
     dados = dados.dropna(subset=[cliente, data, valor])
+    if not np.isfinite(pd.to_numeric(dados[valor], errors="coerce")).all():
+        raise SemML("Segmentação com valor infinito/vazio: corrija a fonte antes.")
     ref = pd.Timestamp(referencia) if referencia else dados[data].max()
+    if ref < dados[data].max():
+        raise SemML("Data de referência anterior à última compra: recência "
+                    "ficaria negativa. Use uma referência >= última data.")
     rfm = dados.groupby(cliente).agg(
         recencia=(data, lambda s: (ref - s.max()).days),
         frequencia=(data, "count"), monetario=(valor, "sum")).reset_index()
     if len(rfm) < grupos * 10:
         raise SemML(f"Só {len(rfm)} clientes: pouco para segmentar em {grupos} grupos.")
-    X = StandardScaler().fit_transform(
-        np.log1p(rfm[["recencia", "frequencia", "monetario"]].clip(lower=0)))
+    bruto = np.log1p(rfm[["recencia", "frequencia", "monetario"]].clip(lower=0))
+    if (bruto.nunique() <= 1).all():
+        raise SemML("Todos os clientes são idênticos em recência/frequência/valor: "
+                    "não há segmento para descobrir.")
+    X = StandardScaler().fit_transform(bruto)
     km = KMeans(n_clusters=grupos, n_init=10, random_state=SEED).fit(X)
     rfm["grupo"] = km.labels_
     rng = np.random.default_rng(SEED)
@@ -434,7 +528,8 @@ def segmentar(df: pd.DataFrame, cliente: str, data: str, valor: str,
     total = resumo["monetario_total"].sum() or 1
     resumo["participacao"] = resumo["monetario_total"] / total
     return {"rfm": rfm, "resumo": resumo, "grupos": grupos,
-            "silhueta": float(silhouette_score(X, km.labels_)),
+            "silhueta": float(silhouette_score(X, km.labels_))
+                        if len(np.unique(km.labels_)) > 1 else 0.0,
             "estabilidade_ari": float(np.mean(aris))}
 
 
@@ -446,12 +541,16 @@ def anomalias(serie: pd.Series, periodo=12, eventos=None, limiar_z=3.5) -> dict:
     """
     serie = serie.dropna().sort_index()
     valores = serie.to_numpy(dtype=float)
+    if not np.isfinite(valores).all():
+        raise SemML("Série de anomalias com valor infinito: corrija a fonte antes.")
     datas = pd.DatetimeIndex(serie.index)
     eventos_set = {pd.Timestamp(e).normalize() for e in (eventos or [])}
     esperado = np.array([valores[i - periodo] if i >= periodo else np.median(valores[:i + 1])
                          for i in range(len(valores))], dtype=float)
     residuo = valores - esperado
-    mad = np.median(np.abs(residuo - np.median(residuo))) or 1e-9
+    # piso de 1% do nível típico: série constante + pico dava z de bilhões
+    mad = max(np.median(np.abs(residuo - np.median(residuo))),
+              0.01 * np.median(np.abs(valores)), 1e-9)
     z = 0.6745 * (residuo - np.median(residuo)) / mad
     itens, falsos, avaliados = [], 0, 0
     for i, d in enumerate(datas):
@@ -477,27 +576,40 @@ def _sem_acento(texto: str) -> str:
 
 def analisar_texto(textos, dicionario: dict, rotulos=None) -> dict:
     """Temas e sentimento por dicionário declarativo auditável (sem API paga)."""
-    pos = [_sem_acento(p) for p in dicionario.get("positivo", [])]
-    neg = [_sem_acento(p) for p in dicionario.get("negativo", [])]
-    temas_cfg = {t: [_sem_acento(p) for p in palavras]
+    def _termos(lista):
+        # termo vazio casava com todo texto ("" está em qualquer string)
+        return [t for t in (_sem_acento(p).strip() for p in lista or []) if t]
+    pos, neg = _termos(dicionario.get("positivo")), _termos(dicionario.get("negativo"))
+    temas_cfg = {t: _termos(palavras)
                  for t, palavras in (dicionario.get("temas") or {}).items()}
+    negacoes = {"nao", "nunca", "nem", "sem", "jamais"}
+    def _conta(t, termos):
+        total = 0
+        for termo in termos:
+            # palavra inteira: "bom" não pode casar dentro de "bombom"
+            for m in re.finditer(r"(?<!\w)" + re.escape(termo) + r"(?!\w)", t):
+                antes = t[:m.start()].split()[-3:]
+                total += -1 if negacoes & set(antes) else 1
+        return total
     sentimentos, temas = [], Counter()
     for texto in textos:
         t = _sem_acento(texto)
-        pontos = sum(p in t for p in pos) - sum(p in t for p in neg)
+        pontos = _conta(t, pos) - _conta(t, neg)
         sentimentos.append("positivo" if pontos > 0 else
                            "negativo" if pontos < 0 else "neutro")
         for tema, palavras in temas_cfg.items():
-            if any(p in t for p in palavras):
+            if any(re.search(r"(?<!\w)" + re.escape(p) + r"(?!\w)", t)
+                   for p in palavras):
                 temas[tema] += 1
     resultado = {"n": len(sentimentos),
                  "sentimento": dict(Counter(sentimentos)),
                  "temas": dict(temas.most_common())}
     if rotulos is not None:
         rotulos = [str(r).lower() for r in rotulos]
-        acertos = sum(1 for a, b in zip(sentimentos, rotulos) if a == b)
-        resultado["acuracia_rotulada"] = acertos / len(rotulos) if rotulos else None
-        resultado["n_rotulados"] = len(rotulos)
+        pares = list(zip(sentimentos, rotulos))
+        acertos = sum(1 for a, b in pares if a == b)
+        resultado["acuracia_rotulada"] = acertos / len(pares) if pares else None
+        resultado["n_rotulados"] = len(pares)
     return resultado
 
 
@@ -521,7 +633,10 @@ def monitorar(previsto, realizado, mae_referencia=None, limiar_degradacao=1.5) -
         atual = np.histogram(p, bins=cortes)[0] / len(p)
         esperado = np.clip(esperado, 1e-4, None); atual = np.clip(atual, 1e-4, None)
         psi = float(np.sum((atual - esperado) * np.log(atual / esperado)))
-    degradou = bool(mae_referencia and m["mae"] > mae_referencia * limiar_degradacao)
+    if mae_referencia is not None and float(mae_referencia) < 0:
+        raise SemML("MAE de referência não pode ser negativo.")
+    degradou = bool(mae_referencia is not None
+                    and m["mae"] > float(mae_referencia) * limiar_degradacao)
     return {**m, "psi": psi, "degradou": degradou,
             "retreinar": bool(degradou or psi > 0.25),
             "leitura": ("Erro muito acima do backtest ou distribuição mudou: retreinar "
@@ -585,7 +700,7 @@ def executar(contexto: dict) -> dict:
             tmp = df[[col_data, col_valor]].copy()
             tmp[col_data] = pd.to_datetime(tmp[col_data], errors="coerce")
             tmp = tmp.dropna()
-            freq = cfg_serie.get("frequencia", "MS")
+            freq = _frequencia(cfg_serie.get("frequencia", "MS"))
             agg = cfg_serie.get("agregacao", "soma")
             serie = (tmp.set_index(col_data)[col_valor]
                      .groupby(pd.Grouper(freq=freq))
@@ -693,7 +808,7 @@ def executar(contexto: dict) -> dict:
             tmp = df[[col_data_anom, cfg_anom["valor"]]].copy()
             tmp[col_data_anom] = pd.to_datetime(tmp[col_data_anom], errors="coerce")
             serie = (tmp.dropna().set_index(col_data_anom)[cfg_anom["valor"]]
-                     .groupby(pd.Grouper(freq=cfg_anom.get("frequencia", "MS")))
+                     .groupby(pd.Grouper(freq=_frequencia(cfg_anom.get("frequencia", "MS"))))
                      .sum().dropna())
             secoes["anomalias"] = anomalias(
                 serie, periodo=int(cfg_anom.get("periodo", 12)),

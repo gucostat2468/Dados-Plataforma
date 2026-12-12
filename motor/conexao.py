@@ -3,7 +3,6 @@ import re
 from contextlib import contextmanager
 from pathlib import Path
 
-import yaml
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
@@ -23,7 +22,8 @@ def carregar_config_bancos(caminho: Path = Path("config/bancos.yaml")) -> dict:
     load_dotenv()
     if not caminho.exists():
         raise FileNotFoundError(f"Arquivo de configuração não encontrado: {caminho}")
-    dados = yaml.safe_load(caminho.read_text(encoding="utf-8")) or {}
+    from motor_lake.yaml_seguro import carregar_yaml
+    dados = carregar_yaml(caminho, padrao={})
     bancos = dados.get("bancos") or {}
     from motor_lake.validacao_config import garantir, validar_bancos
     garantir(str(caminho), validar_bancos(bancos))
@@ -38,10 +38,28 @@ def _criar_engine(cfg_banco: dict, chave_env: str, legado: str | None = None) ->
             f"Variável de ambiente '{env_var}' não definida. "
             f"Copie .env.example para .env e informe a URL do PostgreSQL."
         )
+    # URL "crua" do banco (como nos exemplos da documentação) completa o
+    # driver que o projeto instala: postgresql:// cairia no psycopg (v3),
+    # que não vem nas dependências, e quebrava com ModuleNotFoundError cru.
+    url = str(url)
+    for cru, com_driver in (("postgresql://", "postgresql+psycopg2://"),
+                            ("postgres://", "postgresql+psycopg2://"),
+                            ("mysql://", "mysql+pymysql://"),
+                            ("mariadb://", "mysql+pymysql://")):
+        if url.startswith(cru):
+            url = com_driver + url[len(cru):]
+            break
     kwargs = {"pool_pre_ping": True, "future": True}
-    if not str(url).startswith("sqlite"):
+    if not url.startswith("sqlite"):
         kwargs.update(pool_size=2, max_overflow=2)
-    return create_engine(url, **kwargs)
+    try:
+        return create_engine(url, **kwargs)
+    except ModuleNotFoundError as erro:
+        raise ValueError(
+            f"Driver do banco não instalado ({erro.name}). Instale as "
+            "dependências do projeto (pip install -r requirements.txt; "
+            "fontes opcionais em requirements-fontes.txt) e rode de novo."
+        ) from erro
 
 
 def criar_engine_banco(cfg_banco: dict) -> Engine:

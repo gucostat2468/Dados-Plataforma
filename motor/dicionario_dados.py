@@ -204,7 +204,7 @@ def _escrever_html(cat: dict, dest: Path) -> Path:
     linhas_tab = "".join(
         f"<tr>"
         f"<td><strong>{html.escape(t['tabela'])}</strong></td>"
-        f"<td><span class='badge badge-{t['tipo'].lower()}'>{t['tipo']}</span></td>"
+        f"<td><span class='badge badge-{html.escape(str(t['tipo']).lower(), quote=True)}'>{html.escape(str(t['tipo']))}</span></td>"
         f"<td class='num'>{t['linhas']:,}</td>".replace(",", ".")
         + f"<td class='num'>{t['qtd_colunas']}</td>"
         f"<td><code>{html.escape(t['pk'])}</code></td>"
@@ -216,7 +216,7 @@ def _escrever_html(cat: dict, dest: Path) -> Path:
     )
 
     linhas_col = "".join(
-        f"<tr class='col-row' data-tab='{html.escape(c['tabela'])}' data-papel='{html.escape(c['papel'])}'>"
+        f'<tr class="col-row" data-tab="{html.escape(c["tabela"], quote=True)}" data-papel="{html.escape(c["papel"], quote=True)}">'
         f"<td><strong>{html.escape(c['tabela'])}</strong></td>"
         f"<td><code>{html.escape(c['coluna'])}</code></td>"
         f"<td><span class='badge badge-papel'>{html.escape(c['papel'])}</span></td>"
@@ -250,7 +250,7 @@ def _escrever_html(cat: dict, dest: Path) -> Path:
           </table>
         </section>"""
 
-    opts_tab = "".join(f"<option value='{html.escape(t['tabela'])}'>{html.escape(t['tabela'])} ({t['tipo']})</option>" for t in cat["tabelas"])
+    opts_tab = "".join(f'<option value="{html.escape(t["tabela"], quote=True)}">{html.escape(t["tabela"])} ({html.escape(str(t["tipo"]))})</option>' for t in cat["tabelas"])
 
     doc = f"""<!DOCTYPE html>
 <html lang="pt-BR">
@@ -282,7 +282,7 @@ def _escrever_html(cat: dict, dest: Path) -> Path:
 <body>
   <header>
     <h1>📖 Dicionário de Dados — {html.escape(cat['banco'])}</h1>
-    <div class="meta">Gerado em {cat['gerado_em']} · {len(cat['tabelas'])} tabelas Gold · {len(cat['colunas'])} colunas documentadas · {len(cat['relacionamentos'])} relacionamentos</div>
+    <div class="meta">Gerado em {html.escape(str(cat['gerado_em']))} · {len(cat['tabelas'])} tabelas Gold · {len(cat['colunas'])} colunas documentadas · {len(cat['relacionamentos'])} relacionamentos</div>
   </header>
 
   <section>
@@ -335,6 +335,19 @@ def _escrever_html(cat: dict, dest: Path) -> Path:
     return dest
 
 
+def _impressao(ws, titulo):
+    """Mesmo padrão dos demais relatórios: A4 paisagem, cabe na largura, rodapé."""
+    ws.hide_gridlines(2)
+    ws.set_landscape()
+    ws.set_paper(9)  # A4
+    ws.fit_to_pages(1, 0)
+    ws.set_margins(0.35, 0.35, 0.5, 0.5)
+    ws.repeat_rows(0, 3)
+    ws.set_header(f"&L&\"Calibri,Bold\"&10&K1F3864{titulo}")
+    ws.set_footer("&L&\"Calibri\"&9&K595959Plataforma de Dados"
+                  "&C&\"Calibri\"&9&K595959Dicionário de dados"
+                  "&R&\"Calibri\"&9&K595959Página &P de &N")
+
 def _escrever_excel(cat: dict, dest: Path) -> Path | None:
     try:
         import xlsxwriter
@@ -353,7 +366,7 @@ def _escrever_excel(cat: dict, dest: Path) -> Path | None:
 
     # Aba 1: Tabelas
     ws1 = wb.add_worksheet("1. Tabelas")
-    ws1.hide_gridlines(2)
+    _impressao(ws1, "Dicionário de dados — Tabelas")
     ws1.merge_range("A1:H1", f"DICIONÁRIO DE DADOS — {cat['banco']}", f_tit)
     ws1.set_row(0, 30)
     ws1.merge_range("A2:H2", f"Gerado em {cat['gerado_em']} · Camada Gold (PostgreSQL + Parquet Power BI)", f_sub)
@@ -379,7 +392,7 @@ def _escrever_excel(cat: dict, dest: Path) -> Path | None:
 
     # Aba 2: Colunas
     ws2 = wb.add_worksheet("2. Colunas")
-    ws2.hide_gridlines(2)
+    _impressao(ws2, "Dicionário de dados — Colunas")
     ws2.merge_range("A1:F1", f"CATÁLOGO DE COLUNAS — {cat['banco']}", f_tit)
     ws2.set_row(0, 30)
     ws2.merge_range("A2:F2", "Use os filtros no cabeçalho para pesquisar por tabela, papel (PK/FK/Métrica) ou tipo.", f_sub)
@@ -403,7 +416,7 @@ def _escrever_excel(cat: dict, dest: Path) -> Path | None:
 
     # Aba 3: Relacionamentos & LGPD
     ws3 = wb.add_worksheet("3. Relacionamentos & LGPD")
-    ws3.hide_gridlines(2)
+    _impressao(ws3, "Dicionário de dados — Relacionamentos e LGPD")
     ws3.merge_range("A1:D1", f"RELACIONAMENTOS & LGPD — {cat['banco']}", f_tit)
     ws3.set_row(0, 30)
     for j, h_t in enumerate(["Tabela.coluna de origem", "Tabela.coluna relacionada", "Tipo de relação", "Sem correspondência"]):

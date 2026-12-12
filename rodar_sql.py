@@ -70,6 +70,36 @@ def imprimir_plano(nome_banco: str, infos: list, drift: list[dict]) -> None:
         print("\n  ✅ Sem alterações inesperadas de schema (Schema Drift = 0).")
 
 
+def chave_da_trava(banco_destino: str, schema_silver: str, schema_gold: str) -> str:
+    """A trava protege os SCHEMAS publicados, não o nome do banco na config.
+
+    Dois bancos configurados com nomes diferentes apontando para o mesmo
+    destino e os mesmos schemas silver/gold publicavam ao mesmo tempo e um
+    sobrescrevia o Gold do outro (o manifesto de cada pasta apontando para
+    dados do vizinho). Quem compartilha schema compartilha a trava.
+    """
+    return f"esteira_sql:{banco_destino}:{schema_silver}:{schema_gold}"
+
+
+def limpar_staging_orfao(destino, schema_silver: str, schema_gold: str) -> list[str]:
+    """Remove schemas de staging de rodadas mortas (kill/queda) destes schemas.
+
+    Só é seguro sob a trava dos schemas: outra rodada viva com os mesmos
+    schemas estaria barrada nela. Sem isto, cada rodada morta deixava uma
+    cópia inteira dos dados num schema *_stg_* esquecido no destino.
+    """
+    removidos = []
+    with destino.begin() as conn:
+        for base in (schema_silver, schema_gold):
+            orfaos = conn.execute(text(
+                "SELECT nspname FROM pg_namespace WHERE nspname LIKE :padrao ESCAPE '\\'"
+            ), {"padrao": base.replace("_", r"\_") + r"\_stg\_%"}).scalars().all()
+            for nome in orfaos:
+                conn.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{nome}" CASCADE')
+                removidos.append(nome)
+    return removidos
+
+
 def _gravar_status_snapshot(pasta: Path, run_id: str, estado: str, erro: Exception | None = None) -> None:
     pasta.mkdir(parents=True, exist_ok=True)
     conteudo = {"run_id": run_id, "estado": estado,
@@ -124,7 +154,9 @@ def main() -> None:
                 raise SystemExit(f"Papel inválido para {info.nome}: use FATO ou DIM.")
             info.papel_sugerido = papel
     lacunas_semanticas = validar_contrato_semantico(infos, cfg_banco)
-    root_dl = Path("datalake_sql")
+    # a pasta do lake pode ser configurada: o drift tem de olhar o manifesto
+    # onde a rodada anterior publicou, não sempre em datalake_sql/
+    root_dl = Path(cfg_banco.get("pasta_datalake") or os.getenv("DATALAKE_SQL_PASTA") or "datalake_sql")
     drift = detectar_schema_drift(infos, root_dl / args.banco / "02_gold" / "_manifesto.json")
 
     if args.plano:
@@ -173,7 +205,7 @@ def main() -> None:
 
     print(f"🚀 ESTEIRA SQL ISOLADA — '{args.banco}' ({len(infos)} tabela(s)); origem somente leitura; destino separado")
     lock_conn = destino.connect()
-    lock_key = f"esteira_sql:{destino.url.database}:{args.banco}"
+    lock_key = chave_da_trava(destino.url.database, schema_sil, schema_gold)
     lock_adquirido = bool(lock_conn.execute(
         text("SELECT pg_try_advisory_lock(hashtext(:chave))"), {"chave": lock_key}
     ).scalar())
@@ -181,10 +213,16 @@ def main() -> None:
         lock_conn.close()
         destino.dispose()
         origem.dispose()
-        raise SystemExit(f"Ja existe uma execucao da esteira para '{args.banco}' neste banco de destino.")
+        raise SystemExit(
+            f"Ja existe uma execucao da esteira publicando nos schemas "
+            f"'{schema_sil}'/'{schema_gold}' deste banco de destino "
+            f"(banco '{args.banco}' ou outro com os mesmos schemas).")
     commit_publicado = False
     captura_completa = False
     try:
+        orfaos = limpar_staging_orfao(destino, schema_sil, schema_gold)
+        if orfaos:
+            print(f"   Limpeza: {len(orfaos)} schema(s) de staging de rodada morta removido(s).")
         captura = capturar_snapshot_bronze(
             origem, destino, infos, schema_orig, schema_snapshot, bronze_dir,
             tamanho_lote=int(cfg_banco.get("tamanho_lote_extracao", 10_000)),
@@ -249,6 +287,19 @@ def main() -> None:
             args.banco, infos, resumos_silver, gold_info, report_tmp, incluir_excel=False
         )
 
+        # A trava é da sessão: se a conexão dela caiu no meio (rede, servidor
+        # reiniciado), o PostgreSQL soltou a trava em silêncio e outra rodada
+        # pode ter entrado. Reconfirmar antes de publicar: na mesma sessão o
+        # try_lock é reentrante e devolve True; se outra sessão pegou, devolve
+        # False e esta rodada para sem sobrescrever a outra.
+        if not bool(lock_conn.execute(
+                text("SELECT pg_try_advisory_lock(hashtext(:chave))"),
+                {"chave": lock_key}).scalar()):
+            raise RuntimeError(
+                "A trava da esteira foi perdida no meio da rodada (conexão com "
+                "o destino caiu?) e outra execução assumiu os schemas. Nada "
+                "foi publicado por esta rodada; rode de novo quando a outra "
+                "terminar.")
         # A fonte só foi lida. Schemas e arquivos trocam juntos com rollback em caso de erro.
         pasta_silver = raiz_banco / "01_silver"
         gold_dir.mkdir(parents=True, exist_ok=True)
@@ -340,4 +391,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, FileNotFoundError) as erro:
+        # Ex.: variável do .env faltando — mensagem simples, sem traceback.
+        raise SystemExit(f"❌ {erro}") from erro

@@ -80,9 +80,10 @@ ml:
 ```
 
 Vale para as duas esteiras: planilha e SQL/fontes (PostgreSQL, MySQL,
-SQLite, MongoDB, Databricks) alimentam o mesmo motor. Instale a dependência
-só se for usar: `pip install -r requirements-ml.txt` (scikit-learn). Sem
-ela, o resto da plataforma funciona e a aba avisa.
+SQLite, MongoDB, Databricks) alimentam o mesmo motor. O scikit-learn já
+vem no `requirements.txt`; numa instalação mínima, ele está isolado em
+`pip install -r requirements-ml.txt`. Sem ele, o resto da plataforma
+funciona e a aba avisa.
 
 ## Como ler a aba 12
 

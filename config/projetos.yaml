@@ -70,12 +70,35 @@
 #   medidas: soma | media | minimo | maximo | contagem | distintos | percentual
 #   formato: moeda | percentual | inteiro | decimal
 #
+# REGIONAL (opcional, no nível do projeto): projeto em outro país/idioma
+#   regional: {idioma: en, moeda: USD, formato_data: MDY}   # ou es/EUR/DMY
+#   formato_data MDY lê 01/02/2024 como 2 de janeiro (padrão US); sem declarar,
+#   vale dia/mês. Coluna específica pode declarar formato_data próprio.
+#   eventos: {feriados_pais: US} soma o calendário nacional (BR/US/ES).
+#
 # FONTES (opcional, no nível do projeto): sistemas que a esteira busca sozinha
 #   fontes: {<nome>: {tipo: banco, url: sqlite:///arquivo.db | conexao: NOME_NO_ENV, consulta: SELECT ...}}
 #           {<nome>: {tipo: api, url: https://..., lista: dados.itens, token_env: NOME_NO_ENV}}
 #   modo: foto (padrão: só a extração mais recente vale) | acumular (todas valem)
 #   a tabela que lê a fonte usa  fonte: <nome>  no lugar de 'arquivos'
-#   senha NUNCA aqui: vai no .env
+#   senha NUNCA aqui: vai no .env (conexao: PG lê PG_HOST/PG_PORT/PG_DB/PG_USER/PG_PASSWORD,
+#   ou a variável PG com a URL inteira; token_env vira Authorization: Bearer)
+#   API paginada: paginacao: {parametro_pagina: pagina, parametro_tamanho: tamanho, tamanho: 500}
+#                 ou paginacao: {campo_proxima: proxima} (cabeçalho Link rel="next" é seguido sozinho)
+#                 ou cursor opaco: paginacao: {parametro_cursor: after, campo_cursor: page_info.end_cursor,
+#                                              campo_tem_proxima: page_info.has_next_page}
+#   API GraphQL (só query; mutation é recusada): graphql: {consulta: "query($after: String) { ... }",
+#                 variaveis: {loja: 1}, campo_no: node} + lista: data.vendas.edges e paginacao:
+#                 {variavel_cursor: after, variavel_tamanho: first, tamanho: 100,
+#                  campo_cursor: data.vendas.pageInfo.endCursor,
+#                  campo_tem_proxima: data.vendas.pageInfo.hasNextPage}
+#                 Erro parcial (data + errors) recusa por padrão; aceitar_erros_parciais: true aceita contando.
+#   API com OAuth (token que expira): oauth: {url_token: https://..., client_id_env: X_ID,
+#                 client_secret_env: X_SECRET} (+ refresh_token_env: X_REFRESH se for esse o grant;
+#                 escopo: opcional). O token renova sozinho, inclusive se vencer no meio das páginas.
+#   chave_registro: id (ou [coluna1, coluna2]) deduplica registro repetido entre páginas sobrepostas
+#   timeout_segundos e tentativas (retry em 429/5xx) são opcionais nas duas fontes
+#   fonte fora do ar NÃO publica com foto velha: a rodada para nomeando a fonte
 # limite_orfas_pct (no fato): % de linhas cuja chave não acha a dimensão (ex.: cliente do SAC
 #   fora do cadastro) aceitas sem bloquear a publicação; elas ficam como "Não informado"
 #

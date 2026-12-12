@@ -103,8 +103,13 @@ def auditar_sql_silver_vs_gold(
                                   "encontrado": ", ".join(chaves) or "chave não declarada",
                                   "diferenca": "n/a", "ok": False})
             else:
+                # '=' e não 'IS NOT DISTINCT FROM': o PostgreSQL só resolve
+                # o segundo com nested loop (300 mil linhas = minutos de
+                # varredura quadrática na auditoria). Chave nula já reprova
+                # na checagem de nulos acima e, com '=', também conta como
+                # ausente dos dois lados — nada passa em silêncio.
                 predicado = " AND ".join(
-                    f"s.{quote_ident(k_sil)} IS NOT DISTINCT FROM g.{quote_ident(k_gold)}"
+                    f"s.{quote_ident(k_sil)} = g.{quote_ident(k_gold)}"
                     for k_sil, k_gold in zip(chave_silver, chave_gold)
                 )
                 lado_chaves = [("Silver", sil_fqn, chave_silver), ("Gold", gol_fqn, chave_gold)]

@@ -26,6 +26,11 @@ import pandas as pd
 from motor_lake.machine_learning import SEED, VERSAO_PROTOCOLO
 
 NOME_ARQUIVO = "registro_modelos.jsonl"
+# formato do registro; leitor normaliza o antigo (sem tipo_registro,
+# 'executado_em', métrica em texto) em memória, sem reescrever o
+# JSONL — antes, experimento antigo sumia do panorama (e derrubava a
+# leitura com KeyError quando era o único registro)
+VERSAO_FORMATO_REGISTRO = 1
 HIPERPARAMETROS = {
     "Regressão linear (tendência + sazonalidade + lags)": "Ridge alpha=1.0, variáveis padronizadas",
     "Regressão logística": "LogisticRegression max_iter=1000, variáveis padronizadas/one-hot",
@@ -67,7 +72,8 @@ def montar_experimentos(secoes: dict, contexto: dict) -> list[dict]:
     cfg_ml = (contexto.get("projeto") or {}).get("ml") or {}
     hash_cfg = _hash_json(cfg_ml)
     revisao_dias = int(cfg_ml.get("revisao_dias", 30))
-    base = {"projeto": projeto, "executado_em_utc": agora.isoformat(),
+    base = {"versao_formato": VERSAO_FORMATO_REGISTRO,
+            "projeto": projeto, "executado_em_utc": agora.isoformat(),
             "seed": SEED, "protocolo": VERSAO_PROTOCOLO,
             "hash_configuracao": hash_cfg,
             "proxima_revisao": (agora + timedelta(days=revisao_dias)).date().isoformat()}
@@ -160,10 +166,45 @@ def gravar_registro(caminho, registros: list[dict]) -> Path:
     """Acrescenta ao JSONL. Nunca sobrescreve o passado."""
     caminho = Path(caminho)
     caminho.parent.mkdir(parents=True, exist_ok=True)
+    prefixo = ""
+    if caminho.exists() and caminho.stat().st_size:
+        with caminho.open("rb") as arquivo:
+            arquivo.seek(-1, 2)
+            prefixo = "" if arquivo.read() == b"\n" else "\n"
     with caminho.open("a", encoding="utf-8") as arquivo:
-        for registro in registros:
-            arquivo.write(json.dumps(registro, ensure_ascii=False, default=str) + "\n")
+        for i, registro in enumerate(registros):
+            arquivo.write((prefixo if i == 0 else "")
+                          + json.dumps(registro, ensure_ascii=False,
+                                       default=str) + "\n")
     return caminho
+
+
+def _normalizar_registro(registro) -> dict | None:
+    """Experimento de formato antigo -> formato atual, só em memória."""
+    if not isinstance(registro, dict):
+        return None
+    metricas = registro.get("metricas")
+    if isinstance(metricas, dict):
+        convertidas = {}
+        for chave, valor in metricas.items():
+            if isinstance(valor, str):
+                try:
+                    valor = float(valor.replace(",", "."))
+                except ValueError:
+                    pass
+            convertidas[chave] = valor
+        metricas = convertidas
+    return {**registro,
+            "versao_formato": registro.get("versao_formato", 0),
+            # antigo não tinha tipo: experimento é o que tem modelo/tarefa
+            "tipo_registro": registro.get("tipo_registro")
+            or ("experimento" if registro.get("modelo")
+                or registro.get("tarefa") else None),
+            "executado_em_utc": registro.get("executado_em_utc")
+            or registro.get("executado_em") or registro.get("quando"),
+            "metricas": metricas if isinstance(metricas, dict) else {},
+            "dados": registro.get("dados")
+            if isinstance(registro.get("dados"), dict) else {}}
 
 
 def ler_registro(caminho) -> list[dict]:
@@ -171,13 +212,16 @@ def ler_registro(caminho) -> list[dict]:
     if not caminho.exists():
         return []
     registros = []
-    for linha in caminho.read_text(encoding="utf-8").splitlines():
+    for linha in caminho.read_text(encoding="utf-8",
+                                   errors="replace").splitlines():
         linha = linha.strip()
         if linha:
             try:
-                registros.append(json.loads(linha))
+                normalizado = _normalizar_registro(json.loads(linha))
             except json.JSONDecodeError:
                 continue  # linha corrompida não derruba o panorama
+            if normalizado is not None:
+                registros.append(normalizado)
     return registros
 
 
@@ -224,6 +268,8 @@ def panorama(registros: list[dict], projeto: str | None = None) -> pd.DataFrame:
             "Próxima revisão": r.get("proxima_revisao"),
             "Motivo da decisão": r.get("motivo"),
         })
+    if not linhas:
+        return pd.DataFrame()
     return pd.DataFrame(linhas).sort_values(["Tarefa", "Status", "Modelo"],
                                             ascending=[True, True, True]).reset_index(drop=True)
 

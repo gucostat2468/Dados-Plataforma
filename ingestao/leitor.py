@@ -34,9 +34,34 @@ class ArquivoIlegivel(Exception):
 
 @dataclass
 class PlanilhaLida:
+    """Leitura de uma fonte. Os dados vivem no DataFrame (``df``); ``linhas``
+    (lista de dicts) só é montada se alguém pedir — em arquivo de milhões de
+    linhas, dict por linha custava ~800 MB e segundos à toa, porque a
+    esteira consome o DataFrame direto."""
     colunas: list[str]
-    linhas: list[dict]
     metadados: dict = field(default_factory=dict)
+    df: object = None
+    cabecalho_linha: int = 1
+    _linhas: list | None = field(default=None, repr=False)
+
+    @property
+    def linhas(self) -> list[dict]:
+        if self._linhas is None:
+            if self.df is None or not len(self.df):
+                self._linhas = []
+            else:
+                cols = list(self.df.columns)
+                self._linhas = [
+                    {"linha_origem": int(idx) + self.cabecalho_linha + 1,
+                     "dados": dict(zip(cols, row))}
+                    for idx, row in zip(
+                        self.df.index,
+                        self.df.itertuples(index=False, name=None))]
+        return self._linhas
+
+    @linhas.setter
+    def linhas(self, valor):
+        self._linhas = valor
 
 
 def _hash_arquivo(p: Path) -> str:
@@ -45,6 +70,25 @@ def _hash_arquivo(p: Path) -> str:
         for bloco in iter(lambda: fh.read(1 << 20), b""):
             h.update(bloco)
     return h.hexdigest()
+
+
+def _codificacao_forcada(inicio: bytes):
+    """BOM manda; sem BOM, o padrão de bytes NUL denuncia UTF-16/32
+    (exportação sem BOM virava lixo silencioso cheio de \x00)."""
+    if inicio.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return "utf-32"
+    if inicio.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16"
+    amostra = inicio[:4096]
+    if len(amostra) >= 8:
+        pares = amostra[0::2]; impares = amostra[1::2]
+        nulos_par = pares.count(0) / max(len(pares), 1)
+        nulos_impar = impares.count(0) / max(len(impares), 1)
+        if nulos_impar > 0.3 and nulos_par < 0.05:
+            return "utf-16-le"
+        if nulos_par > 0.3 and nulos_impar < 0.05:
+            return "utf-16-be"
+    return None
 
 
 def _ler_csv(p: Path, cabecalho_linha: int):
@@ -56,42 +100,37 @@ def _ler_csv(p: Path, cabecalho_linha: int):
     # Exportação "Unicode" do Excel vem em UTF-16/32 com BOM: sem detectar,
     # o arquivo vira lixo silencioso em cp1252. BOM manda na codificação.
     with p.open("rb") as fh:
-        inicio = fh.read(4)
-    forcada = None
-    if inicio.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
-        forcada = "utf-32"
-    elif inicio.startswith((b"\xff\xfe", b"\xfe\xff")):
-        forcada = "utf-16"
-    # Aspas truncadas: se o separador que aparece no cabeçalho tem aspas
-    # abertas sem fechar, é arquivo truncado — não vale "ler" com outro
-    # separador e entregar uma coluna só de lixo em silêncio.
+        inicio = fh.read(4096)
+    forcada = _codificacao_forcada(inicio)
     import csv as _csv
+    # separadores presentes no cabeçalho: se a amostra com um deles morre
+    # em "EOF inside string", é aspas truncada — não vale trocar de
+    # separador e entregar uma coluna só de lixo em silêncio
+    cabecalho_txt = ""
     for enc_tentativa in ((forcada,) if forcada else ("utf-8-sig", "cp1252")):
         try:
             with p.open(encoding=enc_tentativa, newline="") as fh:
                 linhas_cab = [next(fh, "") for _ in range(cabecalho_linha)]
-            cabecalho = linhas_cab[-1] if linhas_cab else ""
-            for sep in SEPARADORES:
-                if sep not in cabecalho:
-                    continue
-                with p.open(encoding=enc_tentativa, newline="") as fh:
-                    for _ in _csv.reader(fh, delimiter=sep, strict=True):
-                        pass
+            cabecalho_txt = linhas_cab[-1] if linhas_cab else ""
             break
-        except _csv.Error as erro:
-            raise ArquivoIlegivel(
-                f"{p.name}: aspas abertas sem fechar (arquivo truncado ou "
-                f"corrompido: {erro}). Reexporte da origem e rode de novo.") from erro
         except (UnicodeDecodeError, LookupError):
             continue
     melhor = None  # (pontos, enc, sep)
     for enc in ((forcada,) if forcada else CODIFICACOES):
         for sep in SEPARADORES:
             try:
-                cand = pd.read_csv(p, sep=sep, encoding=enc,
-                                   header=cabecalho_linha - 1, dtype=object,
-                                   nrows=2000)
-            except Exception:  # noqa: BLE001, S112 - tenta as demais combinações
+                import warnings as _warnings
+                with _warnings.catch_warnings():
+                    _warnings.simplefilter("ignore")
+                    cand = pd.read_csv(p, sep=sep, encoding=enc,
+                                       header=cabecalho_linha - 1, dtype=object,
+                                       nrows=2000, index_col=False)
+            except Exception as erro:  # noqa: BLE001 - tenta as demais combinações
+                if sep in cabecalho_txt and "EOF inside string" in str(erro):
+                    raise ArquivoIlegivel(
+                        f"{p.name}: aspas abertas sem fechar (arquivo truncado "
+                        "ou corrompido). Reexporte da origem e rode de novo."
+                    ) from erro
                 continue
             if len(cand.columns) == 0:
                 continue
@@ -104,8 +143,43 @@ def _ler_csv(p: Path, cabecalho_linha: int):
             f"não consegui ler {p.name}: vazio ou em codificação/separador "
             "que não reconheço. Confira se o arquivo tem cabeçalho e dados.")
     _, enc, sep = melhor
+    # Varredura estrita única: aspas truncadas, linha com campo a mais que
+    # o cabeçalho (o pandas deslocaria as colunas em silêncio) e a linha
+    # FÍSICA de cada registro (quebra dentro de aspas/linha em branco não
+    # pode desalinhar a rastreabilidade _linha).
+    inicios, contagens = [], []
+    try:
+        with p.open(encoding=enc, newline="") as fh:
+            leitor = _csv.reader(fh, delimiter=sep, strict=True)
+            anterior = 0
+            for registro in leitor:
+                inicios.append(anterior + 1)
+                contagens.append(len(registro))
+                anterior = leitor.line_num
+    except _csv.Error as erro:
+        raise ArquivoIlegivel(
+            f"{p.name}: aspas abertas sem fechar (arquivo truncado ou "
+            f"corrompido: {erro}). Reexporte da origem e rode de novo.") from erro
+    except UnicodeDecodeError as erro:
+        raise ArquivoIlegivel(
+            f"{p.name}: trecho do arquivo não é {enc} válido (linha "
+            f"{anterior + 1} em diante). Reexporte da origem em UTF-8.") from erro
+    if len(contagens) >= cabecalho_linha:
+        campos_cab = contagens[cabecalho_linha - 1]
+        for pos in range(cabecalho_linha, len(contagens)):
+            if contagens[pos] > campos_cab:
+                raise ArquivoIlegivel(
+                    f"{p.name}: linha {inicios[pos]} tem {contagens[pos]} campos, "
+                    f"mas o cabeçalho tem {campos_cab} (separador '{sep}' sobrando "
+                    "ou aspas faltando num texto). Corrija essa linha na origem.")
     df = pd.read_csv(p, sep=sep, encoding=enc,
-                     header=cabecalho_linha - 1, dtype=object)
+                     header=cabecalho_linha - 1, dtype=object,
+                     index_col=False, skip_blank_lines=False)
+    dados = list(range(cabecalho_linha, len(contagens)))
+    if len(dados) == len(df):
+        df.index = [inicios[pos] - cabecalho_linha - 1 for pos in dados]
+        # linha em branco de verdade (registro vazio) não é dado
+        df = df[[contagens[pos] > 0 for pos in dados]]
     return df, {"codificacao": enc, "separador": sep}
 
 
@@ -128,22 +202,67 @@ def _extrair_lista(raw, lista):
     return raw
 
 
+def _texto_do_arquivo(p: Path) -> tuple[str, str]:
+    """Texto do arquivo: UTF-8 (com ou sem BOM) ou cp1252 (exportação BR).
+
+    JSON/NDJSON de sistema brasileiro antigo vem em cp1252 com acento;
+    recusar com erro de codec cru era defeito — o CSV já aceitava.
+    """
+    dados = p.read_bytes()
+    forcada = _codificacao_forcada(dados[:4096])
+    for enc in ((forcada,) if forcada else ("utf-8-sig", "cp1252")):
+        try:
+            return dados.decode(enc), enc
+        except UnicodeDecodeError:
+            continue
+    raise ArquivoIlegivel(
+        f"{p.name}: não reconheci a codificação do texto (nem UTF-8 nem "
+        "Windows-1252). Reexporte da origem em UTF-8 e rode de novo.")
+
+
 def _ler_json(p: Path, lista):
+    texto, enc = _texto_do_arquivo(p)
     if p.suffix.lower() in (".jsonl", ".ndjson"):
-        registros = []
-        for numero, linha in enumerate(
-                p.read_text(encoding="utf-8-sig").splitlines(), start=1):
+        registros, numeros = [], []
+        for numero, linha in enumerate(texto.splitlines(), start=1):
             if not linha.strip():
                 continue
             try:
                 registros.append(json.loads(linha))
+                numeros.append(numero - 2)  # linha_origem = índice + 2
             except json.JSONDecodeError as erro:
                 raise ArquivoIlegivel(
                     f"{p.name}: linha {numero} não é JSON válido ({erro.msg}). "
                     "Corrija essa linha na origem e rode de novo.") from erro
-        return pd.DataFrame(registros), {"formato_json": "ndjson"}
-    raw = json.loads(p.read_text(encoding="utf-8-sig"))
-    return pd.DataFrame(_extrair_lista(raw, lista)), {"formato_json": "json"}
+        df = pd.DataFrame(registros)
+        if len(df) == len(numeros):
+            df.index = numeros
+        return df, {"formato_json": "ndjson", "codificacao": enc}
+    try:
+        raw = json.loads(texto)
+    except json.JSONDecodeError as erro:
+        raise ArquivoIlegivel(
+            f"{p.name}: não é JSON válido (linha {erro.lineno}, coluna "
+            f"{erro.colno}: {erro.msg}). Confira se o arquivo foi exportado "
+            "inteiro da origem e rode de novo.") from erro
+    return pd.DataFrame(_extrair_lista(raw, lista)), {"formato_json": "json",
+                                                      "codificacao": enc}
+
+
+def _detalhe_limpo(erro: Exception, limite: int = 160) -> str:
+    """Detalhe técnico curto e imprimível (nunca despeja binário/gigante)."""
+    texto = "".join(c if c.isprintable() else "�" for c in str(erro))
+    texto = " ".join(texto.split())
+    return texto[:limite] + ("…" if len(texto) > limite else "")
+
+
+def _mensagem_ilegivel(p: Path, ext: str, erro: Exception) -> str:
+    """Erro de leitura em linguagem simples, com o detalhe técnico resumido."""
+    formato = ext.lstrip(".").upper() or "desconhecido"
+    return (f"não consegui ler {p.name}: o arquivo parece corrompido ou não "
+            f"é um {formato} válido ({type(erro).__name__}: "
+            f"{_detalhe_limpo(erro)}). Confira se a exportação da origem "
+            "terminou e se a extensão combina com o conteúdo, e rode de novo.")
 
 
 def _remover_linhas_total(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
@@ -171,10 +290,10 @@ def ler_planilha(caminho, aba=0, cabecalho_linha=1, remover_linha_total=False,
         if cabecalho_linha < 1:
             raise ArquivoIlegivel("cabecalho_linha precisa ser 1 ou maior")
         metadados["cabecalho_linha"] = cabecalho_linha
-        if ext in (".xlsx", ".xlsm", ".xls"):
+        if ext in (".xlsx", ".xlsm", ".xls", ".xltx", ".xltm"):
             df = pd.read_excel(p, sheet_name=aba, header=cabecalho_linha - 1, dtype=object)
             metadados["aba"] = aba
-            if ext in (".xlsx", ".xlsm"):
+            if ext in (".xlsx", ".xlsm", ".xltx", ".xltm"):
                 # Fórmula sem valor calculado (arquivo nunca aberto no Excel)
                 # e célula de erro (#DIV/0!) chegam como vazio: contar para
                 # o relatório avisar, em vez de o número sumir em silêncio.
@@ -182,6 +301,8 @@ def ler_planilha(caminho, aba=0, cabecalho_linha=1, remover_linha_total=False,
                     from openpyxl import load_workbook
                     wb = load_workbook(p, data_only=False, read_only=True)
                     ws = wb[aba] if isinstance(aba, str) else wb.worksheets[aba]
+                    if ws.sheet_state != "visible":
+                        metadados["aba_oculta"] = ws.title
                     formulas = erros = 0
                     for linha in ws.iter_rows():
                         for celula in linha:
@@ -209,13 +330,18 @@ def ler_planilha(caminho, aba=0, cabecalho_linha=1, remover_linha_total=False,
     except ArquivoIlegivel:
         raise
     except Exception as erro:
-        raise ArquivoIlegivel(f"{type(erro).__name__}: {erro}") from erro
+        if "Worksheet named" in str(erro) or "not found" in str(erro) and ext.startswith(".xls"):
+            raise ArquivoIlegivel(
+                f"{p.name}: aba '{aba}' não existe na planilha. Confira o nome "
+                "da aba na configuração (aba declarada x aba real do arquivo)."
+            ) from erro
+        raise ArquivoIlegivel(_mensagem_ilegivel(p, ext, erro)) from erro
 
     if p.exists():
         metadados["sha256"] = _hash_arquivo(p)
         metadados["tamanho_bytes"] = p.stat().st_size
     if df is None or len(df.columns) == 0:
-        return PlanilhaLida(colunas=[], linhas=[], metadados=metadados)
+        return PlanilhaLida(colunas=[], metadados=metadados)
 
     cols = [
         f"coluna_{i+1}" if (c is None or str(c).startswith("Unnamed:")) else str(c).strip()
@@ -227,10 +353,6 @@ def ler_planilha(caminho, aba=0, cabecalho_linha=1, remover_linha_total=False,
         df, removidas = _remover_linhas_total(df)
     metadados["linhas_total_removidas"] = removidas
     df = df.where(pd.notna(df), None)
-    linhas = [
-        {"linha_origem": idx + cabecalho_linha + 1, "dados": dict(zip(cols, row))}
-        for idx, row in enumerate(df.itertuples(index=False, name=None))
-    ]
     # o pandas renomeia cabeçalho repetido para "valor.1": sinalizar igual,
     # senão a segunda coluna some do radar da configuração em silêncio
     duplicadas = sorted({c for c in cols if cols.count(c) > 1} |
@@ -242,6 +364,7 @@ def ler_planilha(caminho, aba=0, cabecalho_linha=1, remover_linha_total=False,
                  if any(isinstance(v, (dict, list)) for v in df[c].head(100))]
     if aninhadas:
         metadados["colunas_aninhadas"] = aninhadas
-    metadados["linhas_lidas"] = len(linhas)
+    metadados["linhas_lidas"] = len(df)
     metadados["colunas"] = cols
-    return PlanilhaLida(colunas=cols, linhas=linhas, metadados=metadados)
+    return PlanilhaLida(colunas=cols, metadados=metadados, df=df,
+                        cabecalho_linha=cabecalho_linha)

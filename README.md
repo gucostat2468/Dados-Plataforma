@@ -26,7 +26,7 @@ python lake.py painel todos       # regenera os painéis
 python lake.py servir             # abre http://localhost:8080
 ```
 
-As regras por projeto, tabelas, cabeçalhos, limpeza, dimensões, fatos, relatórios e visuais ficam em [`config/projetos.yaml`](config/projetos.yaml). Um projeto novo ou uma alteração de estrutura pausa a publicação até haver configuração explícita. Cada publicação gera o relatório completo de negócio em seis abas: visão executiva, indicadores, tendências, segmentos, insights e oportunidades e inteligência preditiva. Erros, qualidade, governança e modelagem são entregues em arquivos próprios; as tabelas Parquet do modelo são publicadas separadamente quando a configuração permite.
+As regras por projeto, tabelas, cabeçalhos, limpeza, dimensões, fatos, relatórios e visuais ficam em [`config/projetos.yaml`](config/projetos.yaml). Um projeto novo ou uma alteração de estrutura pausa a publicação até haver configuração explícita. Cada publicação gera o relatório completo de negócio em doze abas: visão executiva, dashboard, indicadores, tendências, segmentos e rankings, cruzamentos e distribuição, análise descritiva, descobertas e soluções, tomada de decisão, qualidade e confiança, como ler e glossário e inteligência preditiva. Erros, qualidade, governança e modelagem são entregues em arquivos próprios; as tabelas Parquet do modelo são publicadas separadamente quando a configuração permite.
 
 ## Esteira PostgreSQL
 

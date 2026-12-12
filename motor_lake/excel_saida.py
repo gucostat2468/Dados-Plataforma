@@ -16,6 +16,7 @@ Os dois Excel do GOLD, montados para PESSOAS lerem:
 Os números são exatamente os mesmos dos JSON do painel e dos .parquet do modelo.
 """
 
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -34,6 +35,11 @@ CARACTERES_PROIBIDOS = set('[]:*?/\\')   # o Excel não aceita estes no nome da 
 LINHA_CABECALHO = 5                      # 0 título, 1 explicação, 2 filtro, 3 link, 4 vazia
 
 CINZA, ALERTA = CINZA_TEXTO, "#A04000"
+
+
+def _link_aba(nome: str) -> str:
+    """Link interno do Excel: apóstrofo no nome da aba é dobrado."""
+    return "internal:'" + str(nome).replace("'", "''") + "'!A1"
 
 
 def _legivel(coluna):
@@ -91,7 +97,7 @@ class _Estilos:
         self.cab_recuo = f({"bold": True, "font_color": "#FFFFFF", "bg_color": NAVY, "indent": 1,
                             "border": 1, "border_color": BORDA})
         self.alerta = f({"font_color": ALERTA, "indent": 1})
-        self.nao_informado = f({"font_color": "#8A94A3", "italic": True})
+        self.nao_informado = f({"font_color": "#5F6B7A", "italic": True})
         self.numero = {nome: f({"num_format": fmt}) for nome, fmt in FORMATO_EXCEL.items()}
         self.numero_grande = {nome: f({"num_format": fmt, "bold": True, "font_size": 12})
                               for nome, fmt in FORMATO_EXCEL.items()}
@@ -125,7 +131,7 @@ def escrever_livro_relatorios(relatorios, projeto, caminho, nome_projeto):
             r = (projeto.get("relatorios") or {}).get(nr, {})
             df, _ = relatorios[nr]
             ws.write(3 + i, 0, i, e.topo)
-            ws.write_url(3 + i, 1, f"internal:'{abas[nr]}'!A1", e.link, string=abas[nr])
+            ws.write_url(3 + i, 1, _link_aba(abas[nr]), e.link, string=abas[nr])
             ws.write(3 + i, 2, r.get("descricao") or "—", e.quebra)
             ws.set_row(3 + i, 30)
             ws.write(3 + i, 3, _filtro_legivel(r.get("filtro")) or "sem filtro", e.quebra)
@@ -166,6 +172,15 @@ def _filtro_legivel(filtro):
 
 
 def _escrever_tabela(ws, e, df, formatos, r):
+    # limite físico do Excel: relatório gigante é cortado com aviso
+    # visível na própria aba, nunca quebra a escrita
+    limite = 1_048_576 - LINHA_CABECALHO - 2
+    if len(df) > limite:
+        ws.merge_range(3, 1, 3, max(len(df.columns) - 1, 3),
+                       f"⚠ Mostrando as primeiras {limite:,} de {len(df):,} linhas "
+                       "(limite do Excel); o completo está no JSON do painel.".replace(",", "."),
+                       e.alerta)
+        df = df.head(limite)
     base = r.get("base_minima")
     colunas = list(df.columns)
     l0 = LINHA_CABECALHO
@@ -246,6 +261,17 @@ def escrever_livro_modelo(dims, fatos, calendario, projeto, caminho):
         tabelas.append(("dim_calendario", "Dimensão de tempo", "uma por dia",
                         "data → " + ", ".join(usam), calendario))
 
+    # nome de tabela longo/proibido não pode quebrar a escrita nem
+    # colidir com as abas fixas (o Parquet guarda o nome inteiro)
+    abas_modelo, usados = {}, {"índice", "dicionário dax"}
+    for nome, *_ in tabelas:
+        aba = re.sub(r"[\[\]:*?/\\]", " ", str(nome)).strip()[:31] or "tabela"
+        base_aba, n = aba, 2
+        while aba.lower() in usados:
+            sufixo = f" ({n})"
+            aba, n = base_aba[:31 - len(sufixo)] + sufixo, n + 1
+        usados.add(aba.lower())
+        abas_modelo[nome] = aba
     with pd.ExcelWriter(caminho, engine="xlsxwriter", datetime_format="dd/mm/yyyy",
                         date_format="dd/mm/yyyy",
                         engine_kwargs={"options": _OPCOES_SEGURAS}) as w:
@@ -266,7 +292,7 @@ def escrever_livro_modelo(dims, fatos, calendario, projeto, caminho):
         for i, (nome, tipo, grao, liga, df) in enumerate(tabelas, start=5):
             cabe = len(df) <= LIMITE_LINHAS_EXCEL
             if cabe:
-                ws.write_url(i, 0, f"internal:'{nome}'!A1", e.link, string=nome)
+                ws.write_url(i, 0, _link_aba(abas_modelo[nome]), e.link, string=nome)
             else:
                 ws.write(i, 0, f"{nome} (só no Parquet: passa de 1 milhão de linhas)", e.quebra)
             ws.write(i, 1, tipo, e.topo)
@@ -313,9 +339,9 @@ def escrever_livro_modelo(dims, fatos, calendario, projeto, caminho):
         for nome, _, _, _, df in tabelas:
             if len(df) > LIMITE_LINHAS_EXCEL:
                 continue
-            df.to_excel(w, sheet_name=nome, index=False)
-            wst = w.sheets[nome]
-            _pagina(wst, nome)
+            df.to_excel(w, sheet_name=abas_modelo[nome], index=False)
+            wst = w.sheets[abas_modelo[nome]]
+            _pagina(wst, abas_modelo[nome])
             wst.set_tab_color(AZUL)
             wst.freeze_panes(1, 0)
             if len(df):

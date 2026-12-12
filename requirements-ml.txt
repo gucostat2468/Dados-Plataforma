@@ -1,3 +1,5 @@
-# Machine Learning validado (aba 12): instale só se for usar previsão/classificação.
+# Machine Learning validado (aba preditiva). Já vem no requirements.txt
+# para a instalação padrão sair completa; este arquivo existe para quem
+# montou uma instalação mínima sem o requirements.txt inteiro.
 # O núcleo da plataforma funciona sem isto; sem o scikit-learn, a aba avisa.
 scikit-learn>=1.4

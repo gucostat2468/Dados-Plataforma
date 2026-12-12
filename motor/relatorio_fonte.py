@@ -23,7 +23,6 @@ from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
-import yaml
 
 from motor.fontes import ErroFonte, ler_fonte, tabelas_declaradas, tipo_normalizado
 from motor_lake.privacidade import colunas_sensiveis, mascarar_tabelas
@@ -456,7 +455,8 @@ def gerar_relatorio_fonte(nome: str, cfg: dict, pasta_saida, conector=None) -> d
 
 
 def carregar_fontes(caminho_config="config/bancos.yaml") -> dict:
-    dados = yaml.safe_load(Path(caminho_config).read_text(encoding="utf-8")) or {}
+    from motor_lake.yaml_seguro import carregar_yaml
+    dados = carregar_yaml(caminho_config, padrao={})
     return dados.get("fontes") or {}
 
 

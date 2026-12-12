@@ -275,7 +275,7 @@ def construir_gold_staging(
                     EXTRACT(DAY FROM d)::integer AS dia,
                     EXTRACT(ISODOW FROM d)::integer AS dia_semana_num,
                     'Valida'::text AS status_data
-                FROM GENERATE_SERIES(:dmin::date, :dmax::date, INTERVAL '1 day') AS d
+                FROM GENERATE_SERIES(CAST(:dmin AS date), CAST(:dmax AS date), INTERVAL '1 day') AS d
                 UNION ALL
                 SELECT -1, NULL::date, 0, 0, 0, 'Nao informado', 0, 0, 'Data nao informada'
                 """
@@ -546,10 +546,70 @@ def _construir_gold_relacional(
     }
 
 
+def _conferir_schema_destino(conn, schema: str, schema_staging: str) -> None:
+    """Destino divergente não é apagado em silêncio.
+
+    A troca é DROP SCHEMA ... CASCADE + rename do staging: uma tabela que
+    alguém guardou no schema publicado (ou uma view de outro schema
+    apontando para ele) sumiria sem aviso. Objeto que não está na versão
+    nova, ou dependente externo, barra a publicação nomeando o que é —
+    a pessoa move/apaga de propósito e roda de novo. Tabela retirada da
+    configuração cai na mesma regra, de propósito: sumir é decisão dela.
+    """
+    extras = conn.execute(text("""
+        SELECT c.relname FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = :schema AND c.relkind IN ('r', 'v', 'm', 'f', 'p', 'S')
+          AND NOT EXISTS (SELECT 1 FROM pg_class c2
+                          JOIN pg_namespace n2 ON n2.oid = c2.relnamespace
+                          WHERE n2.nspname = :staging AND c2.relname = c.relname)
+        ORDER BY c.relname
+    """), {"schema": schema, "staging": schema_staging}).scalars().all()
+    # dependente direto (FK de outro schema) e via regra de reescrita
+    # (view de outro schema: o pg_depend aponta para a regra, não p/ a view)
+    dependentes = conn.execute(text("""
+        SELECT DISTINCT alvo FROM (
+            SELECT n2.nspname || '.' || c2.relname AS alvo
+            FROM pg_depend d
+            JOIN pg_class c ON c.oid = d.refobjid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_class c2 ON c2.oid = d.objid
+            JOIN pg_namespace n2 ON n2.oid = c2.relnamespace
+            WHERE n.nspname = :schema AND n2.nspname <> :schema
+              AND d.deptype IN ('n', 'a') AND c2.relkind IN ('r', 'v', 'm', 'f', 'p')
+            UNION
+            SELECT n2.nspname || '.' || c2.relname
+            FROM pg_depend d
+            JOIN pg_class c ON c.oid = d.refobjid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_rewrite r ON r.oid = d.objid
+            JOIN pg_class c2 ON c2.oid = r.ev_class
+            JOIN pg_namespace n2 ON n2.oid = c2.relnamespace
+            WHERE n.nspname = :schema AND n2.nspname <> :schema
+              AND c2.relkind IN ('v', 'm')
+        ) t ORDER BY 1
+    """), {"schema": schema}).scalars().all()
+    if extras or dependentes:
+        partes = []
+        if extras:
+            partes.append(f"objetos em '{schema}' que não estão na versão nova: "
+                          + ", ".join(extras[:10]))
+        if dependentes:
+            partes.append(f"objetos de outros schemas dependendo de '{schema}': "
+                          + ", ".join(dependentes[:10]))
+        raise ValueError(
+            "Publicação barrada para não apagar nada em silêncio — "
+            + "; ".join(partes)
+            + ". Mova ou apague esses objetos de propósito (ou ajuste a "
+              "configuração) e rode de novo; a versão publicada anterior "
+              "continua no lugar.")
+
+
 def publicar_gold_atomico(engine: Engine, schema_gold: str, schema_staging: str | None = None) -> None:
     """Publica o Gold no banco analítico em transação; nunca recebe a conexão de origem."""
     schema_stg = schema_staging or f"{schema_gold}_staging"
     with engine.begin() as conn:
+        _conferir_schema_destino(conn, schema_gold, schema_stg)
         conn.execute(text(f"DROP SCHEMA IF EXISTS {quote_ident(schema_gold)} CASCADE"))
         conn.execute(text(f"ALTER SCHEMA {quote_ident(schema_stg)} RENAME TO {quote_ident(schema_gold)}"))
 
@@ -563,6 +623,8 @@ def publicar_silver_gold_atomico(
 ) -> None:
     """Troca Silver e Gold juntos no banco analítico, ou reverte ambos se falhar."""
     with engine.begin() as conn:
+        _conferir_schema_destino(conn, schema_silver, schema_silver_staging)
+        _conferir_schema_destino(conn, schema_gold, schema_gold_staging)
         conn.execute(text(f"DROP SCHEMA IF EXISTS {quote_ident(schema_silver)} CASCADE"))
         conn.execute(text(f"ALTER SCHEMA {quote_ident(schema_silver_staging)} RENAME TO {quote_ident(schema_silver)}"))
         conn.execute(text(f"DROP SCHEMA IF EXISTS {quote_ident(schema_gold)} CASCADE"))

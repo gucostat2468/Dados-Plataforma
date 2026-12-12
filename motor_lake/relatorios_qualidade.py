@@ -153,7 +153,7 @@ def escrever_relatorio_erros_unificado(qualidade: dict, caminho, *,
         fmt = lv.fmt("decimal" if isinstance(valor, float) else "inteiro",
                      bold=True, font_size=20, align="center", border=0,
                      bg_color="#F7F9FC",
-                     font_color="#C00000" if i in (1, 2) and valor else "#548235")
+                     font_color="#C00000" if i in (1, 2) and valor else "#4A7029")
         ws.merge_range(7, col, 7, col + 1, "", fmt)
         ws.write_number(7, col, float(valor or 0), fmt)
     linha = 9
@@ -232,7 +232,7 @@ def escrever_relatorio_erros_unificado(qualidade: dict, caminho, *,
         _panorama, _caminho_reg = pd.DataFrame(), ""
     abas.append(("10. Panorama dos Modelos", "QUAIS MODELOS FORAM TESTADOS — E QUAIS PASSARAM?",
                  "Todos os modelos de Machine Learning testados neste projeto: aprovado, "
-                 "barrado, monitorando ou degradado, erro no backtest contra o baseline, "
+                 "barrado, monitorando ou degradado, erro no teste com o passado (backtest) contra a referência simples (baseline), "
                  f"quando treinou e próxima revisão. Registro completo e acumulativo em "
                  f"{_caminho_reg} (uma linha JSON por experimento; nunca sobrescreve).",
                  _panorama, "Nenhum modelo registrado ainda para este projeto. "
@@ -460,7 +460,9 @@ def alertas_atipicos(silver: dict, projeto: dict) -> pd.DataFrame:
         if dados is None or not len(dados):
             continue
         for campo in _colunas_numericas(tabela, dados, projeto):
-            serie = pd.to_numeric(dados[campo], errors="coerce")
+            # bool (coluna boolean do PostgreSQL inferida como inteiro)
+            # não subtrai no quantile do numpy: vira 0.0/1.0 antes
+            serie = pd.to_numeric(dados[campo], errors="coerce").astype("float64")
             validos = serie.dropna()
             if len(validos) < 4:
                 continue

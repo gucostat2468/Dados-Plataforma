@@ -1,0 +1,53 @@
+# Feriados nacionais da Espanha, declarativos. Um projeto soma este
+# calendário com:  eventos: {feriados_pais: ES}
+# Feriado autonômico/local entra como evento do próprio projeto.
+
+- evento: Año Nuevo
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 1, dia: 1}
+
+- evento: Reyes Magos
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 1, dia: 6}
+
+- evento: Viernes Santo
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: pascoa, deslocamento_dias: -2}
+
+- evento: Fiesta del Trabajo
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 5, dia: 1}
+
+- evento: Asunción de la Virgen
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 8, dia: 15}
+
+- evento: Fiesta Nacional
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 10, dia: 12}
+
+- evento: Todos los Santos
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 11, dia: 1}
+
+- evento: Día de la Constitución
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 12, dia: 6}
+
+- evento: Inmaculada Concepción
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 12, dia: 8}
+
+- evento: Navidad
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 12, dia: 25}

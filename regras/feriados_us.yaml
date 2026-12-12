@@ -1,0 +1,59 @@
+# Feriados federais dos EUA, declarativos. Um projeto soma este
+# calendário com:  eventos: {feriados_pais: US}
+# Datas na data oficial (sem o deslocamento "observed" de fim de semana;
+# feriado estadual/da empresa entra como evento do próprio projeto).
+
+- evento: New Year's Day
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 1, dia: 1}
+
+- evento: Martin Luther King Jr. Day
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: dia_da_semana_do_mes, mes: 1, dia_semana: segunda, ocorrencia: 3}
+
+- evento: Presidents' Day
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: dia_da_semana_do_mes, mes: 2, dia_semana: segunda, ocorrencia: 3}
+
+- evento: Memorial Day
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: dia_da_semana_do_mes, mes: 5, dia_semana: segunda, ocorrencia: -1}
+
+- evento: Juneteenth
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 6, dia: 19}
+
+- evento: Independence Day
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 7, dia: 4}
+
+- evento: Labor Day
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: dia_da_semana_do_mes, mes: 9, dia_semana: segunda, ocorrencia: 1}
+
+- evento: Columbus Day
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: dia_da_semana_do_mes, mes: 10, dia_semana: segunda, ocorrencia: 2}
+
+- evento: Veterans Day
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 11, dia: 11}
+
+- evento: Thanksgiving
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: dia_da_semana_do_mes, mes: 11, dia_semana: quinta, ocorrencia: 4}
+
+- evento: Christmas Day
+  tipo: feriado
+  prioridade: 5
+  regra: {tipo: data_fixa_anual, mes: 12, dia: 25}

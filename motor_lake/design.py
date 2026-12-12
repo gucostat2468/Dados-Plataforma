@@ -15,20 +15,20 @@ AZUL = "#2E75B6"        # seção
 AZUL_CLARO = "#D9E2F3"  # apoio
 AZUL_SUAVE = "#EDF2FA"  # fundo de cartão
 TEAL = "#0F766E"        # destaque secundário (gráficos)
-LARANJA = "#E07B39"
+LARANJA = "#B85518"  # contraste AA sobre branco (laranja antigo: 2,97:1)
 ROXO = "#7C5CBF"
 CINZA_FUNDO = "#F2F2F2"
 CINZA_TEXTO = "#595959"
 TEXTO = "#262626"
 BORDA = "#D9D9D9"
 BRANCO = "#FFFFFF"
-VERDE, VERDE_CLARO = "#548235", "#E2EFDA"
-AMBAR, AMBAR_CLARO = "#BF8F00", "#FFF2CC"
+VERDE, VERDE_CLARO = "#4A7029", "#E2EFDA"
+AMBAR, AMBAR_CLARO = "#7A5C00", "#FFF2CC"
 VERMELHO, VERMELHO_CLARO = "#C00000", "#FCE4E4"
 # Paleta categórica acessível (contraste + daltonismo); a mesma categoria
 # mantém a mesma cor em todo o relatório (ver motor_lake/dashboards.py).
-SERIE_GRAFICO = ["#2E75B6", "#E07B39", "#0F766E", "#7C5CBF", "#C0504D",
-                 "#548235", "#C55A8A", "#8C6D31", "#1F7A8C", "#6B7280"]
+SERIE_GRAFICO = ["#2E75B6", "#B85518", "#0F766E", "#7C5CBF", "#C0504D",
+                 "#548235", "#B04A78", "#8C6D31", "#1F7A8C", "#6B7280"]
 
 FONTE = "Calibri"
 
@@ -38,7 +38,32 @@ FONTE = "Calibri"
 # O prefixo [$-416] fixa o locale pt-BR: milhar com ponto e decimal com
 # vírgula em Excel e LibreOffice, qualquer que seja o idioma instalado.
 # (Os tokens do formato são universais: "," = milhar, "." = decimal.)
-FORMATO_EXCEL = {
+class _FormatoExcel(dict):
+    """Formatos com o símbolo da moeda do projeto (regional.moeda).
+
+    Projeto em USD/EUR saía com "R$" em todo Excel: o símbolo vem do
+    ContextVar definido no início da rodada (padrão histórico: R$).
+    """
+
+    def _com_simbolo(self, nome, formato):
+        if nome in ("moeda", "moeda0"):
+            from motor_lake import config as cfg
+            return formato.replace('"R$"', f'"{cfg.simbolo_atual()}"')
+        return formato
+
+    def __getitem__(self, nome):
+        return self._com_simbolo(nome, super().__getitem__(nome))
+
+    def get(self, nome, padrao=None):
+        if nome in self:
+            return self[nome]
+        return padrao
+
+    def items(self):
+        return [(nome, self[nome]) for nome in self.keys()]
+
+
+FORMATO_EXCEL = _FormatoExcel({
     "moeda": '[$-416]"R$" #,##0.00',
     "moeda0": '[$-416]"R$" #,##0',
     "percentual": "[$-416]0.0%",
@@ -48,11 +73,13 @@ FORMATO_EXCEL = {
     "decimal2": "[$-416]#,##0.00",
     "data": "dd/mm/yyyy",
     "ano": "0",
-}
+})
 
 ROTULOS_ESPECIAIS = {
     "ano_mes": "Ano-mês", "uf": "UF", "evento_principal": "Evento",
     "data": "Data", "ano": "Ano", "mes": "Mês", "nome_mes": "Mês",
+    "semestre": "Semestre", "bimestre": "Bimestre",
+    "quadrimestre": "Quadrimestre", "quinzena": "Quinzena",
     "trimestre": "Trimestre", "dia": "Dia",
 }
 
@@ -125,7 +152,8 @@ def configurar_pagina(ws, titulo_impressao=None, repetir_linhas=(0, 1)):
     ws.set_margins(0.35, 0.35, 0.5, 0.5)
     if repetir_linhas:
         ws.repeat_rows(*repetir_linhas)
-    ws.set_header(f"&L&\"{FONTE},Bold\"&10&K{NAVY[1:]}{titulo_impressao or 'Plataforma de Dados'}")
+    titulo = str(titulo_impressao or "Plataforma de Dados").replace("&", "&&")
+    ws.set_header(f"&L&\"{FONTE},Bold\"&10&K{NAVY[1:]}{titulo}")
     ws.set_footer(f"&L&\"{FONTE}\"&9&K{CINZA_TEXTO[1:]}Plataforma de Dados"
                   f"&C&\"{FONTE}\"&9&K{CINZA_TEXTO[1:]}Relatório analítico"
                   f"&R&\"{FONTE}\"&9&K{CINZA_TEXTO[1:]}Página &P de &N")
