@@ -644,7 +644,7 @@ document.getElementById("dax").innerHTML = `
   No Power BI: <span class="botao-pbi">Ferramentas de tabela</span> → <span class="botao-pbi">Nova medida</span> → cole o DAX e ajuste o formato sugerido.</p>
   <div class="barra">
     <label for="dax-busca">Buscar:</label>
-    <input id="dax-busca" type="search" placeholder="ex.: participação, ano anterior, turnover" aria-label="Buscar medida DAX">
+    <input id="dax-busca" type="search" placeholder="ex.: participação, ano anterior, ranking" aria-label="Buscar medida DAX">
     <label for="dax-familia">Família:</label>
     <select id="dax-familia"><option value="">Todas</option>${familiasDax.map(f => `<option>${esc(f)}</option>`).join("")}</select>
     <span class="nota" id="dax-contagem" role="status"></span>
@@ -664,7 +664,7 @@ function desenharDax() {
       <p><b>Responde:</b> ${esc(m.responde)}</p>
       <pre>${esc(m.dax)}</pre>
       <button class="copiar" type="button" data-texto="${esc(m.dax)}">Copiar DAX</button>
-      <p class="nota"><b>Formato:</b> ${esc(m.formato)} · <b>Depende de:</b> ${esc(m.dependencias)}</p>
+      <p class="nota"><b>Formato:</b> ${esc(m.formato)} · <b>Depende de:</b> ${esc(m.dependencias)} · <b>Quem pede:</b> ${esc(m.persona || "Diretoria")}</p>
       <p class="nota"><b>Exemplo:</b> ${esc(m.exemplo)}</p>
       <p class="nota"><b>Cuidado:</b> ${esc(m.armadilha)}</p>
     </article>`).join("") || `<p class="nota">Nenhuma medida com esse nome. Tente outra palavra.</p>`;
