@@ -43,6 +43,37 @@ DRIVERS = {
 
 _CHAVES_PROIBIDAS = {"url", "conexao", "senha", "password", "token", "secret", "usuario", "user"}
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ENV = re.compile(r"^[A-Z][A-Z0-9_]*$")
+# Palavras que escrevem/executam: consulta declarada é SÓ leitura, mesmo
+# escondida num WITH (CTE que apaga), num SELECT ... INTO ou após ';'.
+_ESCRITA_SQL = re.compile(
+    r"\b(insert|update|delete|merge|upsert|drop|create|alter|truncate|copy|"
+    r"call|do|grant|revoke|vacuum|reindex|into|replace|lock|set|use)\b",
+    re.IGNORECASE)
+
+
+def _sem_textos_sql(sql: str) -> str:
+    """Remove strings/comentários para a checagem não confundir dado com comando."""
+    sql = re.sub(r"--[^\n]*", " ", sql)
+    sql = re.sub(r"/\*.*?\*/", " ", sql, flags=re.DOTALL)
+    sql = re.sub(r"'(?:[^']|'')*'", "''", sql)
+    sql = re.sub(r'"(?:[^"]|"")*"', '""', sql)
+    return sql
+
+
+def problema_consulta(consulta) -> str | None:
+    """None se a consulta declarada é leitura pura; senão o motivo, em linguagem simples."""
+    sql = str(consulta or "").strip()
+    if not re.match(r"^(select|with)\b", sql, re.IGNORECASE):
+        return "só leitura — a consulta precisa começar com SELECT ou WITH"
+    limpo = _sem_textos_sql(sql).strip().rstrip(";").strip()
+    if ";" in limpo:
+        return "só leitura — uma consulta por vez, sem ';' separando comandos"
+    achou = _ESCRITA_SQL.search(limpo)
+    if achou:
+        return (f"só leitura — a consulta contém '{achou.group(1).upper()}', que escreve ou "
+                "executa no banco; declare apenas um SELECT de leitura")
+    return None
 
 
 class ErroFonte(Exception):
@@ -65,12 +96,27 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
     base = f"fontes.{nome}"
     if not isinstance(cfg, dict):
         return [f"{base}: precisa ser um mapa de configuração"]
-    for chave in cfg:
-        if str(chave).lower() in _CHAVES_PROIBIDAS:
-            problemas.append(
-                f"{base}.{chave}: credencial não vai no YAML; use conexao_env "
-                "apontando para a variável de ambiente do .env"
-            )
+    def _proibidas(obj, caminho):
+        if isinstance(obj, dict):
+            for chave, valor in obj.items():
+                if str(chave).lower() in _CHAVES_PROIBIDAS:
+                    problemas.append(
+                        f"{caminho}.{chave}: credencial não vai no YAML; use conexao_env "
+                        "apontando para a variável de ambiente do .env")
+                _proibidas(valor, f"{caminho}.{chave}")
+        elif isinstance(obj, list):
+            for i, valor in enumerate(obj):
+                _proibidas(valor, f"{caminho}[{i}]")
+    _proibidas(cfg, base)
+    if cfg.get("conexao_env") and not _ENV.match(str(cfg["conexao_env"])):
+        problemas.append(f"{base}.conexao_env: precisa ser o NOME da variável no .env "
+                         "(maiúsculas), nunca a URL com senha")
+    if cfg.get("schema") and not _IDENT.match(str(cfg["schema"])):
+        problemas.append(f"{base}.schema: identificador SQL inválido: {cfg['schema']!r}")
+    limite = cfg.get("limite_linhas")
+    if limite is not None and (not isinstance(limite, int) or isinstance(limite, bool)
+                               or limite <= 0):
+        problemas.append(f"{base}.limite_linhas: precisa ser inteiro positivo (veio {limite!r})")
     try:
         tipo = tipo_normalizado(cfg)
     except ErroFonte as erro:
@@ -92,15 +138,31 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
     )
     for nome_tabela, regra in itens:
         if not nome_tabela or not _IDENT.match(str(nome_tabela)):
-            problemas.append(f"{base}.tabelas: nome de tabela inválido: {nome_tabela!r}")
+            problemas.append(f"{base}.tabelas: nome de tabela inválido: {nome_tabela!r} "
+                             "(cada tabela da lista precisa de 'nome')")
+            continue
+        if regra is not None and not isinstance(regra, dict):
+            problemas.append(f"{base}.tabelas.{nome_tabela}: regra precisa ser um mapa")
             continue
         regra = regra or {}
+        if regra.get("schema") and not _IDENT.match(str(regra["schema"])):
+            problemas.append(f"{base}.tabelas.{nome_tabela}.schema: identificador SQL "
+                             f"inválido: {regra['schema']!r}")
+        if regra.get("colecao") and not _IDENT.match(str(regra["colecao"])):
+            problemas.append(f"{base}.tabelas.{nome_tabela}.colecao: nome de coleção "
+                             f"inválido: {regra['colecao']!r}")
+        filtro = regra.get("filtro")
+        if filtro is not None:
+            if not isinstance(filtro, dict):
+                problemas.append(f"{base}.tabelas.{nome_tabela}.filtro: precisa ser um mapa")
+            elif any(k in str(filtro) for k in ("$where", "$function", "$accumulator")):
+                problemas.append(f"{base}.tabelas.{nome_tabela}.filtro: $where/$function "
+                                 "executam código no Mongo e não são aceitos")
         consulta = regra.get("consulta")
-        if consulta and not re.match(r"^\s*(select|with)\b", str(consulta), re.IGNORECASE):
-            problemas.append(
-                f"{base}.tabelas.{nome_tabela}.consulta: só leitura — a consulta "
-                "precisa começar com SELECT ou WITH"
-            )
+        if consulta:
+            motivo = problema_consulta(consulta)
+            if motivo:
+                problemas.append(f"{base}.tabelas.{nome_tabela}.consulta: {motivo}")
         papel = str(regra.get("papel") or "").upper()
         if papel and papel not in {"FATO", "DIM", "TABELA"}:
             problemas.append(f"{base}.tabelas.{nome_tabela}.papel: use FATO, DIM ou TABELA")
@@ -122,14 +184,16 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
 
 def tabelas_declaradas(cfg: dict) -> dict[str, dict]:
     """Normaliza tabelas (lista ou mapa) para {nome: regra}."""
-    tabelas = cfg.get("tabelas") or {}
+    tabelas = (cfg or {}).get("tabelas") or {}
     if isinstance(tabelas, dict):
-        return {str(n): dict(r or {}) for n, r in tabelas.items()}
+        return {str(n): dict(r) if isinstance(r, dict) else {}
+                for n, r in tabelas.items()}
     saida = {}
-    for item in tabelas:
+    for item in tabelas if isinstance(tabelas, list) else []:
         if isinstance(item, dict):
-            saida[str(item["nome"])] = dict(item)
-        else:
+            if item.get("nome"):
+                saida[str(item["nome"])] = dict(item)
+        elif item:
             saida[str(item)] = {}
     return saida
 
@@ -176,16 +240,33 @@ class ConectorSQL:
     def ler(self, nome_tabela: str, regra: dict, limite: int | None = None) -> pd.DataFrame:
         consulta = (regra or {}).get("consulta")
         if consulta:
-            sql = str(consulta).strip().rstrip(";")
-            if not re.match(r"^\s*(select|with)\b", sql, re.IGNORECASE):
-                raise ErroFonte("consulta declarada precisa começar com SELECT ou WITH (somente leitura)")
+            motivo = problema_consulta(consulta)
+            if motivo:
+                raise ErroFonte(f"consulta declarada recusada: {motivo}")
+            sql = str(consulta).strip().rstrip(";").strip()
         else:
             schema = (regra or {}).get("schema") or self.schema
             alvo = f"{self._quote(schema)}.{self._quote(nome_tabela)}" if schema else self._quote(nome_tabela)
             sql = f"SELECT * FROM {alvo}"
-        if limite:
-            sql = f"SELECT * FROM ({sql}) AS _amostra LIMIT {int(limite)}"
-        return pd.read_sql_query(sql, self.engine)
+        if limite is not None:
+            if not isinstance(limite, int) or isinstance(limite, bool) or limite <= 0:
+                raise ErroFonte(f"limite de linhas inválido: {limite!r} (inteiro positivo)")
+            sql = f"SELECT * FROM ({sql}) AS _amostra LIMIT {limite}"
+        # Segunda trava, no servidor: transação somente leitura. Mesmo que uma
+        # consulta esperta passe pela checagem de texto, o banco recusa escrever.
+        # (Dublê de teste sem connect() cai na leitura direta.)
+        if self.engine is None or not hasattr(self.engine, "connect"):
+            return pd.read_sql_query(sql, self.engine)
+        from sqlalchemy import text
+        dialeto = getattr(getattr(self.engine, "dialect", None), "name", self.tipo)
+        preparo = {"postgresql": "SET TRANSACTION READ ONLY",
+                   "mysql": "SET SESSION TRANSACTION READ ONLY",
+                   "sqlite": "PRAGMA query_only = ON"}.get(dialeto)
+        with self.engine.connect() as conn:
+            with conn.begin():
+                if preparo:
+                    conn.execute(text(preparo))
+                return pd.read_sql_query(sql, conn)
 
     def fechar(self):
         if self.engine is not None and hasattr(self.engine, "dispose"):
@@ -202,7 +283,13 @@ class ConectorMongo:
 
     def ler(self, nome_tabela: str, regra: dict, limite: int | None = None) -> pd.DataFrame:
         colecao = (regra or {}).get("colecao") or nome_tabela
+        if not _IDENT.match(str(colecao)):
+            raise ErroFonte(f"nome de coleção inválido: {colecao!r}")
         filtro = (regra or {}).get("filtro") or {}
+        if not isinstance(filtro, dict) or any(
+                k in str(filtro) for k in ("$where", "$function", "$accumulator")):
+            raise ErroFonte("filtro Mongo inválido: $where/$function executam código "
+                            "e não são aceitos")
         cursor = self.cliente[self.banco][colecao].find(filtro)
         if limite:
             cursor = cursor.limit(int(limite))

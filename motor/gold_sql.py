@@ -409,11 +409,28 @@ def construir_gold_staging(
             conn.execute(text(
                 f"COMMENT ON COLUMN {fato_fqn}.{quote_ident('sk_id')} IS 'Chave substituta unica da linha da tabela fato.'"
             ))
+            # A coluna de chave da dimensao NAO existe no fato com o nome
+            # original: virou sk_* (e negocio_* quando tambem e chave do
+            # fato). Comentar o nome original quebrava a esteira inteira
+            # no Postgres real (UndefinedColumn).
+            cols_fato = {r["column_name"] for r in _colunas_silver(conn, schema_stg, fato_nome)}
             for c in cols_gold:
-                desc_c = str(metadados_col.get(normalizar_nome(c["column_name"]), {}).get("descricao", "")).strip()
+                cn = c["column_name"]
+                if cn in mapa_dim_pk:
+                    alvo = mapa_dim_pk[cn]["sk_col"]
+                else:
+                    alvo = cn
+                if alvo not in cols_fato:
+                    continue
+                desc_c = str(metadados_col.get(normalizar_nome(cn), {}).get("descricao", "")).strip()
+                if cn in mapa_dim_pk:
+                    desc_c = (f"Chave substituta para {mapa_dim_pk[cn]['dim_nome']} "
+                              f"(origem: {cn}). {desc_c}").strip()
+                if not desc_c:
+                    continue
                 desc_c = desc_c.replace("'", "''")
                 conn.execute(text(
-                    f"COMMENT ON COLUMN {fato_fqn}.{quote_ident(c['column_name'])} IS '{desc_c}'"
+                    f"COMMENT ON COLUMN {fato_fqn}.{quote_ident(alvo)} IS '{desc_c}'"
                 ))
 
             cols_f_atu = [r["column_name"] for r in _colunas_silver(conn, schema_stg, fato_nome)]

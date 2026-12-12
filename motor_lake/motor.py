@@ -18,8 +18,11 @@ Regras de qualidade aplicadas em toda coluna:
   * chave repetida                        -> fica a cópia mais completa
 """
 
+import errno
 import hashlib
 import os
+import re
+import uuid
 import shutil
 import stat
 import sys
@@ -756,7 +759,11 @@ def publicar(temporaria, destino):
     temporaria, destino = Path(temporaria), Path(destino)
     destino.parent.mkdir(parents=True, exist_ok=True)
     antigo = destino.with_name(destino.name + ".antigo")
-    if antigo.exists() and not apagar_pasta(antigo):
+    if antigo.exists() and not destino.exists():
+        # Rodada anterior morreu no meio da troca: o .antigo é a ÚNICA cópia
+        # publicada. Restaura antes de qualquer coisa — nunca apaga.
+        os.replace(antigo, destino)
+    elif antigo.exists() and not apagar_pasta(antigo):
         raise PastaEmUso(f"não consegui limpar a versão antiga {antigo}; feche o que estiver usando a pasta e rode de novo.")
     if destino.exists():
         abertos = _arquivos_abertos(destino)
@@ -784,6 +791,10 @@ def _trocar_conteudo(temporaria, destino):
     """Plano B do publicar: guarda os arquivos atuais para poder restaurá-los se a troca falhar."""
     temporaria, destino = Path(temporaria), Path(destino)
     backup = destino.with_name(destino.name + ".antigo")
+    if backup.exists() and destino.exists() and not any(destino.iterdir()):
+        # morreu no meio da troca por conteudo: devolve o que estava no backup
+        for item in list(backup.iterdir()):
+            shutil.move(str(item), str(destino / item.name))
     if backup.exists() and not apagar_pasta(backup):
         raise PastaEmUso(f"não consegui limpar a versão antiga {backup}; feche o que estiver usando a pasta.")
     backup.mkdir()
@@ -907,6 +918,41 @@ def _duplicadas_df(duplicadas, projeto, sensiveis):
 
 
 def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, raiz_projeto=RAIZ_PROJETO):
+    """Rodada com trava por projeto: duas rodadas do mesmo projeto ao mesmo
+    tempo se atropelariam (temporário, publicação, diário). A segunda para
+    com mensagem clara; projetos diferentes rodam em paralelo sem problema.
+    Trava esquecida por rodada morta há mais de 6h é considerada abandonada."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", str(nome)) or ".." in str(nome):
+        raise ValueError(f"nome de projeto inválido: {nome!r} (sem '/' nem '..')")
+    raiz = Path(raiz_lake)
+    pasta_controle = raiz / CONTROLE
+    pasta_controle.mkdir(parents=True, exist_ok=True)
+    trava = pasta_controle / f".trava_{nome}.lock"
+    try:
+        fd = os.open(trava, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        idade_h = (time.time() - trava.stat().st_mtime) / 3600
+        if idade_h < 6:
+            raise PastaEmUso(
+                f"já existe uma rodada de '{nome}' em andamento (trava em {trava}). "
+                "Espere terminar e rode de novo; nada foi mexido.") from None
+        trava.unlink(missing_ok=True)  # rodada morta há muito tempo: destrava
+        fd = os.open(trava, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    try:
+        os.write(fd, f"pid={os.getpid()} inicio={datetime.now().isoformat()}".encode())
+        os.close(fd)
+        return _processar_sem_trava(nome, raiz_lake, arquivo_config, raiz_projeto)
+    except OSError as erro:
+        if erro.errno == errno.ENOSPC:
+            raise PastaEmUso(
+                "o disco encheu no meio da rodada. Libere espaço e rode de novo: "
+                "a versão publicada anterior continua no lugar.") from erro
+        raise
+    finally:
+        trava.unlink(missing_ok=True)
+
+
+def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, raiz_projeto=RAIZ_PROJETO):
     inicio = time.time()
     raiz = Path(raiz_lake)
     # lake de antes da numeração: bronze -> 1_bronze... Se não deu para renomear, PARA: gravar agora
@@ -1061,7 +1107,7 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
     resultado["fatos"] = {nf: len(df) for nf, df in fatos.items()}
     resultado["relatorios"] = list(relatorios)
 
-    tmp = raiz / f".tmp_{nome}"
+    tmp = raiz / f".tmp_{nome}_{os.getpid()}_{uuid.uuid4().hex[:8]}"
     if tmp.exists() and not apagar_pasta(tmp):
         raise PastaEmUso(f"não consegui limpar a pasta temporária {tmp}: outro programa está usando. "
                          "Feche e rode de novo.")

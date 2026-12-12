@@ -64,6 +64,10 @@ def auditar_sql_silver_vs_gold(
         for nome_tab, meta in gold_info["tabelas"].items():
             if meta.get("tipo") not in {"FATO", "DIM", "TABELA"} or not meta.get("origem"):
                 continue
+            if "." not in str(meta["origem"]):
+                # dim_calendario e afins: gerada pela esteira, sem tabela
+                # Silver correspondente para reconciliar
+                continue
             origem_tab = meta["origem"].split(".", 1)[-1]
             sil_fqn = f"{quote_ident(schema_silver)}.{quote_ident(origem_tab)}"
             gol_fqn = f"{quote_ident(schema_gold_stg)}.{quote_ident(nome_tab)}"

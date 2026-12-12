@@ -1,4 +1,5 @@
 """Conversores e utilidades de limpeza usados pelo motor_lake."""
+import math
 import re
 import unicodedata
 from collections import Counter
@@ -70,8 +71,11 @@ def _conv_numero(v, milhar=True):
     if _vazio(v):
         return None, True
     if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return float(v), True
+        return (float(v), True) if math.isfinite(v) else (None, False)
     s = re.sub(r"[R$%\s]", "", str(v).strip())
+    negativo_contabil = s.startswith("(") and s.endswith(")")
+    if negativo_contabil:
+        s = "-" + s[1:-1]
     if "," in s and "." in s:
         if s.rfind(",") > s.rfind("."):
             s = s.replace(".", "").replace(",", ".")
@@ -82,9 +86,11 @@ def _conv_numero(v, milhar=True):
     elif milhar and re.match(r"^[+-]?\d{1,3}(\.\d{3})+$", s):
         s = s.replace(".", "")
     try:
-        return float(s), True
+        numero = float(s)
     except ValueError:
         return None, False
+    # 'inf', '1e999' etc. viram infinito no float: não é valor de negócio
+    return (numero, True) if math.isfinite(numero) else (None, False)
 
 
 def _conv_inteiro(v, milhar=True):
@@ -102,14 +108,19 @@ def _conv_data(v):
     if _vazio(v):
         return None, True
     if isinstance(v, pd.Timestamp):
-        return v.normalize(), True
+        # data com fuso vira a data local declarada, sem fuso (comparável)
+        return v.normalize().tz_localize(None), True
     s = str(v).strip()
     for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%Y/%m/%d", "%d-%m-%Y", "%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M:%S"):
         data = pd.to_datetime(s, format=fmt, errors="coerce")
         if not pd.isna(data):
             return data, True
     dt = pd.to_datetime(s, dayfirst=True, errors="coerce")
-    return (dt, True) if not pd.isna(dt) else (None, False)
+    if pd.isna(dt):
+        return None, False
+    if getattr(dt, "tzinfo", None) is not None:
+        dt = dt.normalize().tz_localize(None)
+    return dt, True
 
 
 def _conv_email(v):
@@ -131,7 +142,15 @@ def _conv_cpf(v):
     if _vazio(v):
         return None, True
     digs = re.sub(r"\D", "", str(v))
-    return (digs, True) if len(digs) == 11 else (None, False)
+    if len(digs) != 11 or len(set(digs)) == 1:
+        return None, False
+    # dígito verificador: CPF inventado/errado não passa como válido
+    for corte in (9, 10):
+        soma = sum(int(digs[i]) * (corte + 1 - i) for i in range(corte))
+        esperado = (soma * 10) % 11 % 10
+        if esperado != int(digs[corte]):
+            return None, False
+    return digs, True
 
 
 def _conv_booleano(v):

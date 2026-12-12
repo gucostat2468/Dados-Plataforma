@@ -174,7 +174,9 @@ def validar_regras(regras, tabelas=None, caminho="regras") -> list[str]:
             if minimo is None and maximo is None:
                 problemas.append(f"{c}: faixa precisa de 'minimo' e/ou 'maximo'")
             for campo, valor in (("minimo", minimo), ("maximo", maximo)):
-                if valor is not None and not isinstance(valor, (int, float)):
+                if isinstance(valor, bool):
+                    problemas.append(f"{c}.{campo}: precisa ser número ou data ISO")
+                elif valor is not None and not isinstance(valor, (int, float)):
                     # datas em texto ISO são aceitas para coluna de data
                     if not (isinstance(valor, str) and _data(valor) is not None):
                         problemas.append(f"{c}.{campo}: precisa ser número ou data ISO")
@@ -186,8 +188,15 @@ def validar_regras(regras, tabelas=None, caminho="regras") -> list[str]:
             if not padrao:
                 problemas.append(f"{c}.padrao: formato precisa do padrão (regex)")
             else:
+                texto_padrao = str(padrao)
+                # quantificador dentro de quantificador ((a+)+) trava a
+                # avaliação em texto longo (ReDoS): recusa na validação
+                if len(texto_padrao) > 500 or re.search(
+                        r"\([^)]*[+*][^)]*\)\s*[+*]", texto_padrao):
+                    problemas.append(f"{c}.padrao: padrão complexo demais "
+                                     "(risco de travar a avaliação); simplifique a regex")
                 try:
-                    re.compile(str(padrao))
+                    re.compile(texto_padrao)
                 except re.error as erro:
                     problemas.append(f"{c}.padrao: regex inválida ({erro})")
         if tipo == "referencial":
@@ -206,13 +215,21 @@ def validar_regras(regras, tabelas=None, caminho="regras") -> list[str]:
                 problemas.append(f"{c}.expressao: fórmula precisa da expressão (ex.: 'quantidade * preco')")
             else:
                 problemas += [f"{c}.expressao: {p}" for p in _validar_expressao(str(regra["expressao"]))]
-        if tipo == "frescor" and not isinstance(regra.get("max_dias"), (int, float)):
-            problemas.append(f"{c}.max_dias: frescor precisa do limite em dias")
-        if tipo == "volume" and regra.get("minimo_linhas") is None \
-                and regra.get("maximo_linhas") is None:
-            problemas.append(f"{c}: volume precisa de 'minimo_linhas' e/ou 'maximo_linhas'")
+        if tipo == "frescor" and (not isinstance(regra.get("max_dias"), (int, float))
+                                  or isinstance(regra.get("max_dias"), bool)
+                                  or regra.get("max_dias", -1) < 0):
+            problemas.append(f"{c}.max_dias: frescor precisa do limite em dias (>= 0)")
+        if tipo == "volume":
+            if regra.get("minimo_linhas") is None and regra.get("maximo_linhas") is None:
+                problemas.append(f"{c}: volume precisa de 'minimo_linhas' e/ou 'maximo_linhas'")
+            for campo in ("minimo_linhas", "maximo_linhas"):
+                valor = regra.get(campo)
+                if valor is not None and (not isinstance(valor, int)
+                                          or isinstance(valor, bool) or valor < 0):
+                    problemas.append(f"{c}.{campo}: precisa ser inteiro >= 0")
         if tipo == "condicional":
-            quando, entao = regra.get("quando") or {}, regra.get("entao") or {}
+            quando = regra.get("quando") if isinstance(regra.get("quando"), dict) else {}
+            entao = regra.get("entao") if isinstance(regra.get("entao"), dict) else {}
             if not quando.get("coluna") or "valor" not in quando:
                 problemas.append(f"{c}.quando: precisa de 'coluna' e 'valor'")
             if quando.get("operador", "==") not in OPERADORES:
