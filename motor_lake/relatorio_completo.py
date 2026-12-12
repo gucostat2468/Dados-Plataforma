@@ -1989,6 +1989,44 @@ def _cruzamentos_distribuicao(lv, c):
         lv.faixa(ws, linha, f"CRUZAMENTO — {cz['titulo'].upper()}", 10)
         tipos = {_legivel(cz["medida"]): cz["formato"], "Participação": "percentual"}
         linha = lv.tabela(ws, linha + 1, cz["tabela"], tipos)
+    res = analise.get("resultados")
+    if res:
+        rot = res["rotulo_entidade"]
+        lv.faixa(ws, linha, f"CLASSIFICAÇÃO E FORMA — {rot.upper()} "
+                 "(VITÓRIA, EMPATE, DERROTA, CASA × FORA)", 10)
+        ws.merge_range(linha + 1, 0, linha + 1, 9,
+                       "Aproveitamento é a fatia dos pontos disputados que cada um "
+                       "conquistou (100% seria vencer tudo). Forma mostra os últimos "
+                       f"{res['janela']} confrontos (V vitória, E empate, D derrota, do "
+                       "mais antigo ao mais recente). Sem sofrer/sem marcar/am­bos "
+                       "marcam são a fatia dos confrontos em que isso aconteceu.",
+                       lv.nota)
+        ws.set_row(linha + 1, 30)
+        tipos = {"Posição": "inteiro", "Confrontos": "inteiro", "Vitórias": "inteiro",
+                 "Empates": "inteiro", "Derrotas": "inteiro", "Saldo": "inteiro",
+                 "Pontos": "inteiro", "Aproveitamento": "percentual",
+                 f"Aproveitamento {res['rotulo_a']}": "percentual",
+                 f"Aproveitamento {res['rotulo_b']}": "percentual",
+                 f"Pontos nos últimos {res['janela']}": "inteiro",
+                 "Invicto há": "inteiro", "Sem sofrer": "percentual",
+                 "Sem marcar": "percentual", "Ambos marcam": "percentual"}
+        colunas = ["Posição", rot, "Confrontos", "Vitórias", "Empates", "Derrotas",
+                   f"{res['rotulo_valor']} a favor", f"{res['rotulo_valor']} contra",
+                   "Saldo", "Pontos", "Aproveitamento",
+                   f"Aproveitamento {res['rotulo_a']}",
+                   f"Aproveitamento {res['rotulo_b']}",
+                   f"Forma (últimos {res['janela']})", "Invicto há"]
+        linha = lv.tabela(ws, linha + 2,
+                          res["classificacao"].head(25)[colunas], tipos)
+        lv.faixa(ws, linha, "COMO OS CONFRONTOS TERMINAM — RESULTADOS E PLACARES", 10)
+        linha = lv.tabela(ws, linha + 1, res["distribuicao"],
+                          {"Confrontos": "inteiro", "Participação": "percentual"})
+        linha = lv.tabela(ws, linha, res["placares"],
+                          {"Confrontos": "inteiro", "Participação": "percentual"})
+        lv.faixa(ws, linha, "CONFRONTO DIRETO — PARES QUE MAIS SE ENFRENTARAM", 10)
+        linha = lv.tabela(ws, linha + 1, res["confronto_direto"],
+                          {"Confrontos": "inteiro", "Vitórias do primeiro": "inteiro",
+                           "Empates": "inteiro", "Vitórias do segundo": "inteiro"})
     distribuicao = analise.get("distribuicoes")
     if distribuicao is not None and len(distribuicao):
         lv.faixa(ws, linha, "DISTRIBUIÇÃO — O VALOR TÍPICO DE CADA MEDIDA", 10)
