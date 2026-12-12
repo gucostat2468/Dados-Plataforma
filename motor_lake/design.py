@@ -75,6 +75,31 @@ FORMATO_EXCEL = _FormatoExcel({
     "ano": "0",
 })
 
+# Ano, código e ID são identificadores, não quantidades: nunca ganham
+# separador de milhar ("2003", nunca "2.003"). Só medida de quantidade ganha.
+_PARTES_IDENTIFICADOR = {"ano", "year", "codigo", "cod", "id", "sk", "chave",
+                         "cep", "cpf", "cnpj", "telefone", "numero_documento"}
+
+
+def eh_identificador(nome_coluna) -> bool:
+    """True para ano/código/ID (pelo nome técnico ou pelo rótulo exibido)."""
+    texto = str(nome_coluna or "").strip().lower()
+    texto = texto.translate(str.maketrans("áàâãéêíóôõúç", "aaaaeeiooouc"))
+    partes = [p for p in re.split(r"[^a-z0-9]+", texto) if p]
+    if not partes:
+        return False
+    if partes[0] in _PARTES_IDENTIFICADOR or partes[-1] in {"id", "codigo", "cod"}:
+        return True
+    return texto in {"ano", "year", "codigo", "id"}
+
+
+def tipo_sem_milhar(nome_coluna, tipo):
+    """Formato seguro: identificador sempre sem milhar, mesmo se pedirem decimal."""
+    if eh_identificador(nome_coluna) and tipo not in (None, "texto", "data", "ano"):
+        return "ano"  # formato "0": inteiro puro, sem separador
+    return tipo
+
+
 ROTULOS_ESPECIAIS = {
     "ano_mes": "Ano-mês", "uf": "UF", "evento_principal": "Evento",
     "data": "Data", "ano": "Ano", "mes": "Mês", "nome_mes": "Mês",

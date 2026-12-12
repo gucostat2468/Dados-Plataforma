@@ -549,7 +549,7 @@ def resultados(contexto):
             f"Aproveitamento {rot_b}": aprov(fora),
             f"Forma (últimos {janela})": "".join(ult["resultado"]),
             f"Pontos nos últimos {janela}": float(ult["pontos"].sum()),
-            "Sequência atual": f"{seq}{ultimo}",
+            "Sequência mais recente (V/E/D seguidos)": f"{seq}{ultimo}",
             "Invicto há": invicto,
             "Sem sofrer": float((g["contra"] == 0).mean()),
             "Sem marcar": float((g["pro"] == 0).mean()),
@@ -587,11 +587,11 @@ def resultados(contexto):
     confronto = pd.DataFrame({
         "Confronto": pares["entidade"] + " × " + pares["adversario"],
         "Confrontos": pares["confrontos"].values,
-        "Vitórias do primeiro": pares["vitorias"].values,
-        "Empates": pares["empates"].values,
-        "Vitórias do segundo": pares["derrotas"].values,
-        f"{rot_val} do primeiro": pares["pro"].values,
-        f"{rot_val} do segundo": pares["contra"].values})
+        f"Vitórias do {rot_ent.lower()} da esquerda": pares["vitorias"].values,
+        "Empates entre os dois": pares["empates"].values,
+        f"Vitórias do {rot_ent.lower()} da direita": pares["derrotas"].values,
+        f"{rot_val} do {rot_ent.lower()} da esquerda": pares["pro"].values,
+        f"{rot_val} do {rot_ent.lower()} da direita": pares["contra"].values})
     # evolução acumulada de pontos por período (top entidades)
     evolucao = None
     col_periodo = cfg_r.get("periodo") if cfg_r.get("periodo") in dados.columns else None
@@ -640,9 +640,31 @@ def eventos(contexto):
 
 # ------------------------------------------------------------------ descobertas
 
+def _exposicao(contexto, dimensao):
+    """Exposição por categoria: registros e períodos distintos na fonte.
+
+    Sem normalizar por exposição, quem disputou 1 temporada parece "pequeno"
+    perto de quem disputou 23 — conclusão trivial e errada. Devolve
+    {categoria: (registros, períodos)} ou {} sem fonte com a dimensão.
+    """
+    for df in (contexto.get("silver") or {}).values():
+        if dimensao not in df or not len(df):
+            continue
+        periodo = next((c for c in ("temporada", "ano", "ano_mes", "periodo")
+                        if c in df), None)
+        saida = {}
+        for valor, g in df.groupby(dimensao, dropna=False):
+            saida[rotulo_valor(valor)] = (
+                len(g), int(g[periodo].nunique()) if periodo else None)
+        return saida
+    return {}
+
+
+
 def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
     """Top descobertas ranqueadas por impacto: fato, hipótese e recomendação."""
-    achados = []
+    achados, nao_comparaveis = [], []
+    contexto["_nao_comparaveis"] = nao_comparaveis
     def add(titulo, fato, hipotese, recomendacao, impacto):
         achados.append({"titulo": titulo, "fato": fato, "hipotese": hipotese,
                         "recomendacao": recomendacao, "impacto": round(float(impacto), 1)})
@@ -657,7 +679,7 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
         add(f"{lider.iloc[0]} lidera em {med}",
             (f"{lider.iloc[0]} lidera {med} com "
              f"{fmt_valor(lider.iloc[1], r['formato'])}; há categorias "
-             f"negativas (devoluções/estornos), então participação sobre o "
+             f"negativas, então participação sobre o "
              f"total líquido não se aplica."
              if r.get("tem_negativo") else
              f"{lider.iloc[0]} responde por {fmt_pct(participacao_lider)} de {med} "
@@ -665,7 +687,7 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
              + (f"; são só {len(tab)} categorias neste recorte."
                 if poucos else
                 f"; os 3 primeiros somam {fmt_pct(r['top3_share'])}.")),
-            "Concentração alta pode ser força (foco) ou risco (dependência de poucos itens) — "
+            "Concentração alta pode ser força (foco) ou risco (dependência de poucas categorias) — "
             "o dado sozinho não diz qual dos dois.",
             (f"Proteja o líder (capacidade, qualidade e continuidade); com "
              f"poucas categorias, acompanhe a participação de cada uma."
@@ -676,22 +698,48 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
                        if pd.notna(participacao_lider) else 0.5))
         if (len(tab) >= 4 and pd.notna(ultimo["Participação"])
                 and float(ultimo["Participação"]) < 0.02):
-            add(f"{ultimo.iloc[0]} quase não aparece em {med}",
-                f"{ultimo.iloc[0]} é o menor {dim}: {fmt_valor(ultimo.iloc[1], r['formato'])} "
-                f"({fmt_pct(ultimo['Participação'])} do total).",
-                "Pode ser item novo, pouco visível, com capacidade limitada ou simplesmente sem demanda.",
-                "Decida com a área: investir por um período de teste ou "
-                "descontinuar para liberar recursos e atenção.",
-                25 + 30 * (1 - float(ultimo["Participação"])))
+            exposicao = _exposicao(contexto, r["dimensao"])
+            registros, periodos = exposicao.get(str(ultimo.iloc[0]), (None, None))
+            exposicoes = [v[0] for v in exposicao.values()] or [0]
+            mediana_exp = float(pd.Series(exposicoes).median()) or 1.0
+            # Pouca exposição (disputou pouquíssimas temporadas/registros):
+            # não é descoberta de desempenho, é falta de base comparável.
+            if registros is not None and registros < 0.25 * mediana_exp:
+                nao_comparaveis.append({
+                    "categoria": str(ultimo.iloc[0]), "dimensao": dim,
+                    "medida": med,
+                    "fato": (f"{ultimo.iloc[0]} soma {fmt_valor(ultimo.iloc[1], r['formato'])} "
+                             f"({fmt_pct(ultimo['Participação'])} do total), mas com pouca "
+                             f"exposição: {registros} registros"
+                             + (f" em {periodos} período(s)" if periodos else "")
+                             + f", contra uma mediana de {mediana_exp:.0f} registros "
+                             f"por {dim}. Pouca exposição, não comparável: o total "
+                             "baixo reflete quanto participou, não desempenho."),
+                })
+            else:
+                taxa = (f" Normalizando pela exposição, são "
+                        f"{float(ultimo.iloc[1]) / registros:.2f} de {med} por registro "
+                        f"({registros} registros)."
+                        if registros else "")
+                add(f"{ultimo.iloc[0]} tem a menor participação em {med}",
+                    f"{ultimo.iloc[0]} é o menor {dim}: {fmt_valor(ultimo.iloc[1], r['formato'])} "
+                    f"({fmt_pct(ultimo['Participação'])} do total).{taxa}",
+                    f"Com exposição comparável às demais categorias de {dim}, a "
+                    "participação baixa não se explica só por ter participado menos; "
+                    "a causa não está nestes dados e precisa ser validada com a área.",
+                    f"Investigue com a área responsável por {dim} o que limita "
+                    f"{ultimo.iloc[0]} e defina se há ação possível neste domínio "
+                    "antes de tratar como prioridade.",
+                    25 + 30 * (1 - float(ultimo["Participação"])))
         if r["oportunidade"]:
             op = r["oportunidade"]
             add(f"Oportunidade: {op['item']}",
                 f"{op['item']} tem valor médio alto ({fmt_valor(op['medio'], r['formato'])} por "
                 f"{_legivel(op['volume']).lower()}) mas só {fmt_pct(op['share'])} de participação.",
-                "O valor por registro já é alto; o gargalo parece ser volume/alcance — "
-                "hipótese a validar com a área responsável.",
-                "Teste dar mais visibilidade/capacidade a esse item e meça por 30–60 dias "
-                "antes de escalar o investimento.",
+                "O valor por registro já é alto; a participação baixa acompanha "
+                "volume baixo — hipótese a validar com a área responsável.",
+                f"Valide com a área responsável por {dim} se há ação possível "
+                "para ampliar a participação e meça o efeito antes de escalar.",
                 55)
     for t in tends[:4]:
         serie, med = t["serie"], _legivel(t["medida"]).lower()
@@ -703,10 +751,10 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
                 add(f"{_legivel(t['medida'])} {direcao} {fmt_pct(abs(var))} no último período",
                     f"{rotulo_valor(serie.index[-1])} fechou em {fmt_valor(ultimo, t['formato'])}, "
                     f"contra {fmt_valor(anterior, t['formato'])} em {rotulo_valor(serie.index[-2])}.",
-                    "Pode ser sazonalidade, evento do calendário, mudança de regra/capacidade ou mudança real "
-                    "de demanda; compare com o mesmo período do ano anterior antes de concluir.",
+                    "Pode ser sazonalidade, evento do calendário ou mudança real no "
+                    "comportamento medido; compare com o mesmo período do ano anterior antes de concluir.",
                     "Confirme se o período está completo e cruze com o calendário de eventos; "
-                    "se a variação se repetir por 2–3 períodos, trate como tendência e ajuste meta/capacidade.",
+                    "se a variação se repetir por 2–3 períodos, trate como tendência.",
                     45 + min(abs(var), 1) * 50)
         if t["crescimento_total"] is not None and abs(t["crescimento_total"]) >= 0.2 and len(serie) >= 6:
             add(f"Trajetória de {med}: {fmt_pct(t['crescimento_total'], sinal=True)} no período analisado",
@@ -727,7 +775,7 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
              if cz["share_melhor"] is None else
              f"{combo} concentra {fmt_pct(cz['share_melhor'])} de {_legivel(cz['medida']).lower()} "
              f"({fmt_valor(float(melhor[cz['medida']]), cz['formato'])})."),
-            "Combinações fortes costumam indicar onde o público e a oferta se encontram; "
+            "Combinações fortes indicam onde o resultado se concentra; "
             "não prova que replicar a combinação em outro recorte dê o mesmo resultado.",
             "Replique a combinação em um recorte parecido como teste controlado e compare.",
             35 + 50 * (cz["share_melhor"] or 0.3))
@@ -785,4 +833,5 @@ def analisar(contexto):
         "fluxo": fluxo_dados, "eventos": eventos(contexto),
         "resultados": resultados(contexto),
         "descobertas": descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score),
+        "nao_comparaveis": contexto.get("_nao_comparaveis") or [],
     }

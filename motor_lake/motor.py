@@ -39,7 +39,7 @@ from ingestao.linhagem import gravar_linhagem, registro_de_leitura
 from motor_lake.privacidade import colunas_sensiveis, mascarar_tabelas, mascarar_valor
 from motor_lake import config as cfg
 from motor_lake.caminhos import BRONZE, CONTROLE, GOLD, SILVER, migrar_pastas_antigas
-from motor_lake.design import FORMATO_EXCEL, NAVY, configurar_pagina
+from motor_lake.design import FORMATO_EXCEL, NAVY, configurar_pagina, tipo_sem_milhar
 from motor_lake.excel_saida import _legivel, escrever_livro_modelo, escrever_livro_relatorios
 from motor_lake.guia_modelo import gerar_guia
 from motor_lake.limpeza import (
@@ -1175,7 +1175,7 @@ def escrever_excel(abas, caminho, formatos=None, legivel=False):
                 amostra = df[col].dropna().astype(str).head(500)
                 maior = max([len(str(col)), *(len(v) for v in amostra)], default=12)
                 largura = min(max(maior + 3, 13), 42)
-                ws.set_column(j, j, largura, estilos.get(formatos.get(col)))
+                ws.set_column(j, j, largura, estilos.get(tipo_sem_milhar(col, formatos.get(col))))
 
 
 def gravar_json_relatorio(df, formatos, r, caminho):

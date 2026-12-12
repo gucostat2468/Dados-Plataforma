@@ -151,7 +151,7 @@ def _painel_ranking(r, cores):
     lider = tab.iloc[0]
     if r.get("tem_negativo"):
         leitura = (f"{lider.iloc[0]} lidera com {fmt_valor(float(lider.iloc[1]), r['formato'])}. "
-                   f"Há categorias negativas (devoluções/estornos): participação "
+                   f"Há categorias negativas: participação "
                    f"sobre o total líquido não se aplica, leia os valores. "
                    f"Cada barra tem a cor fixa da categoria em todo o relatório. "
                    f"Na tabela, 'Soma até aqui' é a soma correndo de cima para baixo: "
@@ -196,7 +196,7 @@ def _painel_participacao(r, cores, tipo, pid):
         tipo = "bar"
         leitura = (f"{categorias[lider_i]} lidera {med.lower()} com "
                    f"{fmt_valor(valores[lider_i], r['formato'])}. Há categorias "
-                   f"negativas (devoluções/estornos), então participação em "
+                   f"negativas, então participação em "
                    f"fatia não se aplica; o detalhe está na tabela ao lado.")
     else:
         leitura = (f"{categorias[lider_i]} fica com {fmt_pct(valores[lider_i] / total)} de {med.lower()}. "
@@ -322,7 +322,7 @@ def _composicao_tempo(contexto, cores):
                    "entre o primeiro e o último período.")
         tabela = pd.DataFrame({"Período": categorias, **{str(c): pivo[c].astype(float).values
                                                          for c in principais},
-                               "Total": total_periodo.values})
+                               f"Total de {med.lower()} no período": total_periodo.values})
         tipos = {c: formatos.get(medida, "decimal") for c in tabela.columns if c != "Período"}
         return _painel("composicao-tempo", "composicao",
                        f"Como a mistura de {dim} em {med.lower()} mudou no tempo?",
@@ -375,7 +375,7 @@ def _composicao_cruzamento(contexto, cz, cores):
                "coluna misturada é diversificação.")
     tabela = pd.DataFrame({col_dim[0]: categorias,
                            **{str(c): pivo[c].astype(float).values for c in principais},
-                           "Total": pivo[principais].sum(axis=1).values})
+                           f"Total de {col_med.lower()} da linha": pivo[principais].sum(axis=1).values})
     tipos = {c: cz["formato"] for c in tabela.columns if c != col_dim[0]}
     return _painel("composicao-cruzamento", "composicao",
                    f"Do que é feito {col_med.lower()} em cada {_dim_texto(grupos[0])}?",
@@ -400,7 +400,7 @@ def _painel_heatmap(contexto, cz):
                f"({fmt_valor(float(pivo.loc[melhor]), cz['formato'])}). "
                "Linhas e colunas frias são combinações fracas ou não exploradas.")
     tabela = pivo.reset_index().rename(columns={col_dim[0]: col_dim[0]})
-    tabela["Total"] = pivo.sum(axis=1).values
+    tabela[f"Total de {col_med.lower()} da linha"] = pivo.sum(axis=1).values
     tipos = {c: cz["formato"] for c in tabela.columns if c != col_dim[0]}
     return _painel("heatmap", "cruzamento",
                    f"Onde {_dim_texto(grupos[0])} × {_dim_texto(grupos[1])} esquenta?",
@@ -512,7 +512,7 @@ def _paineis_resultado(res, cores):
                "recente; V vitória, E empate, D derrota). Quem está quente agora "
                "não é necessariamente quem lidera a história.")
     tabela = forma[[rot, f"Forma (últimos {janela})",
-                    f"Pontos nos últimos {janela}", "Sequência atual",
+                    f"Pontos nos últimos {janela}", "Sequência mais recente (V/E/D seguidos)",
                     "Invicto há"]].copy()
     paineis.append(_painel(
         "resultado-forma", "fluxo",

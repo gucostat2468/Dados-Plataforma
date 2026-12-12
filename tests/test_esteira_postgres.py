@@ -481,7 +481,7 @@ def test_ano_em_tendencia_e_exibido_sem_decimal(tmp_path: Path):
     aba = load_workbook(caminho, data_only=True)["4. Tendências"]
     linha_ano = next(linha for linha in range(1, aba.max_row + 1)
                      if aba.cell(linha, 1).value == 2019)
-    assert aba.cell(linha_ano, 1).number_format == "[$-416]#,##0"  # pt-BR explícito
+    assert aba.cell(linha_ano, 1).number_format == "0"  # ano sem milhar: 2019, não 2.019
     assert aba.cell(linha_ano + 1, 1).value == 2020
     assert aba.cell(linha_ano + 2, 1).value is None
 
