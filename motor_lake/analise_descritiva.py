@@ -125,7 +125,9 @@ def _variacao(atual, base):
 
 
 def _eh_tempo(coluna):
-    return coluna in ("ano_mes", "data", "ano", "mes", "trimestre") or "ano_mes" in coluna
+    return (coluna in ("ano_mes", "data", "ano", "mes", "trimestre", "temporada", "season")
+            or "ano_mes" in coluna or coluna.startswith("ano_")
+            or coluna.endswith("_ano"))
 
 
 # ------------------------------------------------------------------ score
@@ -378,8 +380,8 @@ def distribuicoes(contexto):
             c = c or {}
             if c.get("tipo") not in ("numero", "inteiro") or coluna not in df:
                 continue
-            if any(k in coluna.split("_") for k in ("id", "codigo", "cod")):
-                continue
+            if any(k in coluna.split("_") for k in ("id", "codigo", "cod", "ano", "temporada", "season")):
+                continue  # identificador/ano não é medida: distribuição dele não informa
             serie = pd.to_numeric(df[coluna], errors="coerce").dropna()
             if len(serie) < 10 or serie.nunique() < 3:
                 continue
@@ -495,6 +497,8 @@ def resultados(contexto):
     if len(dados) < 4:
         return None
     col_data = cfg_r.get("data") if cfg_r.get("data") in dados.columns else None
+    col_periodo_exp = cfg_r.get("periodo") if cfg_r.get("periodo") in dados.columns else None
+    rot_periodo = cfg_r.get("rotulo_periodo") or "Períodos"
     if col_data:
         dados["_data"] = pd.to_datetime(dados[col_data], errors="coerce")
         dados = dados.sort_values("_data", kind="stable")
@@ -512,6 +516,7 @@ def resultados(contexto):
             "lado": rot_a if lado == "a" else rot_b,
             "pro": dados[pro].astype(float), "contra": dados[contra].astype(float),
             "_data": dados["_data"] if col_data else pd.NaT,
+            "_periodo": dados[col_periodo_exp] if col_periodo_exp else None,
             "_ordem": range(len(dados))})
         partes.append(parte)
     longo = pd.concat(partes, ignore_index=True).sort_values(
@@ -537,6 +542,7 @@ def resultados(contexto):
         def aprov(x): return float(x["pontos"].sum() / (pv * len(x))) if len(x) and pv else np.nan
         linhas.append({
             rot_ent: entidade, "Confrontos": len(g),
+            rot_periodo: int(g["_periodo"].nunique()) if col_periodo_exp else len(g),
             "Vitórias": int((g["resultado"] == "V").sum()),
             "Empates": int((g["resultado"] == "E").sum()),
             "Derrotas": int((g["resultado"] == "D").sum()),
@@ -610,6 +616,7 @@ def resultados(contexto):
         evolucao.columns = ["Período"] + [str(c) for c in evolucao.columns[1:]]
     return {"tabela": tabela, "rotulo_entidade": rot_ent, "rotulo_valor": rot_val,
             "rotulo_a": rot_a, "rotulo_b": rot_b, "janela": janela,
+            "rotulo_periodo": rot_periodo,
             "classificacao": classificacao, "distribuicao": dist,
             "placares": dist_placares, "confronto_direto": confronto,
             "evolucao": evolucao, "confrontos": total,

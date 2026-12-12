@@ -116,7 +116,7 @@ def test_descobertas_fato_hipotese_recomendacao(tmp_path):
     escrever_relatorio_completo(contexto, caminho)
     livro = load_workbook(caminho)
     assert livro.sheetnames[:3] == ["1. Visão Executiva", "2. Dashboard", "3. Indicadores"]
-    assert len(livro["1. Visão Executiva"]._charts) >= 2  # dashboard
+    assert len(livro["1. Visão Executiva"]._charts) == 0  # curadoria: gráfico uma vez só, no Dashboard
     textos = [str(c.value) for aba in livro.worksheets for linha in aba.iter_rows()
               for c in linha if c.value]
     assert any("Qualidade do dado" in t for t in textos)

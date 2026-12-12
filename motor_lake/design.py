@@ -77,7 +77,7 @@ FORMATO_EXCEL = _FormatoExcel({
 
 # Ano, código e ID são identificadores, não quantidades: nunca ganham
 # separador de milhar ("2003", nunca "2.003"). Só medida de quantidade ganha.
-_PARTES_IDENTIFICADOR = {"ano", "year", "codigo", "cod", "id", "sk", "chave",
+_PARTES_IDENTIFICADOR = {"ano", "year", "temporada", "season", "codigo", "cod", "id", "sk", "chave",
                          "cep", "cpf", "cnpj", "telefone", "numero_documento"}
 
 
@@ -131,6 +131,8 @@ def rotulo_valor(valor):
             return "Não informado"
     except (TypeError, ValueError):
         pass
+    if isinstance(valor, float) and valor.is_integer():
+        valor = int(valor)  # ano 2019.0 lê-se 2019, nunca "2019.0"
     texto = str(valor).strip()
     if texto.lower() in {"nan", "none", "nat", "<na>", ""}:
         return "Não informado"

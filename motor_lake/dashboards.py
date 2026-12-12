@@ -117,7 +117,8 @@ def _painel_tendencia(t, cores):
                    [_serie(med, serie.values, FAMILIAS["tendencia"][0]),
                     _serie("Média móvel (3 períodos)", movel.values, "#B85518", tracejada=True)],
                    t["formato"], tabela, tipos, largura="inteira", orientacao="horizontal",
-                   eixo_y=med, medida=t["medida"], angulo="tendencia")
+                   eixo_y=med, medida=t["medida"], dimensao=t.get("dimensao"),
+                   angulo="tendencia")
 
 
 def _painel_acumulado(t):
@@ -136,7 +137,7 @@ def _painel_acumulado(t):
                    leitura, "area", rotulos,
                    [_serie(f"{med} acumulado", acumulado.values, FAMILIAS["tendencia"][0])],
                    t["formato"], tabela, {f"{med} acumulado": t["formato"]}, eixo_y=med,
-                   medida=t["medida"], angulo="tendencia")
+                   medida=t["medida"], dimensao=t.get("dimensao"), angulo="tendencia")
 
 
 def _tabela_ranking(r, limite=10):
@@ -330,7 +331,8 @@ def _composicao_tempo(contexto, cores):
                        f"Como a mistura de {dim} em {med.lower()} mudou no tempo?",
                        leitura, "column_stacked", categorias, series,
                        formatos.get(medida, "decimal"), tabela, tipos,
-                       largura="inteira", eixo_y=med)
+                       largura="inteira", eixo_y=med, medida=medida,
+                       dimensao=grupos[1], angulo="composicao-tempo")
     return None
 
 
@@ -382,7 +384,8 @@ def _composicao_cruzamento(contexto, cz, cores):
     return _painel("composicao-cruzamento", "composicao",
                    f"Do que é feito {col_med.lower()} em cada {_dim_texto(grupos[0])}?",
                    leitura, "column_stacked", categorias, series, cz["formato"],
-                   tabela, tipos, largura="inteira", eixo_y=col_med)
+                   tabela, tipos, largura="inteira", eixo_y=col_med,
+                   medida=medida, dimensao=" x ".join(grupos), angulo="cruzamento")
 
 
 def _painel_heatmap(contexto, cz):
@@ -397,17 +400,23 @@ def _painel_heatmap(contexto, cz):
     if pivo.shape[0] < 2 or pivo.shape[1] < 2:
         return None
     melhor = pivo.stack().idxmax()
-    leitura = (f"Mapa de calor: quanto mais forte a cor, maior {col_med.lower()}. "
-               f"O ponto mais quente é {melhor[0]} + {melhor[1]} "
+    leitura = (f"Como ler as cores: azul bem claro é valor baixo, azul médio é valor "
+               f"intermediário e azul escuro é valor alto de {col_med.lower()} — a cor "
+               f"acompanha o número escrito em cada célula, nunca substitui. "
+               f"O ponto mais quente (azul mais escuro) é {melhor[0]} + {melhor[1]} "
                f"({fmt_valor(float(pivo.loc[melhor]), cz['formato'])}). "
-               "Linhas e colunas frias são combinações fracas ou não exploradas.")
+               "Célula clara é combinação fraca ou não explorada; célula vazia é "
+               "combinação que não existe (ex.: um grupo contra ele mesmo).")
+    for rotulo_diag in set(pivo.index) & set(pivo.columns):
+        pivo.loc[rotulo_diag, rotulo_diag] = np.nan
     tabela = pivo.reset_index().rename(columns={col_dim[0]: col_dim[0]})
     tabela[f"Total de {col_med.lower()} da linha"] = pivo.sum(axis=1).values
     tipos = {c: cz["formato"] for c in tabela.columns if c != col_dim[0]}
     return _painel("heatmap", "cruzamento",
                    f"Onde {_dim_texto(grupos[0])} × {_dim_texto(grupos[1])} esquenta?",
                    leitura, "heatmap", [str(v) for v in pivo.index], [], cz["formato"],
-                   tabela, tipos, largura="inteira", mapa_calor=True) | {
+                   tabela, tipos, largura="inteira", mapa_calor=True,
+                   medida=medida, dimensao=" x ".join(grupos), angulo="cruzamento") | {
                        "mapa_calor_limiar": float(pivo.values.max()) * 0.55}
 
 
@@ -450,6 +459,7 @@ def _painel_dispersao(contexto, cores):
                                pontos=cores.cores(categorias))],
                        formatos.get(y, "decimal"), tabela, tipos,
                        eixo_x=_legivel(x), eixo_y=_legivel(y),
+                       medida=y, dimensao=f"{grupos[0]}:{x}", angulo="dispersao",
                        ) | {"valores_x": dados[x].astype(float).tolist(),
                             "formato_x": formatos.get(x, "decimal")}
     return None
@@ -584,8 +594,10 @@ def _paineis_resultado(res, cores):
             angulo="evolucao-acumulada"))
     # --- perspectivas a mais do inventário (sem repetir ângulo) ---
     cla_todas = res["classificacao"]
-    mediana_confrontos = float(cla_todas["Confrontos"].median()) or 1
-    comparaveis = cla_todas[cla_todas["Confrontos"] >= 0.5 * mediana_confrontos].copy()
+    from motor_lake.curadoria import exposicao_minima_taxa
+    mediana_confrontos = exposicao_minima_taxa(cla_todas["Confrontos"]) or 1
+    comparaveis = cla_todas[cla_todas["Confrontos"] >= mediana_confrontos].copy()
+    rot_per = res.get("rotulo_periodo") or "Períodos"
     col_pro, col_contra = f"{res['rotulo_valor']} a favor", f"{res['rotulo_valor']} contra"
     if len(comparaveis) >= 4 and col_pro in comparaveis:
         comparaveis["pro_por"] = comparaveis[col_pro] / comparaveis["Confrontos"]
@@ -594,7 +606,7 @@ def _paineis_resultado(res, cores):
         melhor_ataque = comparaveis.loc[comparaveis["pro_por"].idxmax()]
         melhor_defesa = comparaveis.loc[comparaveis["contra_por"].idxmin()]
         leitura = (f"Cada ponto é um {rot.lower()} com exposição comparável "
-                   f"(pelo menos metade da mediana de confrontos; quem disputou pouco "
+                   f"(pelo menos a mediana de {fmt_valor(mediana_confrontos, 'inteiro')} confrontos; quem disputou pouco "
                    f"fica fora para não distorcer). Horizontal: {res['rotulo_valor'].lower()} "
                    f"sofridos por confronto — quanto mais à esquerda, melhor a defesa. "
                    f"Vertical: {res['rotulo_valor'].lower()} marcados por confronto — "
@@ -643,20 +655,39 @@ def _paineis_resultado(res, cores):
         col_ef = "Pontos por " + res["rotulo_valor"].lower() + " a favor"
         if col_ef in comparaveis:
             ef = comparaveis.sort_values(col_ef, ascending=False).head(10)
+            fora = cla_todas[cla_todas["Confrontos"] < mediana_confrontos]
+            lider_bruto = cla_todas.sort_values(col_ef, ascending=False).iloc[0]
+            nota_fora = ""
+            if lider_bruto[rot] not in set(ef[rot]):
+                nota_fora = (f" Sem o corte, {lider_bruto[rot]} apareceria no topo "
+                             f"({fmt_valor(float(lider_bruto[col_ef]), 'decimal')} pontos por "
+                             f"{res['rotulo_valor'].lower()}), mas com base pequena: "
+                             f"{fmt_valor(float(lider_bruto['Confrontos']), 'inteiro')} confrontos"
+                             + (f" em {int(lider_bruto[rot_per])} {rot_per.lower()}"
+                                if rot_per in cla_todas else "")
+                             + " — taxa de quem disputou pouco não é comparável e fica fora do ranking.")
             leitura = (f"Eficiência: quantos pontos cada {rot.lower()} tira de cada "
-                       f"{res['rotulo_valor'].lower()} marcado, só com exposição comparável. "
-                       f"{ef.iloc[0][rot]} lidera com "
+                       f"{res['rotulo_valor'].lower()} marcado. Só entra quem tem exposição "
+                       f"comparável (pelo menos {fmt_valor(mediana_confrontos, 'inteiro')} confrontos, "
+                       f"a mediana do grupo; {len(fora)} ficaram fora por base pequena). "
+                       f"{ef.iloc[0][rot]} lidera entre os comparáveis com "
                        f"{fmt_valor(float(ef.iloc[0][col_ef]), 'decimal')} pontos por "
-                       f"{res['rotulo_valor'].lower()}: marca pouco e pontua muito, "
-                       "ou segura resultado como ninguém.")
+                       f"{res['rotulo_valor'].lower()}, em "
+                       f"{fmt_valor(float(ef.iloc[0]['Confrontos']), 'inteiro')} confrontos"
+                       + (f" e {int(ef.iloc[0][rot_per])} {rot_per.lower()}"
+                          if rot_per in ef else "")
+                       + ": marca pouco e pontua muito, ou segura resultado como ninguém."
+                       + nota_fora)
             paineis.append(_painel(
                 "resultado-eficiencia", "ranking",
                 f"Quem transforma {res['rotulo_valor'].lower()} em ponto com mais eficiência?",
                 leitura, "bar", ef[rot].astype(str).tolist(),
                 [_serie(col_ef, ef[col_ef].astype(float), FAMILIAS["ranking"][0],
                         pontos=cores.cores(ef[rot].astype(str).tolist()))],
-                "decimal", ef[[rot, col_ef, "Pontos", col_pro]].copy(),
-                {col_ef: "decimal", "Pontos": "inteiro", col_pro: "inteiro"},
+                "decimal", ef[[rot, col_ef, "Pontos", col_pro, "Confrontos"]
+                              + ([rot_per] if rot_per in ef else [])].copy(),
+                {col_ef: "decimal", "Pontos": "inteiro", col_pro: "inteiro",
+                 "Confrontos": "inteiro", rot_per: "inteiro"},
                 eixo_x=col_ef, angulo="eficiencia"))
     placares = res.get("placares")
     if placares is not None and len(placares):
@@ -779,8 +810,9 @@ def montar_paineis(contexto, analise):
                                             max(tabela_recorte[rot_s].sum(), 1)})}
             paineis.append(_painel_participacao(fake, cores, "doughnut", "participacao-rosca"))
 
-    composicao = _composicao_tempo(contexto, cores) or (
-        _composicao_cruzamento(contexto, cruzes[0], cores) if cruzes else None)
+    # cruzamento dimensão×dimensão entra como mapa de calor (abaixo),
+    # não também como empilhado: uma análise de cada coisa
+    composicao = _composicao_tempo(contexto, cores)
     if composicao:
         paineis.append(composicao)
     else:
@@ -806,8 +838,8 @@ def montar_paineis(contexto, analise):
         if heatmap:
             paineis.append(heatmap)
     paineis.extend(_paineis_resultado(analise.get("resultados"), cores))
-    if analise.get("score"):
-        paineis.append(_painel_qualidade(analise["score"]))
+    # qualidade não vira painel: a nota já está no banner e o detalhe,
+    # uma vez só, na aba Qualidade e Confiança (curadoria).
 
     # projeto com uma medida só: explica a concentração e o caminho
     medidas_declaradas = {m for nome, (df, formatos)
@@ -821,4 +853,18 @@ def montar_paineis(contexto, analise):
                 "para o dashboard diversificar os ângulos automaticamente.")
         paineis[0]["leitura"] += nota
         ausencias.append("Diversificação limitada:" + nota)
-    return {"paineis": paineis, "ausencias": ausencias, "cores": cores.mapa}
+    # Curadoria: nenhuma análise repetida e teto de painéis. O que sai
+    # fica declarado na cobertura, não some em silêncio.
+    from motor_lake.curadoria import MAX_PAINEIS_DASHBOARD, curar_paineis
+    limite = int(((contexto["projeto"].get("analise") or {}).get("curadoria") or {})
+                 .get("max_paineis", MAX_PAINEIS_DASHBOARD))
+    paineis, cortados = curar_paineis(paineis, limite)
+    if cortados:
+        ausencias.append(
+            "Curadoria (uma análise de cada coisa): "
+            + "; ".join(f"'{p['pergunta']}'" for p in cortados)
+            + " não entraram de novo — mesma medida/dimensão já analisada "
+              "neste relatório ou excedente do teto de painéis; os dados "
+              "completos estão no anexo.")
+    return {"paineis": paineis, "ausencias": ausencias, "cores": cores.mapa,
+            "cortados": cortados}
