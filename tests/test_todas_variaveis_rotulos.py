@@ -17,7 +17,7 @@ def test_dispersao_nomes_espacados():
     nomes = [f"Clube{i}" for i in range(15)]
     rot = _rotulos_dispersao_sem_amontoar(list(range(15)), list(range(15)), nomes=nomes)
     visiveis = [c["value"] for c in rot["custom"] if "delete" not in c]
-    assert 0 < len(visiveis) <= 9 and all(v in nomes for v in visiveis)
+    assert visiveis == nomes  # nome em toda bolinha (regra do Gustavo), posição alternada
 
 def test_estatistica_sem_forma_nao_some():
     import inspect

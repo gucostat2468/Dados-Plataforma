@@ -422,6 +422,28 @@ def _painel_heatmap(contexto, cz):
                        "mapa_calor_limiar": float(pivo.values.max()) * 0.55}
 
 
+def _como_ler_dispersao(entidade, esquerda, direita, embaixo, em_cima, canto):
+    """Explicação dos quatro lados da dispersão em linguagem leiga."""
+    return (f"Como ler as bolinhas: cada bolinha é um {entidade}. "
+            f"À esquerda = {esquerda}; à direita = {direita}; "
+            f"embaixo = {embaixo}; em cima = {em_cima}. {canto} ")
+
+
+def _separar_periodos_parciais(pp, col_base="jogos_com_dado", limiar=0.25):
+    """Período com base ínfima (<25% da mediana) não é comparável:
+    sai da linha e fica declarado. Devolve (comparáveis, parciais)."""
+    if col_base not in pp or len(pp) < 3:
+        return pp, pp.iloc[0:0]
+    base = pd.to_numeric(pp[col_base], errors="coerce")
+    mediana = base.median()
+    if not mediana or pd.isna(mediana):
+        return pp, pp.iloc[0:0]
+    mascara = base >= limiar * mediana
+    if mascara.sum() < 3:  # não esvazia a série
+        return pp, pp.iloc[0:0]
+    return pp[mascara], pp[~mascara]
+
+
 def _painel_dispersao(contexto, cores):
     """Duas medidas por categoria: preço/volume × resultado (associação, não causa)."""
     projeto = contexto["projeto"]
@@ -441,13 +463,18 @@ def _painel_dispersao(contexto, cores):
         dados = dados.dropna()
         if len(dados) < 4 or dados[x].nunique() < 3:
             continue
-        dados = dados.sort_values(y, ascending=False).head(15)
+        dados = dados.sort_values(y, ascending=False).head(12)
         categorias = [rotulo_valor(v) for v in dados[grupos[0]]]
         correlacao = float(dados[x].corr(dados[y])) if dados[y].nunique() > 1 else 0.0
         forca = ("forte" if abs(correlacao) >= 0.7 else "moderada" if abs(correlacao) >= 0.4
                  else "fraca")
-        leitura = (f"Cada ponto é um {_legivel(grupos[0]).lower()}: horizontal é {_legivel(x).lower()}, "
-                   f"vertical é {_legivel(y).lower()}. A associação é {forca} "
+        leitura = (_como_ler_dispersao(
+                       _legivel(grupos[0]).lower(),
+                       f"menos {_legivel(x).lower()}", f"mais {_legivel(x).lower()}",
+                       f"menos {_legivel(y).lower()}", f"mais {_legivel(y).lower()}",
+                       "O canto superior esquerdo entrega mais com menos; o inferior "
+                       "direito, menos com mais.")
+                   + f"A associação é {forca} "
                    f"(correlação {correlacao:.2f}".replace(".", ",") + ") — associação não prova causa; "
                    "pontos isolados no alto são os que mais entregam com menos volume.")
         tabela = pd.DataFrame({_legivel(grupos[0]): categorias,
@@ -613,15 +640,20 @@ def _paineis_resultado(res, cores):
     if len(comparaveis) >= 4 and col_pro in comparaveis:
         comparaveis["pro_por"] = comparaveis[col_pro] / comparaveis["Confrontos"]
         comparaveis["contra_por"] = comparaveis[col_contra] / comparaveis["Confrontos"]
-        top = comparaveis.head(15)
+        top = comparaveis.head(12)
         melhor_ataque = comparaveis.loc[comparaveis["pro_por"].idxmax()]
         melhor_defesa = comparaveis.loc[comparaveis["contra_por"].idxmin()]
-        leitura = (f"Cada ponto é um {rot.lower()} com exposição comparável "
+        leitura = (_como_ler_dispersao(
+                       rot.lower(),
+                       f"sofre poucos {res['rotulo_valor'].lower()} (defesa boa)",
+                       f"sofre muitos {res['rotulo_valor'].lower()} (defesa vazada)",
+                       f"marca poucos {res['rotulo_valor'].lower()} (ataque fraco)",
+                       f"marca muitos {res['rotulo_valor'].lower()} (ataque forte)",
+                       "O melhor canto é o superior esquerdo: marca muito e sofre pouco. "
+                       "O pior é o inferior direito: marca pouco e sofre muito.")
+                   + f"Só entra {rot.lower()} com exposição comparável "
                    f"(pelo menos a mediana de {fmt_valor(mediana_confrontos, 'inteiro')} confrontos; quem disputou pouco "
-                   f"fica fora para não distorcer). Horizontal: {res['rotulo_valor'].lower()} "
-                   f"sofridos por confronto — quanto mais à esquerda, melhor a defesa. "
-                   f"Vertical: {res['rotulo_valor'].lower()} marcados por confronto — "
-                   f"quanto mais alto, melhor o ataque. Melhor ataque: {melhor_ataque[rot]} "
+                   f"fica fora para não distorcer). Melhor ataque: {melhor_ataque[rot]} "
                    f"({fmt_valor(float(melhor_ataque['pro_por']), 'decimal')} por confronto); "
                    f"melhor defesa: {melhor_defesa[rot]} "
                    f"({fmt_valor(float(melhor_defesa['contra_por']), 'decimal')} sofridos por confronto).")
@@ -729,11 +761,17 @@ def _paineis_resultado(res, cores):
         mediana_jogos = por_ent["jogos_com_dado"].median() if len(por_ent) else 0
         comp = por_ent[por_ent["jogos_com_dado"] >= mediana_jogos].copy()
         if visao == "dispersao_aproveitamento" and len(comp) >= 4:
-            top = comp.sort_values("media", ascending=False).head(15)
+            top = comp.sort_values("media", ascending=False).head(12)
             corr = float(comp["media"].corr(comp["Aproveitamento"]))
-            leitura = (f"Cada ponto é um {rot.lower()} com exposição comparável. "
-                       f"Horizontal: {est['rotulo'].lower()} média por confronto. "
-                       f"Vertical: aproveitamento (fatia dos pontos disputados). "
+            leitura = (_como_ler_dispersao(
+                           rot.lower(),
+                           f"menos {est['rotulo'].lower()} por confronto",
+                           f"mais {est['rotulo'].lower()} por confronto",
+                           "aproveita poucos pontos", "aproveita muitos pontos",
+                           "O canto superior direito junta as duas coisas: muito "
+                           f"{est['rotulo'].lower()} e muito ponto. Bolinha em cima à "
+                           "esquerda pontua bem mesmo com pouco.")
+                       + f"Só {rot.lower()}s com exposição comparável. "
                        f"Correlação de {corr:.2f}".replace(".", ",") +
                        " — associação, não prova de causa: um número maior aqui não garante "
                        f"pontuar. {_cobertura(est)}")
@@ -761,11 +799,18 @@ def _paineis_resultado(res, cores):
                     "formato_x": "decimal"})
         elif visao == "dispersao_conversao" and len(comp) >= 4:
             col_gols = f"{res['rotulo_valor']} por confronto"
-            top = comp.sort_values("media", ascending=False).head(15)
+            top = comp.sort_values("media", ascending=False).head(12)
             corr = float(comp["media"].corr(comp[col_gols]))
-            leitura = (f"Cada ponto é um {rot.lower()} com exposição comparável. "
-                       f"Horizontal: {est['rotulo'].lower()} por confronto. "
-                       f"Vertical: {res['rotulo_valor'].lower()} marcados por confronto. "
+            leitura = (_como_ler_dispersao(
+                           rot.lower(),
+                           f"menos {est['rotulo'].lower()} por confronto",
+                           f"mais {est['rotulo'].lower()} por confronto",
+                           f"marca poucos {res['rotulo_valor'].lower()}",
+                           f"marca muitos {res['rotulo_valor'].lower()}",
+                           "O canto superior esquerdo é eficiência: marca muito "
+                           "finalizando pouco. O inferior direito finaliza muito "
+                           "e marca pouco.")
+                       + f"Só {rot.lower()}s com exposição comparável. "
                        f"Correlação de {corr:.2f}".replace(".", ",") +
                        " — finalizar mais costuma acompanhar marcar mais, mas "
                        f"ponto alto com valor baixo no eixo horizontal é eficiência. {_cobertura(est)}")
@@ -793,17 +838,38 @@ def _paineis_resultado(res, cores):
                 and len(est["por_periodo"]) >= 3:
             pp = est["por_periodo"]
             col_per = pp.columns[0]
+            comparaveis_pp, parciais_pp = _separar_periodos_parciais(pp)
+            nota_parcial = ""
+            faixa = _faixa_est(est)
+            if len(parciais_pp):
+                detalhes = "; ".join(
+                    f"{int(r[col_per])} tinha só {fmt_valor(float(r['jogos_com_dado']), 'inteiro')} "
+                    f"linhas com dado (contra ~{fmt_valor(float(pp['jogos_com_dado'].median()), 'inteiro')} "
+                    "numa temporada típica), então o valor dele não é comparável"
+                    for _, r in parciais_pp.iterrows())
+                nota_parcial = (f" Atenção ao começo da série: {detalhes}. Por isso a "
+                                "linha começa no primeiro período comparável e o período "
+                                "parcial fica só na tabela, marcado como parcial — ele "
+                                "parece diferente porque a base é ínfima, não porque o "
+                                "jogo mudou.")
+                faixa = (f"{int(comparaveis_pp[col_per].min())} a "
+                         f"{int(comparaveis_pp[col_per].max())}")
             leitura = (f"Média de {est['rotulo'].lower()} por {rot.lower()} em cada "
                        f"confronto, temporada a temporada. {_cobertura(est)} "
-                       "Temporada sem ponto na linha é temporada sem registro na fonte.")
+                       "Temporada sem ponto na linha é temporada sem registro na fonte."
+                       + nota_parcial)
             tabela = pp.rename(columns={"media": f"{est['rotulo']} por confronto",
                                         "jogos_com_dado": "Linhas com dado"})
+            if len(parciais_pp):
+                tabela["Situação"] = ["parcial"
+                                      if int(v) in set(parciais_pp[col_per].astype(int))
+                                      else "comparável" for v in pp[col_per]]
             paineis.append(_painel(
                 f"resultado-est-{est_id}", "tendencia",
-                f"Como {est['rotulo'].lower()} por confronto mudou de {_faixa_est(est)}?",
-                leitura, "line", pp[col_per].astype(int).astype(str).tolist(),
+                f"Como {est['rotulo'].lower()} por confronto mudou de {faixa}?",
+                leitura, "line", comparaveis_pp[col_per].astype(int).astype(str).tolist(),
                 [_serie(f"{est['rotulo']} por confronto",
-                        pp["media"].astype(float), FAMILIAS["tendencia"][0])],
+                        comparaveis_pp["media"].astype(float), FAMILIAS["tendencia"][0])],
                 "decimal", tabela,
                 {col_per: "ano", f"{est['rotulo']} por confronto": "decimal",
                  "Linhas com dado": "inteiro"},

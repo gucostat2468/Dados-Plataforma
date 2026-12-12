@@ -845,6 +845,29 @@ def _fmt_rotulo(v):
     return f"{v:.1f}".replace(".", ",")
 
 
+def _indices_rotulo_linha(vals, maximo=9):
+    """Pontos-chave da linha: início, fim, mínimo, máximo e viradas
+    (mudança de direção), espaçados para não amontoar."""
+    limpos=[(v,i) for i,v in enumerate(vals) if v is not None]
+    if not limpos: return set()
+    n=len(vals)
+    prioridade=[0,n-1,min(limpos)[1],max(limpos)[1]]
+    viradas=[]
+    for i in range(1,n-1):
+        a,b,c=vals[i-1],vals[i],vals[i+1]
+        if None in (a,b,c): continue
+        if (b-a)*(c-b)<0:  # subia e passou a descer, ou o contrário
+            viradas.append((abs(b-a)+abs(c-b),i))
+    prioridade += [i for _,i in sorted(viradas,reverse=True)]
+    idx=[]
+    for i in prioridade:
+        if vals[i] is None or i in idx: continue
+        if idx and i not in (0,n-1) and min(abs(i-j) for j in idx)<2: continue
+        idx.append(i)
+        if len(idx)>=maximo: break
+    return set(idx)
+
+
 def _rotulos_sem_amontoar(tipo, valores, formato, serie_idx=0, n_series=1, totais=None):
     """Rótulo de dados legível, nunca amontoado.
 
@@ -863,12 +886,10 @@ def _rotulos_sem_amontoar(tipo, valores, formato, serie_idx=0, n_series=1, totai
     if tipo in ("line","area"):
         if serie_idx>0:
             return None
-        if n<=10 and n_series==1:
+        base["font"]={"name":FONTE_GRAFICO,"size":9,"bold":True,"color":NAVY}
+        if n<=14 and n_series==1:
             return base
-        idx={0,n-1}
-        limpos=[(v,i) for i,v in enumerate(vals) if v is not None]
-        if limpos:
-            idx.add(min(limpos)[1]); idx.add(max(limpos)[1])
+        idx=_indices_rotulo_linha(vals)
         base["custom"]=[{"value":_fmt_rotulo(vals[i])} if i in idx and vals[i] is not None else {"delete":True} for i in range(n)]
         return base
     if tipo=="column_stacked" and totais:
@@ -884,18 +905,38 @@ def _rotulos_sem_amontoar(tipo, valores, formato, serie_idx=0, n_series=1, totai
     return base
 
 
-def _rotulos_dispersao_sem_amontoar(valores_x, valores_y, maximo=8, nomes=None):
-    """Nome junto do ponto só nos extremos e espaçados: 15 nomes
-    sobrepostos não se lê; a tabela de apoio traz todos."""
+def _rotulos_dispersao_sem_amontoar(valores_x, valores_y, maximo=12, nomes=None):
+    """Nome em toda bolinha quando cabe (até 20 pontos, fonte menor e
+    posição à direita); acima disso, extremos e espaçados."""
     n=len(valores_y)
-    if n<=maximo:
-        return {"category":True,"font":{"name":FONTE_GRAFICO,"size":9,"bold":True,"color":NAVY}}
+    if n<=20:
+        fonte={"name":FONTE_GRAFICO,"size":8 if n>12 else 9,"bold":True,"color":NAVY}
+        if nomes:
+            # bolinhas próximas: alterna a posição do nome para não amontoar
+            ordem=sorted(range(n), key=lambda i: (_num(valores_x[i]) or 0, _num(valores_y[i]) or 0))
+            posicoes={}
+            xs=[_num(v) for v in valores_x if _num(v) is not None]
+            ys=[_num(v) for v in valores_y if _num(v) is not None]
+            amp_x=(max(xs)-min(xs)) or 1; amp_y=(max(ys)-min(ys)) or 1
+            anterior=None; alterna=0
+            for i in ordem:
+                perto = anterior is not None and abs((_num(valores_x[i]) or 0)-(_num(valores_x[anterior]) or 0))<0.09*amp_x \
+                    and abs((_num(valores_y[i]) or 0)-(_num(valores_y[anterior]) or 0))<0.09*amp_y
+                if perto:
+                    alterna+=1
+                    posicoes[i]=["above","below","left"][alterna%3]
+                else:
+                    posicoes[i]="right"; alterna=0
+                anterior=i
+            return {"category":True,"position":"right","font":fonte,
+                    "custom":[{"value":str(nomes[i]),"position":posicoes[i]} for i in range(n)]}
+        return {"category":True,"position":"right","font":fonte}
     ordem=sorted(range(n), key=lambda i: (_num(valores_x[i]) or 0))
     passo=max(1,round(n/maximo))
     idx=set(ordem[::passo][:maximo])
     ys=[(_num(v),i) for i,v in enumerate(valores_y) if _num(v) is not None]
     if ys: idx.add(max(ys)[1])
-    return {"category":True,"font":{"name":FONTE_GRAFICO,"size":9,"bold":True,"color":NAVY},
+    return {"category":True,"position":"right","font":{"name":FONTE_GRAFICO,"size":9,"bold":True,"color":NAVY},
             "custom":[{"value":str(nomes[i])} if i in idx and nomes else {} if i in idx else {"delete":True} for i in range(n)]}
 
 def _bloco_grafico(lv, ws, linha, coluna, ultima_coluna, titulo, subtitulo, g, altura_px):
@@ -1789,8 +1830,19 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
         if tipo == "bar":
             grafico.set_y_axis(_eixo_categorias_barra(n))
         else:
+            folga={}
+            if tipo=="scatter":
+                _vals=[_num(v) for v in series[0]["valores"] if _num(v) is not None]
+                if _vals:
+                    _lo,_hi=min(_vals),max(_vals); _amp=(_hi-_lo) or abs(_hi) or 1
+                    folga={"max":_hi+0.18*_amp,"min":_lo-0.18*_amp}
+            if tipo in ("line","area"):
+                _vals=[_num(v) for s2 in series for v in s2["valores"] if _num(v) is not None]
+                if _vals:
+                    _lo,_hi=min(_vals),max(_vals); _amp=(_hi-_lo) or abs(_hi) or 1
+                    folga={"max":_hi+0.22*_amp,"min":max(0,_lo-0.12*_amp) if _lo>=0 else _lo-0.12*_amp}
             grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
-                                "num_format": fmt_eixo,
+                                "num_format": fmt_eixo, **folga,
                                 **({"min": 0} if tipo in ("column", "column_stacked")
                                    else {}),
                                 "name": painel.get("eixo_y"),
@@ -1805,7 +1857,13 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
             eixo_val["name_font"] = {"size": 9, "color": TEXTO_SUAVE}
             grafico.set_x_axis(eixo_val)
         else:
-            grafico.set_x_axis({
+            folga_x={}
+            if tipo=="scatter" and painel.get("valores_x"):
+                _vx=[_num(v) for v in painel["valores_x"] if _num(v) is not None]
+                if _vx:
+                    _lo,_hi=min(_vx),max(_vx); _amp=(_hi-_lo) or abs(_hi) or 1
+                    folga_x={"max":_hi+0.16*_amp,"min":_lo-0.10*_amp}
+            grafico.set_x_axis({**folga_x,
                             **({} if tipo in ("bar", "scatter") else
                                _eixo_categorias(n, rotacionar=n > 8)),
                             "num_font": (_eixo_categorias(n, rotacionar=n > 8)["num_font"]
