@@ -104,7 +104,9 @@ def _painel_tendencia(t, cores):
     leitura = (f"De {fmt_valor(primeiro, t['formato'])} ({rotulos[0]}) para "
                f"{fmt_valor(ultimo, t['formato'])} ({rotulos[-1]})"
                + (f", variação de {fmt_pct(var, sinal=True)} no período. " if var is not None else ". ")
-               + "A linha tracejada é a média móvel de 3 períodos: ela mostra a direção sem o ruído de cada mês.")
+               + "A linha tracejada é a média móvel de 3 períodos: ela mostra a direção sem o ruído de cada "
+               + ("ano." if all(len(str(v)) == 4 and str(v).isdigit() for v in serie.index)
+                  else "mês."))
     ult12 = serie.tail(11)
     tabela = pd.DataFrame([{"Leitura": med, **{_rotulo_periodo(k): float(v) for k, v in ult12.items()}},
                            {"Leitura": "Média móvel (3)",
@@ -151,11 +153,11 @@ def _painel_ranking(r, cores):
     lider = tab.iloc[0]
     if r.get("tem_negativo"):
         leitura = (f"{lider.iloc[0]} lidera com {fmt_valor(float(lider.iloc[1]), r['formato'])}. "
-                   f"Há categorias negativas: participação "
+                   f"Há valores negativos neste recorte: participação "
                    f"sobre o total líquido não se aplica, leia os valores. "
                    f"Cada barra tem a cor fixa da categoria em todo o relatório. "
                    f"Na tabela, 'Soma até aqui' é a soma correndo de cima para baixo: "
-                   f"mostra quantos itens concentram metade (ou quase tudo) do total.")
+                   f"mostra quantos {dim}s concentram metade (ou quase tudo) do total.")
     else:
         concentracao = (f"são só {len(r['tabela'])} categorias neste recorte"
                         if len(r["tabela"]) <= 3 else
@@ -164,7 +166,7 @@ def _painel_ranking(r, cores):
                    f"({fmt_pct(float(lider['Participação']))} do total); {concentracao}. "
                    f"Cada barra tem a cor fixa da categoria em todo o relatório. "
                    f"Na tabela, 'Soma até aqui' é a soma correndo de cima para baixo: "
-                   f"mostra quantos itens concentram metade (ou quase tudo) do total.")
+                   f"mostra quantos {dim}s concentram metade (ou quase tudo) do total.")
     tipos = {med: r["formato"], "Participação": "percentual", "Soma até aqui": "percentual"}
     return _painel(f"ranking-{r['dimensao']}", "ranking",
                    f"Quem mais pesa em {med.lower()} por {dim}?", leitura, "bar", categorias,
@@ -573,13 +575,106 @@ def _paineis_resultado(res, cores):
         leitura = ("Pontos acumulados período a período dos cinco primeiros: "
                    "linha que sobe rápido é época de domínio; linhas que se "
                    "cruzam são virada de hegemonia.")
-        tipos = {str(c): "inteiro" for c in entidades}
+        tipos = {str(c): "inteiro" for c in entidades} | {"Período": "ano"}
         paineis.append(_painel(
             "resultado-evolucao", "tendencia",
             "Como a liderança se acumulou período a período?",
             leitura, "line", evo["Período"].astype(str).tolist(), series,
             "inteiro", evo, tipos, largura="inteira", eixo_y="Pontos acumulados",
             angulo="evolucao-acumulada"))
+    # --- perspectivas a mais do inventário (sem repetir ângulo) ---
+    cla_todas = res["classificacao"]
+    mediana_confrontos = float(cla_todas["Confrontos"].median()) or 1
+    comparaveis = cla_todas[cla_todas["Confrontos"] >= 0.5 * mediana_confrontos].copy()
+    col_pro, col_contra = f"{res['rotulo_valor']} a favor", f"{res['rotulo_valor']} contra"
+    if len(comparaveis) >= 4 and col_pro in comparaveis:
+        comparaveis["pro_por"] = comparaveis[col_pro] / comparaveis["Confrontos"]
+        comparaveis["contra_por"] = comparaveis[col_contra] / comparaveis["Confrontos"]
+        top = comparaveis.head(15)
+        melhor_ataque = comparaveis.loc[comparaveis["pro_por"].idxmax()]
+        melhor_defesa = comparaveis.loc[comparaveis["contra_por"].idxmin()]
+        leitura = (f"Cada ponto é um {rot.lower()} com exposição comparável "
+                   f"(pelo menos metade da mediana de confrontos; quem disputou pouco "
+                   f"fica fora para não distorcer). Horizontal: {res['rotulo_valor'].lower()} "
+                   f"sofridos por confronto — quanto mais à esquerda, melhor a defesa. "
+                   f"Vertical: {res['rotulo_valor'].lower()} marcados por confronto — "
+                   f"quanto mais alto, melhor o ataque. Melhor ataque: {melhor_ataque[rot]} "
+                   f"({fmt_valor(float(melhor_ataque['pro_por']), 'decimal')} por confronto); "
+                   f"melhor defesa: {melhor_defesa[rot]} "
+                   f"({fmt_valor(float(melhor_defesa['contra_por']), 'decimal')} sofridos por confronto).")
+        tabela = top[[rot, "Confrontos", col_pro, col_contra]].copy()
+        tabela[f"{res['rotulo_valor']} marcados por confronto"] = top["pro_por"].values
+        tabela[f"{res['rotulo_valor']} sofridos por confronto"] = top["contra_por"].values
+        paineis.append(_painel(
+            "resultado-ataque-defesa", "dispersao",
+            f"Ataque × defesa: quem marca muito e sofre pouco?",
+            leitura, "scatter", top[rot].astype(str).tolist(),
+            [_serie(f"{res['rotulo_valor']} marcados por confronto",
+                    top["pro_por"].astype(float), FAMILIAS["dispersao"][0],
+                    pontos=cores.cores(top[rot].astype(str).tolist()))],
+            "decimal", tabela,
+            {"Confrontos": "inteiro", col_pro: "inteiro", col_contra: "inteiro",
+             f"{res['rotulo_valor']} marcados por confronto": "decimal",
+             f"{res['rotulo_valor']} sofridos por confronto": "decimal"},
+            largura="inteira",
+            eixo_x=f"{res['rotulo_valor']} sofridos por confronto",
+            eixo_y=f"{res['rotulo_valor']} marcados por confronto",
+            angulo="ataque-defesa") | {
+                "valores_x": top["contra_por"].astype(float).tolist(),
+                "formato_x": "decimal"})
+        saldo_top = comparaveis.sort_values("Saldo", ascending=False).head(10)
+        leitura = (f"Saldo é {res['rotulo_valor'].lower()} a favor menos contra, "
+                   f"só entre {rot.lower()}s com exposição comparável. "
+                   f"{saldo_top.iloc[0][rot]} tem o maior saldo "
+                   f"({fmt_valor(float(saldo_top.iloc[0]['Saldo']), 'inteiro')}); "
+                   "saldo alto com poucos pontos indica ataque forte e defesa vazada, "
+                   "ou o contrário — cruze com a classificação.")
+        paineis.append(_painel(
+            "resultado-saldo", "ranking",
+            f"Quem tem o maior saldo de {res['rotulo_valor'].lower()}?",
+            leitura, "bar", saldo_top[rot].astype(str).tolist(),
+            [_serie("Saldo", saldo_top["Saldo"].astype(float),
+                    FAMILIAS["ranking"][0],
+                    pontos=cores.cores(saldo_top[rot].astype(str).tolist()))],
+            "inteiro", saldo_top[[rot, "Saldo", col_pro, col_contra, "Pontos"]].copy(),
+            {"Saldo": "inteiro", col_pro: "inteiro", col_contra: "inteiro",
+             "Pontos": "inteiro"},
+            eixo_x="Saldo", angulo="saldo"))
+        col_ef = "Pontos por " + res["rotulo_valor"].lower() + " a favor"
+        if col_ef in comparaveis:
+            ef = comparaveis.sort_values(col_ef, ascending=False).head(10)
+            leitura = (f"Eficiência: quantos pontos cada {rot.lower()} tira de cada "
+                       f"{res['rotulo_valor'].lower()} marcado, só com exposição comparável. "
+                       f"{ef.iloc[0][rot]} lidera com "
+                       f"{fmt_valor(float(ef.iloc[0][col_ef]), 'decimal')} pontos por "
+                       f"{res['rotulo_valor'].lower()}: marca pouco e pontua muito, "
+                       "ou segura resultado como ninguém.")
+            paineis.append(_painel(
+                "resultado-eficiencia", "ranking",
+                f"Quem transforma {res['rotulo_valor'].lower()} em ponto com mais eficiência?",
+                leitura, "bar", ef[rot].astype(str).tolist(),
+                [_serie(col_ef, ef[col_ef].astype(float), FAMILIAS["ranking"][0],
+                        pontos=cores.cores(ef[rot].astype(str).tolist()))],
+                "decimal", ef[[rot, col_ef, "Pontos", col_pro]].copy(),
+                {col_ef: "decimal", "Pontos": "inteiro", col_pro: "inteiro"},
+                eixo_x=col_ef, angulo="eficiencia"))
+    placares = res.get("placares")
+    if placares is not None and len(placares):
+        comum = placares.iloc[0]
+        leitura = (f"O placar mais comum é {comum['Placar']}, em "
+                   f"{fmt_pct(float(comum['Participação']))} dos confrontos "
+                   f"({fmt_valor(float(comum['Confrontos']), 'inteiro')} vezes). "
+                   "Placar é lido como mandante × visitante: 1 x 0 é vitória magra de quem joga em casa.")
+        paineis.append(_painel(
+            "resultado-placares", "participacao",
+            "Quais placares mais se repetem?",
+            leitura, "bar", placares["Placar"].astype(str).tolist(),
+            [_serie("Confrontos", placares["Confrontos"].astype(float),
+                    FAMILIAS["participacao"][0],
+                    pontos=cores.cores(placares["Placar"].astype(str).tolist()))],
+            "inteiro", placares,
+            {"Confrontos": "inteiro", "Participação": "percentual"},
+            eixo_x="Confrontos", angulo="placares"))
     return paineis
 
 

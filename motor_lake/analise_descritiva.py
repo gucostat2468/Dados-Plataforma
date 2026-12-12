@@ -684,13 +684,13 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
              if r.get("tem_negativo") else
              f"{lider.iloc[0]} responde por {fmt_pct(participacao_lider)} de {med} "
              f"({fmt_valor(lider.iloc[1], r['formato'])} de {fmt_valor(r['total'], r['formato'])})"
-             + (f"; são só {len(tab)} categorias neste recorte."
+             + (f"; são só {len(tab)} {dim}s neste recorte."
                 if poucos else
                 f"; os 3 primeiros somam {fmt_pct(r['top3_share'])}.")),
-            "Concentração alta pode ser força (foco) ou risco (dependência de poucas categorias) — "
+            f"Concentração alta pode ser força (foco) ou risco (dependência de poucos {dim}s) — "
             "o dado sozinho não diz qual dos dois.",
             (f"Proteja o líder (capacidade, qualidade e continuidade); com "
-             f"poucas categorias, acompanhe a participação de cada uma."
+             f"poucos {dim}s, acompanhe a participação de cada um."
              if poucos else
              f"Proteja o líder (capacidade, qualidade e continuidade) e defina um plano para reduzir a "
              f"dependência se os 3 primeiros passarem de 70%."),
@@ -705,6 +705,9 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
             # Pouca exposição (disputou pouquíssimas temporadas/registros):
             # não é descoberta de desempenho, é falta de base comparável.
             if registros is not None and registros < 0.25 * mediana_exp:
+                if any(d["categoria"] == str(ultimo.iloc[0])
+                       and d["dimensao"] == dim for d in nao_comparaveis):
+                    continue
                 nao_comparaveis.append({
                     "categoria": str(ultimo.iloc[0]), "dimensao": dim,
                     "medida": med,
@@ -724,7 +727,7 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
                 add(f"{ultimo.iloc[0]} tem a menor participação em {med}",
                     f"{ultimo.iloc[0]} é o menor {dim}: {fmt_valor(ultimo.iloc[1], r['formato'])} "
                     f"({fmt_pct(ultimo['Participação'])} do total).{taxa}",
-                    f"Com exposição comparável às demais categorias de {dim}, a "
+                    f"Com exposição comparável aos demais {dim}s, a "
                     "participação baixa não se explica só por ter participado menos; "
                     "a causa não está nestes dados e precisa ser validada com a área.",
                     f"Investigue com a área responsável por {dim} o que limita "
@@ -757,9 +760,29 @@ def descobertas(contexto, ranks, tends, cruzes, fluxo_dados, score):
                     "se a variação se repetir por 2–3 períodos, trate como tendência.",
                     45 + min(abs(var), 1) * 50)
         if t["crescimento_total"] is not None and abs(t["crescimento_total"]) >= 0.2 and len(serie) >= 6:
-            add(f"Trajetória de {med}: {fmt_pct(t['crescimento_total'], sinal=True)} no período analisado",
-                f"De {fmt_valor(float(serie.iloc[0]), t['formato'])} ({rotulo_valor(serie.index[0])}) "
-                f"para {fmt_valor(float(serie.iloc[-1]), t['formato'])} ({rotulo_valor(serie.index[-1])}).",
+            # exposição mudou (ex.: formato do campeonato, 552 -> 380
+            # partidas)? normaliza por unidade antes de concluir queda
+            exposicao_t = next((x for x in tends if x is not t
+                                and x["dimensao"] == t["dimensao"]
+                                and any(k in x["medida"] for k in
+                                        ("partida", "registro", "jogo", "quantidade"))), None)
+            fato_traj = (f"De {fmt_valor(float(serie.iloc[0]), t['formato'])} ({rotulo_valor(serie.index[0])}) "
+                f"para {fmt_valor(float(serie.iloc[-1]), t['formato'])} ({rotulo_valor(serie.index[-1])}).")
+            titulo_traj = f"Trajetória de {med}: {fmt_pct(t['crescimento_total'], sinal=True)} no período analisado"
+            if exposicao_t is not None:
+                exp = exposicao_t["serie"].reindex(serie.index)
+                if exp.notna().all() and (exp > 0).all() and abs(exp.iloc[-1] / exp.iloc[0] - 1) >= 0.1:
+                    por_unidade = serie / exp
+                    var_unidade = float(por_unidade.iloc[-1] / por_unidade.iloc[0] - 1)
+                    titulo_traj = (f"Trajetória de {med} por {_legivel(exposicao_t['medida']).lower()[:-1] if _legivel(exposicao_t['medida']).lower().endswith('s') else _legivel(exposicao_t['medida']).lower()}: "
+                                   f"{fmt_pct(var_unidade, sinal=True)} (normalizado pela exposição)")
+                    fato_traj += (f" A exposição mudou no período ({_legivel(exposicao_t['medida']).lower()}: "
+                                  f"{fmt_valor(float(exp.iloc[0]), 'inteiro')} para "
+                                  f"{fmt_valor(float(exp.iloc[-1]), 'inteiro')}), então o total bruto "
+                                  f"({fmt_pct(t['crescimento_total'], sinal=True)}) mistura formato com desempenho; "
+                                  f"por unidade, foi de {fmt_valor(float(por_unidade.iloc[0]), 'decimal')} para "
+                                  f"{fmt_valor(float(por_unidade.iloc[-1]), 'decimal')}.")
+            add(titulo_traj, fato_traj,
                 "A média móvel de 3 períodos na aba Tendências mostra se é movimento consistente "
                 "ou um pico isolado.",
                 "Use a média móvel para planejar (não o pico) e registre o que mudou no período "

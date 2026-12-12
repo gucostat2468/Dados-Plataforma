@@ -1478,6 +1478,14 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
         return
     categorias = painel["categorias"]
     series = painel["series"]
+    if tipo == "bar":
+        # Excel desenha a 1ª categoria embaixo; inverter os dados do
+        # gráfico (a tabela não muda) põe o maior em cima em todo
+        # renderizador, sem depender de eixo invertido.
+        categorias = list(reversed(categorias))
+        series = [{**s, "valores": list(reversed(s["valores"])),
+                   "pontos": list(reversed(s["pontos"])) if s.get("pontos") else None}
+                  for s in series]
     col_cat = 30 + 10 * lv._charts_negocio
     col_fim = col_cat + len(series) + (1 if tipo == "scatter" else 0)
     lv._charts_negocio += 1
@@ -1527,8 +1535,14 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
             op["data_labels"] = {"percentage": True, "category": True,
                                  "leader_lines": True, "position": "outside_end",
                                  "font": {"size": 10, "bold": True, "color": NAVY}}
+        elif tipo == "scatter":
+            # ponto sem nome é adivinhação: categoria junto do ponto
+            op["data_labels"] = {"category": True,
+                                 "font": {"size": 9, "bold": True, "color": NAVY}}
         elif tipo == "bar" or (tipo == "column" and n <= 10) or (tipo == "column_line" and j == 1):
-            op["data_labels"] = {"value": True,
+            # nome + valor na própria barra/coluna: o eixo de categorias
+            # some em visualizador de celular, o rótulo do dado não some
+            op["data_labels"] = {"value": True, "category": len(series) == 1,
                                  "num_format": FORMATO_EXCEL.get(
                                      "moeda0" if painel["formato"] == "moeda" else painel["formato"],
                                      "[$-416]#,##0"),
@@ -1561,6 +1575,8 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
     legenda = len(series) > 1 or tipo in ("pie", "doughnut")
     grafico.set_legend({"none": not legenda, "position": "bottom",
                         "font": {"size": 9, "color": TEXTO_SUAVE}})
+    if tipo in ("pie", "doughnut"):
+        grafico.set_size({"width": largura, "height": max(altura, 380)})
     if tipo == "bar":
         altura = _altura_barras(n, altura)
     grafico.set_size({"width": largura, "height": altura})
@@ -1570,9 +1586,11 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
         fmt_eixo = FORMATO_EXCEL.get("moeda0" if painel["formato"] == "moeda"
                                      else painel["formato"], "[$-416]#,##0")
         grafico.set_y_axis({"major_gridlines": {"visible": True, "line": {"color": "#E5E7EB"}},
-                            "num_format": fmt_eixo, "reverse": tipo == "bar",
+                            "num_format": fmt_eixo,
                             **({"min": painel["eixo_min"], "max": painel["eixo_max"]}
-                               if tipo == "bar" and painel.get("eixo_max") else {}),
+                               if tipo == "bar" and painel.get("eixo_max")
+                               else {"min": 0} if tipo in ("bar", "column", "column_stacked")
+                               else {}),
                             "name": painel.get("eixo_y") if tipo != "bar" else None,
                             "name_font": {"size": 9, "color": TEXTO_SUAVE},
                             **(_eixo_categorias(n) if tipo == "bar" else
@@ -1581,7 +1599,8 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
                                   else painel.get("formato_x") or painel["formato"],
                                   "[$-416]#,##0")
         grafico.set_x_axis({**({"min": painel["eixo_min"], "max": painel["eixo_max"]}
-                               if tipo == "bar" and painel.get("eixo_max") else {}),
+                               if tipo == "bar" and painel.get("eixo_max")
+                               else {"min": 0} if tipo == "bar" else {}),
                             **({} if tipo in ("bar", "scatter") else
                                _eixo_categorias(n, rotacionar=n > 8)),
                             "num_font": (_eixo_categorias(n, rotacionar=n > 8)["num_font"]
@@ -1613,7 +1632,7 @@ def _tabela_painel(lv, ws, linha, coluna, colunas_painel, painel):
     for i, registro in enumerate(mostrar.itertuples(index=False), start=1):
         rotulo = str(registro[0])
         eh_total = rotulo.lower().startswith("total")
-        ws.set_row(linha + i, 17)
+        ws.set_row(linha + i, 30 if len(rotulo) > 28 else 17)
         for j, (nome, valor) in enumerate(zip(mostrar.columns, registro)):
             tipo = tipos.get(nome, "texto" if isinstance(valor, str) or valor is None else "decimal")
             extra = {"font_size": 9, "bold": eh_total or j == 0,
@@ -1654,46 +1673,38 @@ def _dashboard(lv, c):
     projeto = c["projeto"]
     ws = lv.aba(ABAS[1], f"DASHBOARD — {nome_exibicao(projeto, c['nome'])}",
                 "Cada painel responde uma pergunta: gráfico, leitura em uma frase e a tabela "
-                "com os números. A mesma categoria tem sempre a mesma cor.", 12, [15] * 12)
+                "com os números. A mesma categoria tem sempre a mesma cor.", 8, [16] * 8)
     ws.freeze_panes(3, 0)
-    ws.print_area(0, 0, 400, 11)
+    ws.set_portrait()
+    ws.fit_to_pages(1, 0)
     resultado = montar_paineis(c, c.get("_analise"))
     c["_dashboard"] = resultado
-    linha = _banner_score(lv, ws, 3, c, colunas=12)
+    linha = _banner_score(lv, ws, 3, c, colunas=8)
     paineis = resultado["paineis"]
     if not paineis:
-        ws.merge_range(linha, 0, linha + 2, 11,
+        ws.merge_range(linha, 0, linha + 2, 7,
                        "Declare dimensões, medidas e períodos nos relatórios do projeto para "
                        "gerar os painéis automaticamente.", lv.nota)
         return
-    i = 0
-    while i < len(paineis):
-        painel = paineis[i]
-        if painel["largura"] == "inteira":
-            linha = _painel_na_grade(lv, ws, linha, 0, 12, painel, largura=1340)
-            i += 1
-        else:
-            fim = _painel_na_grade(lv, ws, linha, 0, 6, painel, largura=660)
-            if i + 1 < len(paineis) and paineis[i + 1]["largura"] != "inteira":
-                fim = max(fim, _painel_na_grade(lv, ws, linha, 6, 6, paineis[i + 1],
-                                                largura=660))
-                i += 2
-            else:
-                i += 1
-            linha = fim
+    # Coluna única, um painel por vez: no celular rola só na vertical e
+    # nada fica cortado do lado; na impressão cabe na largura da página.
+    for painel in paineis:
+        linha = _painel_na_grade(lv, ws, linha, 0, 8, painel, largura=920)
     if resultado["ausencias"]:
-        lv.faixa(ws, linha, "GRÁFICOS QUE NÃO ENTRARAM — E POR QUÊ", 12)
+        lv.faixa(ws, linha, "GRÁFICOS QUE NÃO ENTRARAM — E POR QUÊ", 8)
         for j, texto in enumerate(resultado["ausencias"]):
-            ws.merge_range(linha + 1 + j, 0, linha + 1 + j, 11, f"• {texto}", lv.nota)
+            ws.merge_range(linha + 1 + j, 0, linha + 1 + j, 7, f"• {texto}", lv.nota)
             ws.set_row(linha + 1 + j, 26)
         linha += len(resultado["ausencias"]) + 2
-    ws.merge_range(linha, 0, linha, 11,
+    ws.merge_range(linha, 0, linha, 7,
                    "Como ler as cores: a cor identifica a categoria (a mesma em todo o relatório) "
                    "e a faixa colorida identifica a família da análise — azul tendência, roxo ranking, "
                    "teal participação, laranja composição, verde/vermelho fluxo, rosa dispersão, "
                    "âmbar qualidade. Nenhuma informação depende só da cor: há sempre rótulo e número.",
                    lv.nota)
     ws.set_row(linha, 38)
+    ws.print_area(0, 0, linha, 7)
+    ws.set_h_pagebreaks([])
 
 
 def _painel_na_grade(lv, ws, linha, coluna, colunas_painel, painel, largura):
@@ -1946,7 +1957,7 @@ def _rankings_extra(lv, c, ws, linha):
         ws.merge_range(linha + 1, 0, linha + 1, 8,
                        "Como ler: 'Soma até aqui' é a soma correndo de cima para baixo — "
                        "o primeiro item sozinho, depois ele mais o segundo, e assim por diante. "
-                       "Serve para ver quantos itens concentram metade (ou quase tudo) do total: "
+                       "Serve para ver quantos valores concentram metade (ou quase tudo) do total: "
                        "quanto mais rápido ela sobe, mais concentrado está o resultado.",
                        lv.nota)
         ws.set_row(linha + 1, 30)
@@ -2294,7 +2305,7 @@ def _insights_negocio(lv, c):
     if nao_comp:
         lv.faixa(ws, linha, "POUCA EXPOSIÇÃO — NÃO COMPARÁVEL (NÃO É DESCOBERTA DE DESEMPENHO)", 10)
         tabela_nc = pd.DataFrame([{
-            "Categoria": d["categoria"],
+            (d.get("dimensao") or "Categoria").capitalize(): d["categoria"],
             "Por que não entra no ranking de descobertas": d["fato"],
         } for d in nao_comp])
         linha = lv.tabela(ws, linha + 1, tabela_nc)
@@ -2384,7 +2395,7 @@ GLOSSARIO_LEIGO = [
     ("Participação", "Quanto um item representa do total, em porcentagem."),
     ("Concentração", "Quando poucos itens respondem pela maior parte do total."),
     ("Soma até aqui", "Soma correndo de cima para baixo: o 1º sozinho, depois 1º+2º, "
-     "e assim por diante. Mostra quantos itens concentram metade do total."),
+     "e assim por diante. Mostra quantos valores concentram metade do total."),
     ("Saldo", "Entradas menos saídas no período, quando o projeto declara fluxo."),
     ("Média móvel", "Média dos últimos períodos; suaviza picos isolados para ver a tendência."),
     ("Valor atípico", "Valor muito fora do padrão. Pode ser caso real ou erro: confira antes de corrigir."),
