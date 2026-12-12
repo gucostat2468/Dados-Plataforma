@@ -25,7 +25,7 @@ import pandas as pd
 from motor_lake import config as cfg
 from motor_lake.design import (AZUL, AZUL_CLARO, BORDA, CINZA_TEXTO, FORMATO_EXCEL,
                                NAVY, ROTULOS_ESPECIAIS, configurar_pagina, filtro_legivel,
-                               nome_exibicao, rotulo_valor)
+                               nome_exibicao, rotulo_valor, tipo_sem_milhar)
 
 # Dado de origem nunca vira fórmula/link executável no Excel de quem abre
 _OPCOES_SEGURAS = {"strings_to_formulas": False, "strings_to_urls": False,
@@ -194,7 +194,7 @@ def _escrever_tabela(ws, e, df, formatos, r):
                 if pd.isna(v):
                     ws.write_blank(i, j, None)
                 else:
-                    ws.write_number(i, j, float(v), e.numero.get(formatos[c]))
+                    ws.write_number(i, j, float(v), e.numero.get(tipo_sem_milhar(c, formatos[c])))
             elif pd.isna(v):
                 ws.write(i, j, rotulo_valor(v), e.nao_informado)
             else:
@@ -228,7 +228,7 @@ def _escrever_resumo(ws, e, df, formatos):
         elif c not in formatos:            # texto (ex.: a zona do NPS)
             ws.write(i, 1, str(v), e.texto_direita)
         else:
-            ws.write_number(i, 1, float(v), e.numero_grande.get(formatos.get(c, "decimal")))
+            ws.write_number(i, 1, float(v), e.numero_grande.get(tipo_sem_milhar(c, formatos.get(c, "decimal"))))
     ws.set_column(0, 0, 28)
     ws.set_column(1, 1, 22)
 

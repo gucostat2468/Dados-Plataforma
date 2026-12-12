@@ -18,6 +18,7 @@ import xlsxwriter
 
 from motor_lake import config as cfg
 from motor_lake.design import (FORMATO_EXCEL, SERIE_GRAFICO, nome_exibicao, rotulo_valor,
+                               tipo_sem_milhar,
                                semaforo)
 from motor_lake.excel_saida import _legivel, ordem_de_leitura
 from motor_lake.star_schema_html import escrever_star_schema_html
@@ -214,7 +215,7 @@ class Livro:
             maior_texto = max((len(str(v)) for v in registro if v is not None), default=0)
             ws.set_row(linha + i, min(72, max(30, 16 * ((maior_texto + 41) // 42) + 8)))
             for j, (nome, valor) in enumerate(zip(df.columns, registro)):
-                tipo = tipos.get(nome, "texto" if isinstance(valor, str) or valor is None else "decimal")
+                tipo = tipo_sem_milhar(nome, tipos.get(nome, "texto" if isinstance(valor, str) or valor is None else "decimal"))
                 extra = destaques.get((i - 1, nome)) or {}
                 fmt = self.fmt(tipo, zebra, **extra)
                 if tipo != "texto" and _num(valor) is not None:
@@ -2024,9 +2025,17 @@ def _cruzamentos_distribuicao(lv, c):
         linha = lv.tabela(ws, linha, res["placares"],
                           {"Confrontos": "inteiro", "Participação": "percentual"})
         lv.faixa(ws, linha, "CONFRONTO DIRETO — PARES QUE MAIS SE ENFRENTARAM", 10)
-        linha = lv.tabela(ws, linha + 1, res["confronto_direto"],
-                          {"Confrontos": "inteiro", "Vitórias do primeiro": "inteiro",
-                           "Empates": "inteiro", "Vitórias do segundo": "inteiro"})
+        rot_e = res["rotulo_entidade"].lower()
+        ws.merge_range(linha + 1, 0, linha + 1, 9,
+                       f"Como ler cada linha: o confronto é '{res['rotulo_entidade']} da esquerda "
+                       f"× {res['rotulo_entidade']} da direita'. As colunas 'da esquerda' são do "
+                       f"{rot_e} escrito antes do ×; as 'da direita', do {rot_e} depois do ×. "
+                       "Não é primeiro/segundo turno: é a posição do nome na linha.",
+                       lv.nota)
+        ws.set_row(linha + 1, 30)
+        tipos_conf = {c: "inteiro" for c in res["confronto_direto"].columns
+                      if c != "Confronto"}
+        linha = lv.tabela(ws, linha + 2, res["confronto_direto"], tipos_conf)
     distribuicao = analise.get("distribuicoes")
     if distribuicao is not None and len(distribuicao):
         lv.faixa(ws, linha, "DISTRIBUIÇÃO — O VALOR TÍPICO DE CADA MEDIDA", 10)
@@ -2281,6 +2290,15 @@ def _insights_negocio(lv, c):
                            lv.fmt("texto", bg_color="#F3F5F8", font_size=11, indent=1, valign="vcenter"))
             ws.set_row(i, 40)
         linha += min(len(achados), 10) + 2
+    nao_comp = analise.get("nao_comparaveis") or []
+    if nao_comp:
+        lv.faixa(ws, linha, "POUCA EXPOSIÇÃO — NÃO COMPARÁVEL (NÃO É DESCOBERTA DE DESEMPENHO)", 10)
+        tabela_nc = pd.DataFrame([{
+            "Categoria": d["categoria"],
+            "Por que não entra no ranking de descobertas": d["fato"],
+        } for d in nao_comp])
+        linha = lv.tabela(ws, linha + 1, tabela_nc)
+        ws.set_column(0, 0, 34); ws.set_column(1, 1, 110)
     lv.faixa(ws, linha, "RISCOS, LIMITES E PRÓXIMOS PASSOS", 10)
     limites = [
         "Diferença entre grupos ou períodos indica associação; não prova que uma característica causou o resultado.",

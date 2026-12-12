@@ -178,7 +178,7 @@ def _cap_composicao(analise):
         paragrafos = [
             f"Por {dim}, quem lidera é {lider.iloc[0]}, com "
             f"{fmt_valor(float(lider.iloc[1]), r['formato'])}. Há itens "
-            f"negativos (devoluções/estornos) entre os {len(tab)} itens, "
+            f"negativos entre os {len(tab)} itens, "
             f"então participação sobre o total líquido "
             f"({fmt_valor(r['total'], r['formato'])}) não se aplica — "
             f"leia os valores absolutos na tabela."]
