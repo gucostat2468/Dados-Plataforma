@@ -66,8 +66,8 @@ class _FormatoExcel(dict):
 FORMATO_EXCEL = _FormatoExcel({
     "moeda": '[$-416]"R$" #,##0.00',
     "moeda0": '[$-416]"R$" #,##0',
-    "percentual": "[$-416]0.0%",
-    "percentual0": "[$-416]0%",
+    "percentual": "0.0%",  # sem prefixo de locale: visualizador do celular lia 100% como 1%
+    "percentual0": "0%",
     "inteiro": "[$-416]#,##0",
     "decimal": "[$-416]#,##0.0",
     "decimal2": "[$-416]#,##0.00",

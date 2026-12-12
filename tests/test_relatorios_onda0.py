@@ -56,7 +56,7 @@ def test_mascaramento_cobre_copia_original():
 def test_formatos_br_explicitos():
     assert FORMATO_EXCEL["moeda"].startswith("[$-416]")
     assert FORMATO_EXCEL["inteiro"] == "[$-416]#,##0"
-    assert FORMATO_EXCEL["percentual"] == "[$-416]0.0%"
+    assert FORMATO_EXCEL["percentual"] == "0.0%"
 
 
 def test_mascaramento_ponta_a_ponta_no_gold(tmp_path):

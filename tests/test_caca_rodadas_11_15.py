@@ -313,7 +313,9 @@ def test_rodada14_numeros_links_impressao_e_titulo_do_painel(tmp_path):
         wb = openpyxl.load_workbook(xlsx)
         for ws in wb.worksheets:
             assert ws.page_setup.paperSize == 9  # A4
-            assert ws.page_setup.orientation == "landscape"
+            # dashboard é coluna única (celular): retrato; demais, paisagem
+            assert ws.page_setup.orientation == (
+                "portrait" if "Dashboard" in ws.title else "landscape")
             assert ws.print_title_rows
             for linha in ws.iter_rows():
                 for celula in linha:
