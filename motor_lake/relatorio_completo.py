@@ -2132,6 +2132,68 @@ def _rankings_extra(lv, c, ws, linha):
     return linha
 
 
+def _recorte_fase(lv, c, ws, linha):
+    """Fase da temporada (quartos): perspectiva de tempo, uma vez só."""
+    res = (c.get("_analise") or {}).get("resultados") or {}
+    fase = (res.get("recortes_tempo") or {}).get("fase")
+    if fase is None or not len(fase):
+        return linha
+    pergunta = (f"Início, meio e fim da temporada de {res.get('periodo_curto') or ''}: "
+                f"quando sai mais {res['rotulo_valor'].lower()}?")
+    if not lv.registro.reivindicar(chave_analise(pergunta=pergunta),
+                                   "Tendências: fase da temporada"):
+        return linha
+    lv.faixa(ws, linha, f"FASE DA TEMPORADA — {pergunta.upper()}", 9)
+    ws.merge_range(linha + 1, 0, linha + 1, 8,
+                   "Cada linha é um quarto da temporada (rodada dividida pelo total "
+                   "de rodadas daquela temporada, para formatos diferentes caberem "
+                   "na mesma leitura). A coluna Confrontos mostra a base de cada fase.",
+                   lv.nota)
+    ws.set_row(linha + 1, 30)
+    col_gols = f"{res['rotulo_valor']} por confronto"
+    tipos = {"Confrontos": "inteiro", col_gols: "decimal",
+             f"Vitória de quem joga {res['rotulo_a']}": "percentual",
+             "Empate": "percentual",
+             f"Vitória de quem joga {res['rotulo_b']}": "percentual"}
+    return lv.tabela(ws, linha + 2, fase, tipos)
+
+
+def _estatisticas_por_entidade(lv, c, ws, linha):
+    """Tabela de apoio: média de cada estatística declarada por entidade.
+
+    Não é ranking novo: é a base numérica dos painéis de estatística,
+    com jogos com dado e temporadas para a exposição ficar visível."""
+    res = (c.get("_analise") or {}).get("resultados") or {}
+    ests = res.get("estatisticas") or {}
+    if not ests:
+        return linha
+    rot = res["rotulo_entidade"]
+    tabela = None
+    for est in ests.values():
+        parte = est["por_entidade"][[rot, "media", "jogos_com_dado"]].rename(
+            columns={"media": f"{est['rotulo']} por confronto",
+                     "jogos_com_dado": f"Jogos com {est['rotulo'].lower()}"})
+        tabela = parte if tabela is None else tabela.merge(parte, on=rot, how="outer")
+    if tabela is None or not len(tabela):
+        return linha
+    if not lv.registro.reivindicar(
+            chave_analise(pergunta="Estatísticas declaradas por entidade (tabela de apoio)"),
+            "Segmentos: estatísticas por entidade"):
+        return linha
+    lv.faixa(ws, linha, f"ESTATÍSTICAS POR {rot.upper()} — MÉDIA POR CONFRONTO "
+             "(TABELA DE APOIO DOS PAINÉIS)", 9)
+    ws.merge_range(linha + 1, 0, linha + 1, 8,
+                   "Média só dos confrontos em que a fonte registrou a variável; "
+                   "coluna de jogos com dado mostra a base de cada média. Célula "
+                   "vazia é lacuna da fonte, não zero. Cobertura completa de cada "
+                   "variável está na aba Cruzamentos, em Variáveis desta base.",
+                   lv.nota)
+    ws.set_row(linha + 1, 30)
+    tipos = {col: ("inteiro" if col.startswith("Jogos com") else "decimal")
+             for col in tabela.columns if col != rot}
+    return lv.tabela(ws, linha + 2, tabela, tipos)
+
+
 def _cruzamentos_distribuicao(lv, c):
     projeto = c["projeto"]
     ws = lv.aba(ABAS[5], f"CRUZAMENTOS E DISTRIBUIÇÃO — {nome_exibicao(projeto, c['nome'])}",
@@ -2188,15 +2250,20 @@ def _cruzamentos_distribuicao(lv, c):
         rot = res["rotulo_entidade"]
         # classificação/distribuição já estão no dashboard: não repetem aqui
         if lv.registro.reivindicar(chave_analise(pergunta=
-                f"Vitórias, empates e derrotas: de que é feita a campanha de cada {rot.lower()}?"),
+                f"Vitórias, empates e derrotas de {res.get('periodo_curto') or ''}: "
+                f"de que é feita a campanha de cada {rot.lower()}?"),
                 "Cruzamentos: classificação"):
             lv.faixa(ws, linha, f"CLASSIFICAÇÃO E FORMA — {rot.upper()} "
                      "(VITÓRIA, EMPATE, DERROTA, CASA × FORA)", 10)
             ws.merge_range(linha + 1, 0, linha + 1, 9,
-                           "Aproveitamento é a fatia dos pontos disputados que cada um "
-                           "conquistou (100% seria vencer tudo). Forma mostra os últimos "
-                           f"{res['janela']} confrontos (V vitória, E empate, D derrota, do "
-                           "mais antigo ao mais recente). Sem sofrer/sem marcar/am­bos "
+                           f"Período analisado: {res.get('periodo_curto') or ''} "
+                           f"({res.get('periodo_texto') or ''}). Aproveitamento é a fatia "
+                           "dos pontos disputados que cada um conquistou (100% seria vencer "
+                           f"tudo). Forma mostra os {res['janela']} jogos mais recentes de "
+                           f"cada um até {res.get('referencia') or ''}, último jogo da base "
+                           "(V vitória, E empate, D derrota, do mais antigo ao mais "
+                           "recente; quem saiu da competição tem a janela encerrada no "
+                           "último jogo que disputou). Sem sofrer/sem marcar/ambos "
                            "marcam são a fatia dos confrontos em que isso aconteceu.",
                            lv.nota)
             ws.set_row(linha + 1, 30)
@@ -2235,6 +2302,33 @@ def _cruzamentos_distribuicao(lv, c):
         tipos_conf = {c: "inteiro" for c in res["confronto_direto"].columns
                       if c != "Confronto"}
         linha = lv.tabela(ws, linha + 2, res["confronto_direto"], tipos_conf)
+        # inventário honesto de variáveis: o que a fonte tem, com cobertura,
+        # e o que NÃO tem (lacuna declarada, nunca número inventado)
+        ests = res.get("estatisticas") or {}
+        lacunas = res.get("lacunas") or []
+        if ests or lacunas:
+            lv.faixa(ws, linha, "VARIÁVEIS DESTA BASE — O QUE TEM, COM COBERTURA, "
+                     "E O QUE NÃO TEM", 10)
+            linhas_var = []
+            for est in ests.values():
+                pers = est.get("periodos_com_dado") or []
+                faixa = (f"{int(min(pers))} a {int(max(pers))}" if pers else "—")
+                linhas_var.append({
+                    "Variável": est["rotulo"], "Situação": "Na base, analisada uma vez no Dashboard",
+                    "Cobertura": f"{est['confrontos_com_dado']} confrontos ({faixa})".replace(
+                        f"{est['confrontos_com_dado']}",
+                        f"{est['confrontos_com_dado']:,}".replace(",", "."))})
+            for lac in lacunas:
+                if isinstance(lac, dict):
+                    linhas_var.append({"Variável": lac.get("variavel") or "",
+                                       "Situação": "NÃO está nesta base — não analisada",
+                                       "Cobertura": lac.get("onde_buscar") or ""})
+                else:
+                    linhas_var.append({"Variável": str(lac),
+                                       "Situação": "NÃO está nesta base — não analisada",
+                                       "Cobertura": ""})
+            import pandas as _pd
+            linha = lv.tabela(ws, linha + 1, _pd.DataFrame(linhas_var), {})
     distribuicao = analise.get("distribuicoes")
     if distribuicao is not None and len(distribuicao):
         lv.faixa(ws, linha, "DISTRIBUIÇÃO — O VALOR TÍPICO DE CADA MEDIDA", 10)
@@ -3824,9 +3918,11 @@ def escrever_relatorio_completo(contexto, caminho):
     _dashboard(lv, contexto)
     _negocio(lv, contexto, "indicadores", ABAS[2], "INDICADORES DO NEGÓCIO")
     _, ws_t, linha_t = _negocio(lv, contexto, "tendencias", ABAS[3], "TENDÊNCIAS E EVOLUÇÃO")
-    _comparativos_tendencia(lv, contexto, ws_t, linha_t)
+    linha_t = _comparativos_tendencia(lv, contexto, ws_t, linha_t)
+    _recorte_fase(lv, contexto, ws_t, linha_t)
     _, ws_s, linha_s = _negocio(lv, contexto, "segmentos", ABAS[4], "SEGMENTOS E RANKINGS")
-    _rankings_extra(lv, contexto, ws_s, linha_s)
+    linha_s = _rankings_extra(lv, contexto, ws_s, linha_s)
+    _estatisticas_por_entidade(lv, contexto, ws_s, linha_s)
     _cruzamentos_distribuicao(lv, contexto)
     _analise_descritiva(lv, contexto)
     _insights_negocio(lv, contexto)

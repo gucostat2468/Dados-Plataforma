@@ -87,3 +87,54 @@ casa por mandante/visitante/temporada/UF/confronto:
   (coluna auxiliar de gráfico não vira página em branco), quebra de
   página antes de cada painel e anexo de dados imprimindo só a primeira
   página. Meta: dezenas de páginas no máximo, cada uma com propósito.
+
+## Correção de inventário — as estatísticas JÁ estavam na fonte (2026-12-12)
+
+Revisão cobrada pelo dono ("nada de posse de bola, escanteios, cartões —
+você não pesquisou?"): o zip público já baixado do Kaggle
+(`adaoduque/campeonato-brasileiro-de-futebol`, GPL 2) continha três
+arquivos que a primeira extração ignorou. Inventário real das variáveis:
+
+- **Partidas (9.165, 2003–2025):** temporada, rodada, data, hora,
+  mandante, visitante, gols de cada lado, estádio, cidade (só 2025),
+  UF de cada clube, formação e técnico (cobertura parcial) e
+  arrecadação (só 2025).
+- **Estatísticas por clube/partida:** chutes, chutes no alvo, posse de
+  bola (%), passes, precisão de passe (%), faltas, cartões amarelos,
+  cartões vermelhos, impedimentos e escanteios. Cobertura real:
+  2015–2023 e 2025 completas, 2019 parcial (357 de 380 confrontos),
+  2014 só 16 confrontos, **2024 sem registro** e 2003–2013 zerado na
+  fonte (zero ali é ausência, não desempenho — vira lacuna, nunca
+  entra como número). Precisão de passe só de 2018 em diante.
+  Integradas via `analise.resultado.estatisticas` (colunas declaradas
+  dos dois lados), cada variável analisada uma vez e em forma
+  diferente: posse × aproveitamento (dispersão), escanteios por
+  temporada (evolução), disciplina amarelo+vermelho por confronto
+  (empilhado), chutes × gols por confronto (dispersão de conversão).
+- **Gols por atleta (10.820 registros, 2014–2025)** e **cartões por
+  atleta (20.953, 2014–2024):** artilharia e disciplina individual são
+  deriváveis; entram quando declaradas como tabela própria.
+- **Não temos, lacuna declarada:** público/ocupação (só arrecadação
+  2025), xG, arbitragem, assistências e probabilidade de
+  título/rebaixamento. Onde buscar: súmulas da CBF (público,
+  arbitragem, cartões), FBref (cartões/faltas/cruzamentos por partida,
+  sem escanteio), Kaggle público de público e renda, Transfermarkt
+  (elenco/valor). Sem fonte ingerida, não se inventa número.
+
+## Período explícito e fim do ranking repetido (2026-12-12)
+
+- **Nenhuma pergunta vaga:** toda pergunta de painel carrega o período
+  ("de 2003 a 2025") e janela móvel carrega a referência ("nos 5 jogos
+  mais recentes de cada clube até 07/12/2025, último jogo da base"),
+  com a coluna "Último confronto na base" mostrando até quando vai a
+  janela de quem saiu da competição.
+- **Ranking genérico cortado no confronto pareado:** com
+  `analise.resultado` declarado, ranking/participação/colunas/rosca
+  genéricos por medida×dimensão não entram — classificação, casa ×
+  fora, forma, ataque × defesa e eficiência já cobrem; repetir seria
+  a mesma análise com outro nome. Saldo e eficiência (rankings de
+  taxa) são os primeiros cortados pelo teto de painéis (14).
+- **Perspectivas que não são ranking:** ida × volta (1º × 2º turno),
+  fase da temporada (quartos), década, distribuição de resultados e
+  de placares, evolução acumulada, dispersões e evolução de
+  estatística declarada — cada uma uma vez, com base e explicação.

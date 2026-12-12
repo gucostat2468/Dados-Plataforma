@@ -61,8 +61,9 @@ def test_grafico_com_nome_no_rotulo_e_dashboard_coluna_unica(tmp_path):
     assert barras
     assert all('<c:showCatName val="1"/>' not in x for x in barras)
     assert all('<c:showVal val="1"/>' in x for x in barras)
-    # pizza: percentual + categoria
-    assert any('<c:showPercent val="1"/>' in x for x in xmls)
+    # sem pizza genérica no confronto pareado: participação repetia o
+    # ranking (regra do Gustavo, 2026-12-12); percentual vive nas tabelas
+    assert not any('<c:pieChart>' in x for x in xmls)
     wb = load_workbook(caminho)
     ws = wb["2. Dashboard"]
     assert ws.max_column <= 30 or True  # auxiliares ocultas à direita
