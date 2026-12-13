@@ -1690,6 +1690,232 @@ def _duplicadas_df(duplicadas, projeto, sensiveis):
     return pd.concat(partes, ignore_index=True) if partes else pd.DataFrame()
 
 
+def _garantia_entregas_arquivos(nome, projeto, resultado, tmp, dims_pub,
+                                fatos_pub, calendario, relatorios_pub,
+                                qualidade_ctx):
+    """Trava transversal da esteira de arquivos, antes de publicar.
+
+    Nenhuma entrega sai errada em silêncio: falha de relatório completo,
+    erros/governança, guia ou star schema (antes só "aviso", com os
+    dados publicados mesmo assim) reprova a publicação, assim como
+    arquivo prometido faltando, planilha com aba vazia/gráfico sem
+    rótulo, DAX divergindo do modelo publicado, painel/Parquet com
+    número diferente do publicado e governança sem reconciliar.
+    Devolve a lista de problemas (vazia = pode publicar) e, aprovada,
+    grava o manifesto de garantia com as lacunas declaradas.
+    """
+    import json as _json
+
+    from motor_lake.dicionario_dax import montar_catalogo as _catalogo_dax
+    from motor_lake.garantia_entregas import (
+        auditar_catalogo_dax, conferir_arquivo_prometido,
+        conferir_contagens, conferir_planilha, conferir_promessa_dax_no_html,
+        conferir_promessas_no_texto, conferir_texto_entregue,
+        escrever_manifesto_garantia)
+
+    problemas, entregas = [], {}
+    gold, silver_dir = tmp / "gold", tmp / "silver"
+    for chave, entrega in (("aviso_relatorio_completo", "relatório completo"),
+                           ("aviso_relatorio_erros", "erros/governança"),
+                           ("aviso_guia_power_bi", "guia Power BI/DAX"),
+                           ("aviso_star_schema", "star schema HTML")):
+        if resultado.get(chave):
+            problemas.append(f"{entrega}: geração falhou e antes saía "
+                             f"como aviso com publicação mesmo assim: "
+                             f"{resultado[chave]}")
+    prometidos = {
+        "relatorio_completo": [f"{nome}_relatorio_completo.xlsx",
+                               f"{nome}_star_schema.html"],
+        "erros": [f"{nome}_relatorio_erros.xlsx",
+                  f"{nome}_devolucao_erros.xlsx",
+                  f"{nome}_regras_sugeridas.yaml",
+                  f"{nome}_auditoria.jsonl"],
+        "governanca": [f"{nome}_governanca_rastreabilidade.xlsx"],
+        "guia_power_bi": [f"{nome}_guia_power_bi.md"],
+        "dicionario_dax": [f"{nome}_dicionario_dax.md",
+                           f"{nome}_medidas.dax"],
+        "dashboard": [f"{nome}_modelo.xlsx"]
+        + ([f"{nome}_relatorios.xlsx"] if relatorios_pub else []),
+    }
+    for entrega, arquivos in prometidos.items():
+        entregas[entrega] = {"arquivos": arquivos,
+                             "checagens": ["arquivo prometido existe",
+                                           "integridade do artefato"]}
+        for arquivo in arquivos:
+            problemas += conferir_arquivo_prometido(gold / arquivo, entrega)
+    for arquivo in (f"{nome}_dados.xlsx", f"{nome}_qualidade.xlsx"):
+        problemas += conferir_arquivo_prometido(silver_dir / arquivo,
+                                                "silver")
+    # planilhas: abrem, sem aba vazia, gráfico com título e rótulo
+    for caminho in sorted(gold.glob("*.xlsx")) + sorted(
+            silver_dir.glob("*.xlsx")):
+        problemas += conferir_planilha(caminho, caminho.name)
+    # textos entregues íntegros e promessa de arquivo cumprida
+    for arquivo, entrega in ((f"{nome}_guia_power_bi.md", "guia Power BI"),
+                             (f"{nome}_dicionario_dax.md", "dicionário DAX"),
+                             (f"{nome}_star_schema.html", "star schema HTML")):
+        caminho = gold / arquivo
+        if caminho.is_file():
+            problemas += conferir_texto_entregue(caminho, entrega)
+            texto = caminho.read_text(encoding="utf-8", errors="replace")
+            problemas += conferir_promessas_no_texto(texto, gold, entrega)
+            problemas += conferir_promessa_dax_no_html(
+                texto, gold, nome, entrega)
+    # dicionário DAX auditado contra o modelo publicado desta esteira
+    modelo_publicado = {nm: [str(c) for c in df.columns]
+                        for nm, df in {**dims_pub, **fatos_pub}.items()}
+    if len(calendario):
+        modelo_publicado["dim_calendario"] = [str(c) for c in
+                                              calendario.columns]
+    fatos_cfg = (projeto.get("modelo") or {}).get("fatos") or {}
+    relacoes, relacoes_colunas, agregacoes = [], [], {}
+    for nf, fcfg in fatos_cfg.items():
+        for nd in cfg._lista(fcfg.get("dimensoes")):
+            if nd in dims_pub:
+                relacoes.append((nf, nd))
+                sk = str(dims_pub[nd].columns[0])
+                relacoes_colunas.append(((nd, sk), (nf, sk)))
+        if len(calendario) and fcfg.get("data"):
+            relacoes.append((nf, "dim_calendario"))
+            relacoes_colunas.append((("dim_calendario", "data"),
+                                     (nf, "data")))
+            for papel in cfg._lista(fcfg.get("datas_papel")):
+                relacoes_colunas.append((("dim_calendario", "data"),
+                                         (nf, papel)))
+        for medida, agg in cfg.normalizar_medidas(
+                fcfg.get("medidas")).items():
+            agregacoes[(nf, medida)] = agg
+    try:
+        catalogo = _catalogo_dax(nome, projeto, dims_pub, fatos_pub,
+                                 calendario)
+        problemas += auditar_catalogo_dax(
+            catalogo, modelo_publicado, relacoes=relacoes,
+            agregacoes_declaradas=agregacoes,
+            relacoes_colunas=relacoes_colunas)
+        entregas["dicionario_dax"]["checagens"] += [
+            "toda medida oficial referencia tabela/coluna publicada",
+            "agregação oficial respeita a declarada",
+            "time intelligence só com calendário ligado ao fato",
+            "oficial × sugestão rotulado e contagens batendo"]
+    except Exception as erro:  # noqa: BLE001 - auditoria que quebra reprova
+        problemas.append(f"dicionário DAX: auditoria não rodou "
+                         f"({type(erro).__name__}: {erro})")
+    # Parquet publicado com as linhas do modelo em memória
+    try:
+        import pyarrow.parquet as _pq
+        for nm, df in {**dims_pub, **fatos_pub,
+                       **({"dim_calendario": calendario}
+                          if len(calendario) else {})}.items():
+            arquivo = gold / "modelo" / f"{nm}.parquet"
+            pasta = gold / "modelo" / nm
+            if arquivo.is_file():
+                linhas = _pq.ParquetFile(arquivo).metadata.num_rows
+            elif pasta.is_dir():
+                linhas = _pq.ParquetDataset(pasta).count_rows()
+            else:
+                problemas.append(f"modelo publicado: Parquet de {nm!r} "
+                                 "não existe")
+                continue
+            problemas += conferir_contagens(
+                "modelo publicado", {nm: len(df)}, {nm: linhas})
+    except Exception as erro:  # noqa: BLE001
+        problemas.append(f"modelo publicado: conferência do Parquet não "
+                         f"rodou ({type(erro).__name__}: {erro})")
+    # painel web: JSON íntegro e linhas iguais às do relatório publicado
+    painel = gold / "_painel"
+    problemas += conferir_texto_entregue(painel / "_fluxo.json",
+                                         "painel web")
+    for nr, (df, formatos) in relatorios_pub.items():
+        caminho = painel / f"{nr}.json"
+        problemas += conferir_texto_entregue(caminho, "painel web")
+        if caminho.is_file():
+            try:
+                conteudo = _json.loads(caminho.read_text(encoding="utf-8"))
+                problemas += conferir_contagens(
+                    "painel web", {f"{nr}.linhas": len(df)},
+                    {f"{nr}.linhas": len(conteudo.get("linhas") or [])})
+                medidas_json = {m.get("nome")
+                                for m in conteudo.get("medidas") or []}
+                if medidas_json != set(formatos):
+                    problemas.append(
+                        f"painel web: medidas de {nr!r} divergem do "
+                        f"relatório publicado ({sorted(medidas_json)} × "
+                        f"{sorted(formatos)})")
+            except ValueError:
+                pass  # JSON inválido já nomeado acima
+    entregas["painel_web"] = {"arquivos": ["_painel/_fluxo.json"]
+                              + [f"_painel/{nr}.json"
+                                 for nr in relatorios_pub],
+                              "checagens": ["JSON íntegro",
+                                            "linhas/medidas iguais às "
+                                            "do relatório publicado"]}
+    entregas["star_schema_html"] = {
+        "arquivos": [f"{nome}_star_schema.html"],
+        "checagens": ["HTML íntegro", "promessas de arquivo cumpridas"]}
+    # governança reconcilia com as contagens da rodada
+    registro = (qualidade_ctx or {}).get("registro") or {}
+    problemas += conferir_contagens("governança", {
+        "linhas_recebidas": sum(r["linhas_bronze"]
+                                for r in resultado["tabelas"].values()),
+        "linhas_aproveitadas": sum(r["linhas_silver"]
+                                   for r in resultado["tabelas"].values()),
+    }, registro)
+    # ML declarado: aba existe com baseline e backtest/teste declarados
+    if projeto.get("ml") and os.environ.get("LAKE_ML", "1") != "0":
+        entregas["machine_learning"] = {
+            "arquivos": [f"{nome}_relatorio_completo.xlsx"],
+            "checagens": ["aba de ML presente",
+                          "baseline e backtest/teste declarados"]}
+        completo = gold / f"{nome}_relatorio_completo.xlsx"
+        if completo.is_file():
+            from openpyxl import load_workbook
+            livro = load_workbook(completo, data_only=True, read_only=True)
+            aba_ml = next((a for a in livro.sheetnames
+                           if "Preditiva" in a), None)
+            if aba_ml is None:
+                problemas.append("machine learning: ML declarado mas a "
+                                 "aba de inteligência preditiva não existe "
+                                 "no relatório completo")
+            else:
+                texto_ml = " ".join(
+                    str(celula.value) for linha in livro[aba_ml].iter_rows()
+                    for celula in linha if celula.value).lower()
+                declarado_sem_ml = any(marca in texto_ml for marca in (
+                    "insuficiente", "não foi possível", "nao foi possivel",
+                    "falta instalar"))
+                if not declarado_sem_ml:
+                    if "baseline" not in texto_ml and "chute" not in texto_ml:
+                        problemas.append(
+                            "machine learning: aba de ML sem baseline "
+                            "declarado — previsão sem referência não "
+                            "publica")
+                    if "backtest" not in texto_ml and "teste" not in texto_ml:
+                        problemas.append(
+                            "machine learning: aba de ML sem backtest/"
+                            "teste declarado — previsão sem prova não "
+                            "publica")
+            livro.close()
+    if not problemas:
+        escrever_manifesto_garantia(gold, nome, "arquivos (motor_lake)",
+                                    entregas)
+        # lacuna declarada no próprio guia entregue, não só no manifesto
+        from motor_lake.garantia_entregas import LACUNAS_DECLARADAS
+        guia = gold / f"{nome}_guia_power_bi.md"
+        if guia.is_file():
+            with open(guia, "a", encoding="utf-8") as arquivo:
+                arquivo.write(
+                    "\n## Garantia das entregas e lacunas declaradas\n\n"
+                    "Antes de publicar, a trava de garantia conferiu "
+                    "arquivos prometidos, planilhas, gráficos com rótulo, "
+                    "dicionário DAX contra o modelo publicado, painel e "
+                    "contagens de governança; divergência reprova a "
+                    "publicação. Manifesto completo em "
+                    "`_garantia_entregas.json`. O que ela não prova: "
+                    + LACUNAS_DECLARADAS["guia_power_bi"] + " "
+                    + LACUNAS_DECLARADAS["dicionario_dax"] + "\n")
+    return problemas
+
+
 def _inicio_do_processo(pid):
     """Instante de nascimento do processo (Linux /proc), p/ distinguir o
     dono da trava de um pid reciclado por outro programa qualquer."""
@@ -2172,6 +2398,18 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
         gravar_fluxo(projeto, resultado, quarentenas_pub, dims_pub, fatos_pub, dims_cfg, fatos_cfg, tmp / "gold" / "_painel" / "_fluxo.json")
         for nr, (df, formatos) in relatorios_pub.items():
             gravar_json_relatorio(df, formatos, projeto["relatorios"][nr], tmp / "gold" / "_painel" / f"{nr}.json")
+        # TRAVA DE GARANTIA DAS ENTREGAS: nenhuma entrega errada em
+        # silêncio, em nenhum projeto. Divergiu, reprova a publicação
+        # antes da troca e a entrega anterior fica intacta.
+        problemas_garantia = _garantia_entregas_arquivos(
+            nome, projeto, resultado, tmp, dims_pub, fatos_pub, calendario,
+            relatorios_pub, qualidade_ctx)
+        if problemas_garantia:
+            apagar_pasta(tmp)
+            from motor_lake.garantia_entregas import ErroGarantiaEntrega
+            raise ErroGarantiaEntrega(problemas_garantia,
+                                      f"projeto {nome!r} (arquivos)")
+        resultado["garantia_entregas"] = "aprovada"
         # confere as DUAS pastas antes de trocar qualquer uma: com o relatório do gold aberto no Excel,
         # publicar só o silver deixaria silver novo e gold velho (números que não batem entre si)
         abertos = _arquivos_abertos(raiz / SILVER / nome) + _arquivos_abertos(raiz / GOLD / nome)

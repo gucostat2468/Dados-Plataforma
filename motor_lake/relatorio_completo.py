@@ -912,7 +912,9 @@ def _rotulos_sem_amontoar(tipo, valores, formato, serie_idx=0, n_series=1, totai
     vals=[_num(v) for v in valores]
     n=len(vals)
     base={"value":True,"num_format":formato,
-          "position":"center" if tipo=="column_stacked" else "above" if tipo in ("line","area") else "outside_end",
+          # "above" não existe em gráfico de área: o XlsxWriter
+          # descartava os rótulos inteiros (gráfico sem número)
+          "position":"center" if tipo in ("column_stacked","area") else "above" if tipo=="line" else "outside_end",
           "font":{"name":FONTE_GRAFICO,"size":8,"bold":tipo=="column_stacked",
                   "color":BRANCO if tipo=="column_stacked" else NAVY}}
     if tipo in ("line","area"):

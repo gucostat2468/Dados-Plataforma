@@ -116,6 +116,97 @@ def _gravar_status_snapshot(pasta: Path, run_id: str, estado: str, erro: Excepti
     temporario.replace(pasta / "_status.json")
 
 
+def _garantia_entregas_sql(nome_banco, gold_info, report_tmp, relatorios,
+                           governanca, dic_paths, reconciliacao):
+    """Trava transversal da esteira SQL, antes da troca atômica.
+
+    Nenhuma entrega errada em silêncio: dicionário DAX auditado contra
+    o modelo Gold publicado (referência, agregação, formato, time
+    intelligence só com calendário ligado), arquivos prometidos
+    existindo (incluindo os DAX que o HTML promete "na mesma pasta"),
+    planilhas íntegras com gráfico rotulado e reconciliação aprovada.
+    Devolve problemas; vazio = pode publicar e grava o manifesto.
+    """
+    from motor_lake.dicionario_dax import montar_catalogo_sql
+    from motor_lake.garantia_entregas import (
+        auditar_catalogo_dax, conferir_arquivo_prometido, conferir_planilha,
+        conferir_promessa_dax_no_html, conferir_promessas_no_texto,
+        conferir_texto_entregue, escrever_manifesto_garantia)
+
+    problemas = []
+    report_tmp = Path(report_tmp)
+    if not reconciliacao.get("aprovado"):
+        problemas.append("reconciliação Silver×Gold/Parquet não aprovada")
+    nome_html = (f"{nome_banco}_guia_modelagem.html"
+                 if gold_info.get("modelo_analitico") == "relacional"
+                 else f"{nome_banco}_star_schema.html")
+    prometidos = {
+        "relatorio_completo": [Path(relatorios["completo"]).name,
+                               nome_html],
+        "governanca": [Path(governanca["xlsx"]).name,
+                       Path(governanca["json"]).name],
+        "dicionario_dax": [f"{nome_banco}_dicionario_dax.md",
+                           f"{nome_banco}_medidas.dax"],
+        "star_schema_html": [nome_html],
+    }
+    entregas = {}
+    for entrega, arquivos in prometidos.items():
+        entregas[entrega] = {"arquivos": arquivos,
+                             "checagens": ["arquivo prometido existe",
+                                           "integridade do artefato"]}
+        for arquivo in arquivos:
+            problemas += conferir_arquivo_prometido(report_tmp / arquivo,
+                                                    entrega)
+    for caminho in dic_paths.values():
+        problemas += conferir_arquivo_prometido(
+            report_tmp / Path(caminho).name, "dicionário de dados")
+    for caminho in sorted(report_tmp.glob("*.xlsx")):
+        problemas += conferir_planilha(caminho, caminho.name)
+    html = report_tmp / nome_html
+    if html.is_file():
+        texto = html.read_text(encoding="utf-8", errors="replace")
+        problemas += conferir_texto_entregue(html, "star schema HTML")
+        problemas += conferir_promessas_no_texto(texto, report_tmp,
+                                                 "star schema HTML")
+        problemas += conferir_promessa_dax_no_html(
+            texto, report_tmp, nome_banco, "star schema HTML")
+    # dicionário DAX auditado contra o Gold publicado desta esteira
+    tabelas = gold_info.get("tabelas") or {}
+    modelo_publicado = {str(t): [str(c) for c in meta.get("colunas") or []]
+                        for t, meta in tabelas.items()}
+    rels = gold_info.get("relacionamentos") or []
+    relacoes = [(str(r["fato"]), str(r["dim"])) for r in rels
+                if r.get("fato") and r.get("dim")]
+    relacoes_colunas = [((str(r["dim"]), str(r["coluna_dim"])),
+                         (str(r["fato"]), str(r["coluna_fato"])))
+                        for r in rels if r.get("coluna_dim")
+                        and r.get("coluna_fato")]
+    agregacoes = {}
+    for tnome, meta in tabelas.items():
+        declaradas = meta.get("medidas")
+        if isinstance(declaradas, dict):
+            for coluna, agg in declaradas.items():
+                agregacoes[(str(tnome), str(coluna))] = agg
+    try:
+        catalogo = montar_catalogo_sql(nome_banco, gold_info)
+        problemas += auditar_catalogo_dax(
+            catalogo, modelo_publicado, relacoes=relacoes,
+            agregacoes_declaradas=agregacoes,
+            relacoes_colunas=relacoes_colunas)
+        entregas["dicionario_dax"]["checagens"] += [
+            "toda medida oficial referencia tabela/coluna publicada",
+            "agregação oficial respeita a declarada",
+            "time intelligence só com calendário ligado ao fato",
+            "oficial × sugestão rotulado e contagens batendo"]
+    except Exception as erro:  # noqa: BLE001 - auditoria que quebra reprova
+        problemas.append(f"dicionário DAX: auditoria não rodou "
+                         f"({type(erro).__name__}: {erro})")
+    if not problemas:
+        escrever_manifesto_garantia(report_tmp, nome_banco,
+                                    "SQL (rodar_sql.py)", entregas)
+    return problemas
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Esteira ELT PostgreSQL -> Star Schema -> Parquet (Power BI)")
     parser.add_argument("--banco", required=True, help="Nome do banco configurado em config/bancos.yaml")
@@ -295,6 +386,16 @@ def main() -> None:
             args.banco, infos, resumos_silver, gold_info, report_tmp, incluir_excel=False
         )
 
+        # TRAVA DE GARANTIA DAS ENTREGAS: nenhuma entrega errada em
+        # silêncio, em nenhum banco/projeto. Divergiu, reprova antes da
+        # troca atômica e o publicado anterior fica intacto.
+        problemas_garantia = _garantia_entregas_sql(
+            args.banco, gold_info, report_tmp, relatorios, governanca,
+            dic_paths, reconciliacao)
+        if problemas_garantia:
+            from motor_lake.garantia_entregas import ErroGarantiaEntrega
+            raise ErroGarantiaEntrega(
+                problemas_garantia, f"banco {args.banco!r} (SQL)")
         # A trava é da sessão: se a conexão dela caiu no meio (rede, servidor
         # reiniciado), o PostgreSQL soltou a trava em silêncio e outra rodada
         # pode ter entrado. Reconfirmar antes de publicar: na mesma sessão o

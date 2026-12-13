@@ -473,6 +473,56 @@ def gerar_relatorio_fonte(nome: str, cfg: dict, pasta_saida, conector=None) -> d
     except Exception as erro_qualidade:  # complementar ao completo, mas visível
         aviso_qualidade = f"{type(erro_qualidade).__name__}: {erro_qualidade}"
         erros = governanca = devolucao = sugeridas = auditoria = None
+    # TRAVA DE GARANTIA DAS ENTREGAS (fontes): nenhuma entrega errada em
+    # silêncio. Erros/governança que falharam (antes só "aviso"), arquivo
+    # prometido faltando ou planilha quebrada reprovam a entrega.
+    from motor_lake.garantia_entregas import (
+        ErroGarantiaEntrega, conferir_arquivo_prometido, conferir_planilha,
+        conferir_texto_entregue, escrever_manifesto_garantia)
+    problemas = []
+    if aviso_qualidade:
+        problemas.append(f"erros/governança: geração falhou e antes saía "
+                         f"como aviso com entrega mesmo assim: "
+                         f"{aviso_qualidade}")
+    if contexto["resultado"].get("aviso_star_schema"):
+        problemas.append("star schema HTML: geração falhou: "
+                         f"{contexto['resultado']['aviso_star_schema']}")
+    entregas = {
+        "relatorio_completo": {"arquivos": [completo.name],
+                               "checagens": ["arquivo prometido existe",
+                                             "planilha íntegra, gráfico "
+                                             "com título e rótulo"]},
+        "erros": {"arquivos": [f"{nome}_relatorio_erros.xlsx",
+                               f"{nome}_devolucao_erros.xlsx",
+                               f"{nome}_regras_sugeridas.yaml",
+                               f"{nome}_auditoria.jsonl"],
+                  "checagens": ["arquivo prometido existe",
+                                "planilha íntegra"]},
+        "governanca": {"arquivos": [f"{nome}_governanca_rastreabilidade.xlsx"],
+                       "checagens": ["arquivo prometido existe",
+                                     "planilha íntegra"]},
+        "star_schema_html": {
+            "arquivos": [f"{nome}_star_schema.html"],
+            "checagens": ["HTML íntegro"],
+            "lacuna_declarada": (
+                "A esteira de fontes ainda não publica modelo Gold nem "
+                "dicionário DAX (frente própria): o HTML não é "
+                "replicável no Power BI até ela publicar de verdade ou "
+                "parar de prometer star schema. Declarado, não fingido.")},
+    }
+    for entrega, info in entregas.items():
+        for arquivo in info["arquivos"]:
+            problemas += conferir_arquivo_prometido(pasta / arquivo,
+                                                    entrega)
+    for caminho in (completo, erros, governanca, devolucao):
+        if caminho is not None and Path(caminho).is_file():
+            problemas += conferir_planilha(caminho, Path(caminho).name)
+    problemas += conferir_texto_entregue(
+        pasta / f"{nome}_star_schema.html", "star schema HTML")
+    if problemas:
+        raise ErroGarantiaEntrega(problemas, f"fonte {nome!r} (fontes)")
+    escrever_manifesto_garantia(pasta, nome, "fontes (relatorio_fonte)",
+                                entregas)
     return {"completo": completo, "erros": erros, "governanca": governanca,
             "devolucao": devolucao, "regras_sugeridas": sugeridas,
             "auditoria": auditoria, "qualidade_resumo": qualidade_ctx["resumo"],

@@ -2327,4 +2327,30 @@ def escrever_dicionario(catalogo, pasta, nome) -> dict:
     dax = pasta / f"{nome}_medidas.dax"
     md.write_text(renderizar_md(catalogo), encoding="utf-8")
     dax.write_text(renderizar_dax(catalogo), encoding="utf-8")
+    # TRAVA NA ESCRITA (todas as esteiras): relê o que foi entregue e
+    # confere oficial × sugestão no artefato, não só no objeto em
+    # memória — sugestão vazando para o .dax oficial, ou oficial
+    # sumindo dele, reprova aqui em vez de sair errada em silêncio.
+    texto_dax = dax.read_text(encoding="utf-8")
+    texto_md = md.read_text(encoding="utf-8")
+    problemas = []
+    for medida in catalogo["medidas"]:
+        definicao = f"\n{medida['nome']} ="
+        if medida["status"] == "oficial":
+            if definicao not in "\n" + texto_dax:
+                problemas.append(
+                    f"medida oficial {medida['nome']!r} não está no "
+                    f"{dax.name} entregue")
+        else:
+            if definicao in "\n" + texto_dax:
+                problemas.append(
+                    f"sugestão {medida['nome']!r} vazou para o "
+                    f"{dax.name} oficial")
+            if f"### {medida['nome']} ⚠️ SUGESTÃO A CONFIRMAR" not in texto_md:
+                problemas.append(
+                    f"sugestão {medida['nome']!r} sem rótulo de sugestão "
+                    f"no {md.name} entregue")
+    if problemas:
+        raise ValueError("Dicionário DAX entregue diverge do catálogo: "
+                         + "; ".join(problemas))
     return {"md": md, "dax": dax}
