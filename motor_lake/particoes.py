@@ -102,20 +102,22 @@ def _segmento(valor) -> str:
 
 
 def gravar_particionado(df, pasta, nome, colunas) -> dict:
-    """Grava o dataset particionado; devolve o resumo da gravação."""
+    """Grava o dataset particionado; devolve o resumo da gravação.
+
+    Valida teto e colisões de segmento ANTES de tocar no dataset
+    anterior e grava em temporário irmão: falha não destrói a versão
+    boa, e valores distintos que viram a mesma pasta (1 × "1",
+    None × "__sem_valor__", Sul × sul) reprovam nomeando a colisão
+    em vez de sobrescrever partição em silêncio.
+    """
+    import os
+    import uuid
+
     if Path(str(nome)).name != str(nome) or ".." in str(nome):
         raise ErroParticao(f"nome de tabela inválido: {nome!r}")
     colunas = [str(c) for c in colunas]
     df = _com_derivadas(df, colunas)
     destino = Path(pasta) / str(nome)
-    if destino.exists():
-        shutil.rmtree(destino)
-    destino.mkdir(parents=True, exist_ok=True)
-    # arquivo único antigo da mesma tabela não pode conviver com o
-    # dataset: quem lê a pasta leria a tabela duas vezes
-    unico = Path(pasta) / f"{nome}.parquet"
-    if unico.exists():
-        unico.unlink()
     grupos = df.groupby(colunas, dropna=False, sort=True) \
         if len(df) else []
     total_grupos = int(grupos.ngroups) if len(df) else 0
@@ -126,28 +128,64 @@ def gravar_particionado(df, pasta, nome, colunas) -> dict:
             "quase única vira milhares de arquivinhos e a leitura "
             "fica mais lenta, não mais rápida — escolha chave com "
             "poucos valores (ano, ano_mes, região...)")
-    arquivos = []
-    valores = []
+    chaves = []
     if len(df):
         for chave, grupo in grupos:
             chave = chave if isinstance(chave, tuple) else (chave,)
-            caminho = destino
-            registro = {}
-            for coluna, valor in zip(colunas, chave):
-                caminho = caminho / f"{coluna}={_segmento(valor)}"
-                registro[coluna] = None if _segmento(valor) == \
-                    _SEM_VALOR else str(valor)
-            caminho.mkdir(parents=True, exist_ok=True)
-            arquivo = caminho / "dados.parquet"
-            grupo.drop(columns=colunas).to_parquet(arquivo,
-                                                   index=False)
-            arquivos.append(arquivo.relative_to(destino).as_posix())
-            valores.append(registro)
-    else:
-        # tabela vazia: dataset vazio com o schema, sem inventar pasta
-        df.drop(columns=colunas).to_parquet(destino / "dados.parquet",
-                                            index=False)
-        arquivos.append("dados.parquet")
+            chaves.append((chave, grupo))
+    caminhos = {}
+    for chave, _grupo in chaves:
+        relativo = "/".join(f"{coluna}={_segmento(valor)}"
+                            for coluna, valor in zip(colunas, chave))
+        if relativo.casefold() in caminhos:
+            raise ErroParticao(
+                f"partição de '{nome}': valores distintos "
+                f"{caminhos[relativo.casefold()]!r} e {chave!r} viram a "
+                f"mesma pasta '{relativo}' — uma sobrescreveria a outra; "
+                "padronize o tipo/caixa da chave antes de particionar")
+        caminhos[relativo.casefold()] = chave
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    temporario = destino.parent / f".tmp_{nome}_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+    arquivos, valores = [], []
+    try:
+        temporario.mkdir(parents=True)
+        if len(df):
+            for chave, grupo in chaves:
+                caminho = temporario
+                registro = {}
+                for coluna, valor in zip(colunas, chave):
+                    caminho = caminho / f"{coluna}={_segmento(valor)}"
+                    registro[coluna] = None if _segmento(valor) == \
+                        _SEM_VALOR else str(valor)
+                caminho.mkdir(parents=True, exist_ok=True)
+                arquivo = caminho / "dados.parquet"
+                grupo.drop(columns=colunas).to_parquet(arquivo,
+                                                       index=False)
+                arquivos.append(arquivo.relative_to(temporario).as_posix())
+                valores.append(registro)
+        else:
+            # tabela vazia: schema completo (com as colunas de partição),
+            # sem inventar pasta de valor
+            df.to_parquet(temporario / "dados.parquet", index=False)
+            arquivos.append("dados.parquet")
+        # troca atômica-ish: anterior só sai depois do novo pronto
+        anterior = destino.parent / f".tmp_ant_{nome}_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+        if destino.exists():
+            destino.rename(anterior)
+        try:
+            temporario.rename(destino)
+        except Exception:
+            if anterior.exists() and not destino.exists():
+                anterior.rename(destino)
+            raise
+        if anterior.exists():
+            shutil.rmtree(anterior)
+        unico = Path(pasta) / f"{nome}.parquet"
+        if unico.exists():
+            unico.unlink()
+    finally:
+        if temporario.exists():
+            shutil.rmtree(temporario, ignore_errors=True)
     return {"tabela": str(nome), "colunas": colunas,
             "particoes": valores, "arquivos": arquivos,
             "linhas": int(len(df))}
@@ -178,17 +216,15 @@ def ler_particionado(caminho, filtros=None):
     selecionados = []
     for arquivo in sorted(caminho.rglob("*.parquet")):
         relativo = arquivo.relative_to(caminho)
-        particao = {}
+        particao, segmentos = {}, {}
         for parte in relativo.parts[:-1]:
             if "=" in parte:
                 coluna, _, valor = parte.partition("=")
+                segmentos[coluna] = valor
                 particao[coluna] = unquote(valor)
-        if any(coluna in particao
-               and particao[coluna] not in
-               {_valor_filtro(v) if _segmento(v) == _SEM_VALOR
-                else str(v) for v in valores}
-               and unquote(particao[coluna]) not in
-               {str(v) for v in valores}
+        if any(coluna in segmentos
+               and segmentos[coluna] not in
+               {_segmento(v) for v in valores}
                for coluna, valores in filtros.items()):
             continue  # poda: pasta fora do filtro nem é aberta
         selecionados.append((arquivo, particao))

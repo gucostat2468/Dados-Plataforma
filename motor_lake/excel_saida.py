@@ -76,8 +76,8 @@ def ordem_de_leitura(projeto, nomes):
     return sorted(nomes, key=lambda nr: (peso(nr), nomes.index(nr)))
 
 
-def _pagina(ws, titulo=None):
-    configurar_pagina(ws, titulo)
+def _pagina(ws, titulo=None, repetir=(0, 1)):
+    configurar_pagina(ws, titulo, repetir_linhas=repetir)
 
 
 class _Estilos:
@@ -101,6 +101,9 @@ class _Estilos:
         self.numero = {nome: f({"num_format": fmt}) for nome, fmt in FORMATO_EXCEL.items()}
         self.numero_grande = {nome: f({"num_format": fmt, "bold": True, "font_size": 12})
                               for nome, fmt in FORMATO_EXCEL.items()}
+        self.data = f({"num_format": "dd/mm/yyyy"})
+        self.texto_quebra = f({"text_wrap": True, "valign": "top",
+                               "font_color": CINZA})
 
 
 # =========================================================================
@@ -119,7 +122,7 @@ def escrever_livro_relatorios(relatorios, projeto, caminho, nome_projeto):
 
         # ----- Índice -----
         ws = livro.add_worksheet("Índice")
-        _pagina(ws)
+        _pagina(ws, repetir=(0, 3))
         ws.merge_range(0, 0, 0, 4, f"Relatórios — {nome_exibicao(projeto, nome_projeto)}", e.titulo)
         ws.set_row(0, 32)
         ws.set_tab_color(NAVY)
@@ -139,19 +142,24 @@ def escrever_livro_relatorios(relatorios, projeto, caminho, nome_projeto):
         for j, largura in enumerate([5, 32, 62, 24, 8]):
             ws.set_column(j, j, largura)
         ws.freeze_panes(4, 0)
+        ws.print_area(0, 0, 3 + len(ordem), 4)
 
         # ----- uma aba por relatório -----
         for nr in ordem:
             r = (projeto.get("relatorios") or {}).get(nr, {})
             df, formatos = relatorios[nr]
             wsr = livro.add_worksheet(abas[nr])
-            _pagina(wsr)
+            _pagina(wsr, abas[nr], repetir=(0, LINHA_CABECALHO))
             wsr.merge_range(0, 0, 0, max(len(df.columns) - 1, 3),
                             (r.get("titulo") or abas[nr]).upper(), e.titulo)
             wsr.set_row(0, 32)
             wsr.set_tab_color(AZUL)
-            wsr.write(1, 0, r.get("descricao") or "", e.texto)
-            wsr.write(2, 0, f"Filtro: {_filtro_legivel(r.get('filtro')) or 'nenhum'}  ·  "
+            fim_texto = max(len(df.columns) - 1, 3)
+            descricao = r.get("descricao") or ""
+            wsr.merge_range(1, 0, 1, fim_texto, descricao, e.texto_quebra)
+            wsr.set_row(1, max(15, 15 * (-(-len(descricao) // 110))))
+            wsr.merge_range(2, 0, 2, fim_texto,
+                            f"Filtro: {_filtro_legivel(r.get('filtro')) or 'nenhum'}  ·  "
                             "Fonte: dados tratados e publicados (camada Gold)", e.pequeno)
             wsr.write_url(3, 0, "internal:'Índice'!A1", e.link, string="← Voltar ao índice")
             zonas = projeto.get("zonas")
@@ -190,7 +198,10 @@ def _escrever_tabela(ws, e, df, formatos, r):
         ws.write(l0, len(colunas), "Leitura", e.cab_recuo)
     for i, linha in enumerate(df.itertuples(index=False), start=l0 + 1):
         for j, (c, v) in enumerate(zip(colunas, linha)):
-            if c in formatos:
+            if isinstance(v, (pd.Timestamp, datetime)) and not pd.isna(v):
+                ws.write_datetime(i, j, v.to_pydatetime()
+                                  if isinstance(v, pd.Timestamp) else v, e.data)
+            elif c in formatos:
                 if pd.isna(v):
                     ws.write_blank(i, j, None)
                 else:
@@ -200,7 +211,10 @@ def _escrever_tabela(ws, e, df, formatos, r):
             else:
                 ws.write(i, j, rotulo_valor(v))
         if base:
-            pequena = (getattr(linha, base["medida"], 0) or 0) < base["minimo"]
+            idx_base = colunas.index(base["medida"]) \
+                if base["medida"] in colunas else None
+            valor_base = linha[idx_base] if idx_base is not None else 0
+            pequena = (valor_base or 0) < base["minimo"]
             if pequena:
                 ws.write(i, len(colunas), f"Cautela: base abaixo de {base['minimo']}", e.alerta)
     total = len(colunas) + (1 if base else 0)
@@ -212,6 +226,7 @@ def _escrever_tabela(ws, e, df, formatos, r):
     ws.freeze_panes(l0 + 1, 0)
     if len(df):
         ws.autofilter(l0, 0, l0 + len(df), total - 1)
+    ws.print_area(0, 0, l0 + len(df), max(total - 1, 0))
 
 
 def _escrever_resumo(ws, e, df, formatos):
@@ -231,6 +246,7 @@ def _escrever_resumo(ws, e, df, formatos):
             ws.write_number(i, 1, float(v), e.numero_grande.get(tipo_sem_milhar(c, formatos.get(c, "decimal"))))
     ws.set_column(0, 0, 28)
     ws.set_column(1, 1, 22)
+    ws.print_area(0, 0, l0 + len(df.columns), 1)
 
 
 # =========================================================================
@@ -278,7 +294,7 @@ def escrever_livro_modelo(dims, fatos, calendario, projeto, caminho):
         livro = w.book
         e = _Estilos(livro)
         ws = livro.add_worksheet("Índice")
-        _pagina(ws)
+        _pagina(ws, repetir=(0, 4))
         ws.merge_range(0, 0, 0, 4, "Modelo de dados — o que vai para o Power BI", e.titulo)
         ws.set_row(0, 32)
         ws.set_tab_color(NAVY)
@@ -301,13 +317,14 @@ def escrever_livro_modelo(dims, fatos, calendario, projeto, caminho):
             ws.write(i, 4, liga, e.quebra)
         for j, largura in enumerate([22, 26, 44, 10, 60]):
             ws.set_column(j, j, largura)
+        ws.print_area(0, 0, 4 + len(tabelas), 4)
 
         # aba do dicionário DAX completo (mesmo catálogo do .md/.dax e do HTML)
         from motor_lake.dicionario_dax import montar_catalogo
         nome_projeto = Path(caminho).stem.removesuffix("_modelo")
         catalogo = montar_catalogo(nome_projeto, projeto, dims, fatos, calendario)
         ws_dax = livro.add_worksheet("Dicionário DAX")
-        _pagina(ws_dax, "Dicionário DAX")
+        _pagina(ws_dax, "Dicionário DAX", repetir=(0, 3))
         ws_dax.set_tab_color(NAVY)
         ws_dax.merge_range(0, 0, 0, 8, "Dicionário DAX — todas as medidas deste projeto", e.titulo)
         ws_dax.set_row(0, 32)
@@ -335,13 +352,15 @@ def escrever_livro_modelo(dims, fatos, calendario, projeto, caminho):
             ws_dax.autofilter(3, 0, 3 + len(catalogo["medidas"]), 8)
         for j, largura in enumerate([24, 34, 44, 62, 14, 36, 22, 44, 44]):
             ws_dax.set_column(j, j, largura)
+        ws_dax.print_area(0, 0, 3 + len(catalogo["medidas"]), 8)
 
         for nome, _, _, _, df in tabelas:
             if len(df) > LIMITE_LINHAS_EXCEL:
                 continue
             df.to_excel(w, sheet_name=abas_modelo[nome], index=False)
             wst = w.sheets[abas_modelo[nome]]
-            _pagina(wst, abas_modelo[nome])
+            _pagina(wst, abas_modelo[nome], repetir=(0, 0))
+            wst.print_area(0, 0, len(df), max(len(df.columns) - 1, 0))
             wst.set_tab_color(AZUL)
             wst.freeze_panes(1, 0)
             if len(df):

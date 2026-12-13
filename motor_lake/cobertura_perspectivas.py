@@ -39,7 +39,7 @@ def cobertura(contexto, analise):
     for r in analise.get("rankings") or []:
         medidas.setdefault(r["medida"], {"angulos": set(), "relatorios": set(),
                                          "somavel": True})["angulos"].add(
-            f"ranking e participação por {_legivel(r['dimensao']).lower()}")
+            f"ranking por {_legivel(r['dimensao']).lower()}")
         dimensoes.setdefault(r["dimensao"], {"angulos": set(), "relatorios": set()}
                              )["angulos"].add(f"ranking de {_legivel(r['medida']).lower()}")
     for t in analise.get("tendencias") or []:
@@ -91,9 +91,10 @@ def cobertura(contexto, analise):
     return {"linhas": linhas, "analisadas": analisadas, "total": len(linhas),
             "resumo": (f"Cobertura de perspectivas: {analisadas} de {len(linhas)} "
                        "medidas/dimensões declaradas aparecem em algum ângulo "
-                       "(ranking, participação, tendência, cruzamento ou "
-                       "distribuição), sem repetir o mesmo ângulo na mesma "
-                       "medida. O que ficou de fora está nomeado com o motivo.")}
+                       "registrado (ranking, tendência, cruzamento ou "
+                       "distribuição). Painel cortado por curadoria/teto é "
+                       "declarado no Dashboard; o que ficou de fora aqui "
+                       "está nomeado com o motivo.")}
 
 
 def _medidas_familia(catalogo, palavras, limite=4):
@@ -115,7 +116,10 @@ def roteiro_power_bi(catalogo, projeto=None, dims=None):
     segmentacoes = []
     for nd, df in (dims or {}).items():
         colunas = list(df.columns) if hasattr(df, "columns") else list(df or [])
-        for coluna in colunas[1:4]:
+        validas = [c for c in colunas
+                   if not str(c).startswith("sk_")
+                   and not set(str(c).split("_")) & {"id", "codigo", "cod"}]
+        for coluna in validas[:3]:
             segmentacoes.append(f"`{nd}[{coluna}]`")
     if not segmentacoes:
         for nome, regra in ((projeto.get("relatorios") or {}).items()):

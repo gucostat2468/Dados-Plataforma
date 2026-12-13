@@ -136,22 +136,31 @@ def montar_perspectivas(nome, projeto, fatos_cfg=None) -> dict:
             "avisos": avisos})
     pastas = []
     for tabela, colunas in pastas_declaradas(projeto).items():
-        itens = []
+        itens, avisos_pasta = [], []
         if isinstance(colunas, dict):
             for coluna, cfg_col in colunas.items():
                 cfg_col = cfg_col if isinstance(cfg_col, dict) \
                     else {"pasta": cfg_col}
+                ordem = cfg_col.get("ordem")
+                if ordem is not None and (isinstance(ordem, bool)
+                                          or not isinstance(ordem, int)):
+                    avisos_pasta.append(
+                        f"ordem de '{coluna}' precisa ser número inteiro "
+                        f"(veio {ordem!r}); ignorada, a coluna vai para o "
+                        "fim da pasta")
+                    ordem = None
                 itens.append({
                     "coluna": str(coluna),
                     "pasta": str(cfg_col.get("pasta") or ""),
-                    "ordem": cfg_col.get("ordem"),
+                    "ordem": ordem,
                     "oculta": bool(cfg_col.get("oculta"))})
         # ordem declarada manda; sem ordem vai para o fim, por nome
         itens.sort(key=lambda i: (i["ordem"] is None,
                                   i["ordem"] if isinstance(
                                       i["ordem"], int) else 0,
                                   i["coluna"]))
-        pastas.append({"tabela": str(tabela), "itens": itens})
+        pastas.append({"tabela": str(tabela), "itens": itens,
+                       "avisos": avisos_pasta})
     return {"projeto": nome, "perspectivas": perspectivas,
             "pastas": pastas}
 
@@ -208,6 +217,7 @@ def renderizar_md(estrutura: dict) -> str:
                               "no modelo)")
             linhas.append(f"- `{item['coluna']}`: "
                           + (", ".join(partes) or "sem pasta"))
+        linhas += [f"- ⚠ {aviso}" for aviso in pasta.get("avisos") or []]
         linhas.append("")
     return "\n".join(linhas).rstrip() + "\n"
 

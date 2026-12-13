@@ -227,6 +227,8 @@ def rankings(contexto):
             oportunidade = _oportunidade(df, grupos[0], medida, formatos)
             saida.append({
                 "relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome),
+                "descricao": regra.get("descricao") or "",
+                "filtro": regra.get("filtro") or "",
                 "dimensao": grupos[0], "medida": medida, "formato": formatos.get(medida, "decimal"),
                 "tabela": tabela, "total": total, "destaque": grupos[0] in destaques,
                 "top3_share": (None if tem_negativo
@@ -321,6 +323,8 @@ def tendencias(contexto):
             })
             saida.append({
                 "relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome),
+                "descricao": regra.get("descricao") or "",
+                "filtro": regra.get("filtro") or "",
                 "medida": medida, "dimensao": grupos[0],
                 "formato": formatos.get(medida, "decimal"),
                 "tabela": tabela, "serie": valores,
@@ -361,7 +365,9 @@ def cruzamentos(contexto, limite=4):
             for g in grupos:
                 tabela[g] = tabela[g].map(rotulo_valor)
             tabela.columns = [_legivel(c) if c != "Participação" else c for c in tabela.columns]
-            saida.append({"relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome), "grupos": grupos,
+            saida.append({"relatorio": nome, "titulo": regra.get("titulo") or _legivel(nome),
+                          "descricao": regra.get("descricao") or "",
+                          "filtro": regra.get("filtro") or "", "grupos": grupos,
                           "medida": medida, "formato": formatos.get(medida, "decimal"),
                           "tabela": tabela, "total": total,
                           "melhor": dados.iloc[0],

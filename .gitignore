@@ -34,3 +34,8 @@ saídas/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+datalake_sql/**
+!datalake_sql/**/
+!datalake_sql/**/_LEIA_ME.txt
+!datalake_sql/**/.gitkeep

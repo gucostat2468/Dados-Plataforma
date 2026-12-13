@@ -22,6 +22,7 @@ from motor_lake.design import (FORMATO_EXCEL, SERIE_GRAFICO, nome_exibicao, rotu
                                semaforo)
 from motor_lake.curadoria import RegistroAnalises, chave_analise
 from motor_lake.excel_saida import _legivel, ordem_de_leitura
+from motor_lake.lgpd import eh_coluna_pessoal
 from motor_lake.star_schema_html import escrever_star_schema_html
 
 NAVY, AZUL_MED, AZUL_CLARO = "#1F3864", "#2E75B6", "#D9E2F3"
@@ -109,7 +110,7 @@ def _pessoal(nome, tipo=None, classificacao=None):
     return (
         tipo in TIPOS_PESSOAIS
         or classe in {"CONFIDENCIAL", "DADO_PESSOAL", "DADO_SENSIVEL"}
-        or bool(set(str(nome).split("_")) & PALAVRAS_PESSOAIS)
+        or eh_coluna_pessoal(nome)
     )
 
 
@@ -139,11 +140,11 @@ class Livro:
                                 "subject": "Desempenho, descobertas e inteligência de negócio"})
         f = self.wb.add_format
         self.titulo = f({"bold": True, "font_size": 16, "font_color": BRANCO, "bg_color": NAVY,
-                         "valign": "vcenter", "indent": 1})
+                         "valign": "vcenter", "indent": 1, "text_wrap": True})
         self.contexto = f({"italic": True, "font_size": 10, "font_color": NAVY, "bg_color": AZUL_CLARO,
                            "valign": "vcenter", "indent": 1, "text_wrap": True})
         self.secao = f({"bold": True, "font_size": 12, "font_color": BRANCO, "bg_color": AZUL_MED,
-                        "valign": "vcenter", "indent": 1})
+                        "valign": "vcenter", "indent": 1, "text_wrap": True})
         self.cab = f({"bold": True, "font_size": 10, "font_color": BRANCO, "bg_color": NAVY, "align": "center",
                       "valign": "vcenter", "text_wrap": True, "border": 1, "border_color": BORDA})
         self.link = f({"font_color": "#0563C1", "underline": 1, "font_size": 11})
@@ -154,6 +155,8 @@ class Livro:
         # Curadoria do relatório inteiro: uma análise de cada coisa.
         self.registro = RegistroAnalises()
         self._colunas_visiveis = {}
+        self._larguras = {}
+        self._autofilter = set()
 
     def fmt(self, tipo="texto", zebra=False, **extra):
         chave = (tipo, zebra, tuple(sorted(extra.items())))
@@ -187,18 +190,21 @@ class Livro:
         ws.set_margins(0.3, 0.3, 0.55, 0.45)
         ws.repeat_rows(0, 1)
         ws.set_footer("&LPlataforma de Dados&CRelatório analítico&R Página &P de &N")
-        for i, w in enumerate(larguras or [24] + [14] * (colunas - 1)):
+        larguras_aba = larguras or [24] + [14] * (colunas - 1)
+        self._larguras[nome] = {i: w for i, w in enumerate(larguras_aba)}
+        for i, w in enumerate(larguras_aba):
             ws.set_column(i, i, w)
         ws.merge_range(0, 0, 0, colunas - 1, titulo, self.titulo)
-        ws.set_row(0, 32)
+        ws.set_row(0, max(32, 22 * (-(-len(str(titulo)) // max(40, colunas * 13)))))
         ws.merge_range(1, 0, 1, colunas - 1, contexto, self.contexto)
-        ws.set_row(1, 22)
+        ws.set_row(1, max(22, 16 * (-(-len(str(contexto)) // max(50, colunas * 15)))))
         ws.set_row(2, 8)
         return ws
 
     def faixa(self, ws, linha, texto, colunas, formato=None, altura=24):
         ws.merge_range(linha, 0, linha, colunas - 1, texto, formato or self.secao)
-        ws.set_row(linha, altura)
+        linhas = -(-len(str(texto)) // max(40, colunas * 13))
+        ws.set_row(linha, max(altura, linhas * 18 + 6))
 
     def banner(self, ws, linha, texto, cor, colunas):
         fmt = self.fmt("texto", bold=True, font_size=11, bg_color=cor,
@@ -208,6 +214,24 @@ class Livro:
     def tabela(self, ws, linha, df, tipos=None, notas=None, coluna=0, destaques=None):
         """Cabeçalho navy + linhas em zebra. tipos: {coluna: 'moeda'|'percentual'|...}. Devolve a próxima linha livre."""
         tipos, notas, destaques = tipos or {}, notas or {}, destaques or {}
+        # Larguras finais ANTES das alturas, acumulando o máximo por
+        # coluna na aba: tabela nova não encolhe a anterior.
+        nome_ws = ws.get_name()
+        larguras_aba = self._larguras.setdefault(nome_ws, {})
+        larguras = []
+        teto = 70 if len(df.columns) <= 3 else 36
+        for j, nome in enumerate(df.columns):
+            valores = df[nome].dropna().astype(str).head(2_000)
+            maior = max([len(str(nome)), *(len(v) for v in valores)],
+                        default=len(str(nome)))
+            largura = min(teto, max(12, maior + 2))
+            if tipos.get(nome) in {"moeda", "percentual", "inteiro",
+                                   "decimal", "decimal2"}:
+                largura = min(20, max(largura, 14))
+            largura = max(largura, larguras_aba.get(coluna + j, 0))
+            larguras_aba[coluna + j] = largura
+            larguras.append(largura)
+            ws.set_column(coluna + j, coluna + j, largura)
         ws.set_row(linha, 54)
         for j, nome in enumerate(df.columns):
             ws.write(linha, coluna + j, nome, self.cab)
@@ -220,12 +244,12 @@ class Livro:
             # altura pela quebra real em cada coluna (largura estimada):
             # texto longo em coluna estreita sobrepunha a linha seguinte
             linhas_quebra = 1
-            for nome_c, v in zip(df.columns, registro):
+            for (nome_c, v), largura_c in zip(zip(df.columns, registro),
+                                              larguras):
                 if v is None:
                     continue
-                largura_c = min(36, max(12, len(str(nome_c)) + 2))
                 linhas_quebra = max(linhas_quebra,
-                                    -(-len(str(v)) // max(largura_c - 1, 8)))
+                                    -(-len(str(v)) // max(int(largura_c) - 1, 8)))
             ws.set_row(linha + i, min(135, max(30, 15 * linhas_quebra + 8)))
             for j, (nome, valor) in enumerate(zip(df.columns, registro)):
                 tipo = tipo_sem_milhar(nome, tipos.get(nome, "texto" if isinstance(valor, str) or valor is None else "decimal"))
@@ -237,25 +261,20 @@ class Livro:
                     ws.write_blank(linha + i, coluna + j, None, fmt)
                 else:
                     ws.write(linha + i, coluna + j, str(valor), fmt)
-        # Larguras coerentes com os rótulos e valores evitam colunas cortadas sem
-        # deixar que descrições/categorias excepcionalmente longas dominem a folha.
-        for j, nome in enumerate(df.columns):
-            valores = df[nome].dropna().astype(str).head(2_000)
-            maior = max([len(str(nome)), *(len(v) for v in valores)], default=len(str(nome)))
-            largura = min(36, max(12, maior + 2))
-            if tipos.get(nome) in {"moeda", "percentual", "inteiro", "decimal", "decimal2"}:
-                largura = min(20, max(largura, 14))
-            ws.set_column(coluna + j, coluna + j, largura)
         # impressão cobre a tabela inteira: aba declarada com 9 colunas
         # mas tabela mais larga cortava à direita no PDF
-        nome_ws = ws.get_name()
         self._colunas_visiveis[nome_ws] = max(
             self._colunas_visiveis.get(nome_ws, 0), coluna + len(df.columns))
         if len(df):
             if not getattr(ws, "_congelado", False):
                 ws.freeze_panes(linha + 1, coluna)
                 ws._congelado = True
-            ws.autofilter(linha, coluna, linha + len(df), coluna + len(df.columns) - 1)
+            # Excel aceita UM autofilter por aba: só tabela de dados
+            # (>= 20 linhas) reivindica, e só a primeira dela.
+            if len(df) >= 20 and nome_ws not in self._autofilter:
+                self._autofilter.add(nome_ws)
+                ws.autofilter(linha, coluna, linha + len(df),
+                              coluna + len(df.columns) - 1)
         return linha + len(df) + 2
 
     def salvar(self):
@@ -1290,6 +1309,44 @@ def _coluna_ano(nome):
     return bool(set(partes) & {"ano", "year", "temporada", "season"})
 
 
+def _ordenar_df_negocio(df, medida, grupos, tipo_analise):
+    """Ordem de leitura antes de qualquer corte de prévia/gráfico.
+
+    Segmento/cruzamento: maior medida primeiro (quem lidera não pode
+    ficar fora por a fonte vir em ordem alfabética), com a categoria
+    'Não informado' no fim. Tendência: cronológica, para a prévia poder
+    mostrar os períodos mais recentes sem inverter a série.
+    """
+    if df is None or len(df) == 0:
+        return df
+    dados = df.copy()
+    if tipo_analise == "tendencias" and grupos and grupos[0] in dados:
+        coluna = grupos[0]
+        ordem_data = pd.to_datetime(dados[coluna], errors="coerce",
+                                    format="mixed")
+        if ordem_data.notna().all():
+            return dados.iloc[ordem_data.argsort(kind="stable")]
+        ordem_num = pd.to_numeric(dados[coluna], errors="coerce")
+        if ordem_num.notna().all():
+            return dados.iloc[ordem_num.argsort(kind="stable")]
+        return dados.sort_values(coluna, kind="stable")
+    if medida and medida in dados:
+        valores = pd.to_numeric(dados[medida], errors="coerce")
+        dados["_ordem_medida"] = valores
+        if grupos and grupos[0] in dados:
+            dados["_ordem_nao_informado"] = dados[grupos[0]].astype(str) \
+                .str.strip().str.casefold().isin(
+                    {"não informado", "nao informado", "nan", "none", ""})
+        else:
+            dados["_ordem_nao_informado"] = False
+        dados = dados.sort_values(
+            ["_ordem_nao_informado", "_ordem_medida"],
+            ascending=[True, False], kind="stable", na_position="last")
+        dados = dados.drop(columns=["_ordem_medida",
+                                    "_ordem_nao_informado"])
+    return dados
+
+
 def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise):
     medida = _medida_principal(regra, df)
     grupos = [str(x).rsplit(".", 1)[-1] for x in cfg._lista(regra.get("agrupar_por"))]
@@ -1303,6 +1360,7 @@ def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise)
     validos = df.loc[valores.notna()].copy()
     if validos.empty:
         return linha
+    validos = _ordenar_df_negocio(validos, medida, grupos, tipo_analise)
     limite_grafico = 24 if tipo_analise == "tendencias" else 12
     cores = [AZUL_MED, "#0F766E", "#B85518", "#7C5CBF", "#4B7BEC", "#2F7A4D"]
     series = []
@@ -1331,7 +1389,9 @@ def _adicionar_grafico_negocio(lv, ws, linha, df, formatos, regra, tipo_analise)
         categorias = [" · ".join(str(row[col]) for col in usados) for _, row in dados.iterrows()]
         series = [(_legivel(medida), pd.to_numeric(dados[medida], errors="coerce").astype(float))]
     else:
-        dados = validos[[categoria, medida]].head(limite_grafico).copy()
+        dados = validos[[categoria, medida]]
+        dados = dados.tail(limite_grafico).copy() \
+            if tipo_analise == "tendencias" else dados.head(limite_grafico).copy()
         categorias = dados[categoria].astype(str).tolist()
         series = [(_legivel(medida), pd.to_numeric(dados[medida], errors="coerce").astype(float))]
     if not series or not categorias:
@@ -1399,7 +1459,11 @@ def _explicacao_bloco(titulo, medida, dimensao, df, tipo_analise):
     dim = _legivel(dimensao).lower() if dimensao else "o recorte"
     base = f"Base: {len(df)} grupo(s) neste recorte"
     if dimensao and dimensao in df and len(df):
-        base += f"; a tabela mostra os {min(len(df), MAX_LINHAS_BLOCO)} maiores de {dim}"
+        if tipo_analise == "tendencias":
+            base += (f"; a tabela mostra os {min(len(df), MAX_LINHAS_BLOCO)} "
+                     "períodos mais recentes, do mais antigo ao mais recente")
+        else:
+            base += f"; a tabela mostra os {min(len(df), MAX_LINHAS_BLOCO)} maiores de {dim}"
     if tipo_analise == "tendencias":
         leitura = ("Como ler: cada linha é um período, do mais antigo ao mais recente; "
                    "compare períodos de mesma exposição (mesmo número de registros) — "
@@ -1448,6 +1512,9 @@ def _negocio(lv, c, tipo_analise=None, nome_aba="8. Negócio", titulo_aba="ANÁL
               "tendencias": MAX_ANALISES_TENDENCIAS}.get(tipo_analise, 99)
     curadoria_cfg = (projeto.get("analise") or {}).get("curadoria") or {}
     limite = int(curadoria_cfg.get(f"max_{tipo_analise}", limite)) if tipo_analise else limite
+    if limite < 0:
+        raise ValueError(f"analise.curadoria.max_{tipo_analise} precisa ser "
+                         "inteiro maior ou igual a zero.")
     nomes = ordem_de_leitura(projeto, list(relatorios))
     mostrados, cortados, quebras = 0, [], []
     for nr in nomes:
@@ -1479,7 +1546,8 @@ def _negocio(lv, c, tipo_analise=None, nome_aba="8. Negócio", titulo_aba="ANÁL
             achados["resumo"] = (df, formatos)
             continue
         # --- curadoria: unicidade no relatório inteiro + teto da aba
-        chave = chave_analise(medida, grupos[0] if grupos else None, titulo)
+        chave = chave_analise(medida, grupos[0] if grupos else None, titulo,
+                              recorte=r.get("filtro"))
         if mostrados >= limite:
             cortados.append(titulo)
             continue
@@ -1519,7 +1587,12 @@ def _negocio(lv, c, tipo_analise=None, nome_aba="8. Negócio", titulo_aba="ANÁL
                                    else 1))
         colunas_mostrar = [c for c in grupos + [medida] + apoios
                            if c in base_mostrar][:5]
-        mostrar = base_mostrar[colunas_mostrar].head(MAX_LINHAS_BLOCO).copy()
+        ordenado = _ordenar_df_negocio(base_mostrar, medida, grupos,
+                                       tipo_analise)
+        mostrar = ordenado[colunas_mostrar]
+        mostrar = mostrar.tail(MAX_LINHAS_BLOCO).copy() \
+            if tipo_analise == "tendencias" \
+            else mostrar.head(MAX_LINHAS_BLOCO).copy()
         for col in mostrar.columns:
             if col not in formatos and not pd.api.types.is_numeric_dtype(mostrar[col]):
                 mostrar[col] = mostrar[col].astype(object).where(mostrar[col].notna(), "Não informado")
@@ -1622,7 +1695,9 @@ def _curva_abc(c):
         medida = _medida_principal(r, df)
         if not medida or not _soma(r, medida) or formatos.get(medida) != "moeda":
             continue
-        serie = df.groupby(por[0])[medida].sum().sort_values(ascending=False)
+        # medida mascarada por LGPD vira texto: coage sem quebrar
+        serie = pd.to_numeric(df[medida], errors="coerce").groupby(
+            df[por[0]]).sum().sort_values(ascending=False)
         serie = serie[serie > 0]
         if len(serie) >= 5 and (melhor is None or len(serie) > len(melhor[0])):
             melhor = (serie, por[0], medida)
@@ -1811,6 +1886,12 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
         linha_g = montar("line")
         linha_g.add_series(opcoes_serie(2, series[1]))
         linha_g.set_x_axis(_eixo_categorias(n, rotacionar=n > 8))
+        # eixo secundário declarado: saldo (pequeno) e quadro (grande)
+        # no mesmo eixo escondiam o saldo
+        linha_g.set_y2_axis({"name": series[1]["nome"],
+                             "name_font": {"size": 9, "color": TEXTO_SUAVE},
+                             "num_font": {"size": 9, "color": TEXTO_SUAVE},
+                             "major_gridlines": {"visible": False}})
         grafico.combine(linha_g)
     elif tipo == "column_stacked":
         grafico = montar("column", "stacked")
@@ -1827,11 +1908,12 @@ def _grafico_painel(lv, ws, linha, coluna, painel, largura=660, altura=300):
         grafico.set_hole_size(52)
     # título uma vez só: na faixa do painel, não duplicado no gráfico
     grafico.set_title({"none": True})
-    legenda = len(series) > 1 or tipo in ("pie", "doughnut")
+    # pizza/rosca já rotula nome + % em cada fatia: legenda duplicaria o nome
+    legenda = len(series) > 1 and tipo not in ("pie", "doughnut")
     grafico.set_legend({"none": not legenda, "position": "bottom",
                         "font": {"size": 9, "color": TEXTO_SUAVE}})
     if tipo in ("pie", "doughnut"):
-        grafico.set_size({"width": largura, "height": max(altura, 380)})
+        altura = max(altura, 380)
     if tipo == "bar":
         altura = _altura_barras(n, altura)
     grafico.set_size({"width": largura, "height": altura})
@@ -1902,13 +1984,17 @@ def _tabela_painel(lv, ws, linha, coluna, colunas_painel, painel):
     mostrar = df.iloc[:, :max(2, colunas_painel)] if painel["orientacao"] == "horizontal" else df
     cab = lv.fmt("texto", bold=True, font_size=9, bg_color=cor_familia, font_color=BRANCO,
                  align="center", valign="vcenter", text_wrap=True)
-    ws.set_row(linha, 30)
+    linhas_cab = max((-(-len(str(nome)) // 14) for nome in mostrar.columns),
+                     default=1)
+    ws.set_row(linha, max(30, linhas_cab * 13 + 4))
     for j, nome in enumerate(mostrar.columns):
         ws.write(linha, coluna + j, str(nome), cab)
     for i, registro in enumerate(mostrar.itertuples(index=False), start=1):
         rotulo = str(registro[0])
         eh_total = rotulo.lower().startswith("total")
-        ws.set_row(linha + i, 30 if len(rotulo) > 28 else 17)
+        linhas_celula = max((-(-len(str(v)) // 15) for v in registro
+                             if v is not None), default=1)
+        ws.set_row(linha + i, max(17, linhas_celula * 13 + 4))
         for j, (nome, valor) in enumerate(zip(mostrar.columns, registro)):
             tipo = tipo_sem_milhar(nome, tipos.get(nome, "texto" if isinstance(valor, str) or valor is None else "decimal"))
             extra = {"font_size": 9, "bold": eh_total or j == 0,
@@ -1961,8 +2047,8 @@ def _dashboard(lv, c):
                    "uma única vez neste relatório (sem repetição em outra aba). A faixa "
                    "colorida é a pergunta; embaixo do gráfico, a leitura diz o que ele "
                    "mostra, a base/exposição considerada e o que ele não conclui; a "
-                   "tabela de apoio traz os números do gráfico. Período e exposição "
-                   "estão escritos na leitura de cada painel.",
+                   "tabela de apoio traz os números do gráfico. Período (ou a ausência "
+                   "dele neste agrupamento) e exposição estão escritos na leitura.",
                    lv.nota)
     ws.set_row(linha, 24); ws.set_row(linha + 1, 24)
     linha += 2
@@ -1978,7 +2064,8 @@ def _dashboard(lv, c):
     quebras = []
     for painel in paineis:
         chave = chave_analise(painel.get("medida"), painel.get("dimensao"),
-                              painel.get("pergunta"), painel.get("angulo"))
+                              painel.get("pergunta"), painel.get("angulo"),
+                              painel.get("recorte"))
         if not lv.registro.reivindicar(chave, f"Dashboard: {painel['pergunta']}"):
             continue
         quebras.append(linha)
@@ -2007,11 +2094,13 @@ def _painel_na_grade(lv, ws, linha, coluna, colunas_painel, painel, largura):
     ws.merge_range(linha, coluna, linha, coluna + colunas_painel - 1, painel["pergunta"],
                    lv.fmt("texto", bold=True, font_size=12, bg_color=cor_familia,
                           font_color=BRANCO, indent=1, valign="vcenter"))
-    ws.set_row(linha, 26)
+    linhas_pergunta = -(-len(str(painel["pergunta"])) // max(40, colunas_painel * 13))
+    ws.set_row(linha, max(26, linhas_pergunta * 20 + 6))
     altura_grafico = 0
     if painel["tipo"] != "heatmap":
         altura_px = (_altura_barras(len(painel["categorias"]), 300)
-                     if painel["tipo"] == "bar" else 300)
+                     if painel["tipo"] == "bar"
+                     else 380 if painel["tipo"] in ("pie", "doughnut") else 300)
         _grafico_painel(lv, ws, linha + 1, coluna, painel, largura=largura,
                         altura=altura_px)
         altura_grafico = max(16, altura_px // 20 + 1)
@@ -2029,7 +2118,8 @@ def _painel_na_grade(lv, ws, linha, coluna, colunas_painel, painel, largura):
                    f"Leitura: {leitura_painel}",
                    lv.fmt("texto", font_size=10, bg_color=fundo, font_color=NAVY,
                           indent=1, valign="vcenter", text_wrap=True))
-    altura_leitura = max(24, min(90, 12 * (len(leitura_painel) // 110 + 1)))
+    linhas_leitura = -(-len(leitura_painel) // max(50, colunas_painel * 15))
+    altura_leitura = max(24, linhas_leitura * 15 / 2 + 4)
     ws.set_row(linha_leitura, altura_leitura)
     ws.set_row(linha_leitura + 1, altura_leitura)
     fim = _tabela_painel(lv, ws, linha_leitura + 2, coluna, colunas_painel, painel)
@@ -2091,6 +2181,22 @@ def _visao_executiva(lv, c):
                 str(objetivo), 10, [23, 15, 23, 15, 23, 15, 23, 15, 20, 20])
     ws.freeze_panes(3, 0)
     linha = _banner_score(lv, ws, 3, c)
+    analise_periodo = c.get("_analise") or {}
+    tends_periodo = analise_periodo.get("tendencias") or []
+    res_periodo = analise_periodo.get("resultados") or {}
+    if res_periodo.get("periodo_texto"):
+        texto_periodo = f"Período analisado: {res_periodo['periodo_texto']}."
+    elif tends_periodo and len(tends_periodo[0]["serie"]):
+        serie_periodo = tends_periodo[0]["serie"]
+        texto_periodo = (f"Período analisado: de {serie_periodo.index[0]} "
+                         f"a {serie_periodo.index[-1]} "
+                         f"({tends_periodo[0].get('titulo') or 'série principal'}).")
+    else:
+        texto_periodo = ("Período analisado: não declarado nos agrupamentos "
+                         "deste projeto — cada painel declara sua base.")
+    ws.merge_range(linha, 0, linha, 9, texto_periodo, lv.nota)
+    ws.set_row(linha, 22)
+    linha += 1
 
     resumos = []
     for nome, (df, formatos) in c["relatorios"].items():
@@ -2227,19 +2333,30 @@ def _comparativos_tendencia(lv, c, ws, linha):
     for t in (analise.get("tendencias") or []):
         # uma análise de cada coisa: comparativo da medida já vista não repete
         if not lv.registro.reivindicar(
-                chave_analise(t["medida"], t.get("dimensao"), t["titulo"]),
+                chave_analise(pergunta=f"Comparativos de {t['medida']}: variação, "
+                                       "ano anterior e média móvel",
+                              recorte=t.get("filtro")),
                 f"Tendências: comparativos {t['titulo']}"):
             continue
         lv.faixa(ws, linha, f"COMPARATIVOS — {t['titulo'].upper()}", 9)
+        mensal = t.get("dimensao") == "ano_mes"
         ws.merge_range(linha + 1, 0, linha + 1, 8,
-                       "Variação período a período, contra o mesmo período do ano anterior e média móvel "
-                       "de 3 períodos (suaviza picos isolados). Período incompleto no fim da base distorce "
+                       "Variação período a período"
+                       + (", contra o mesmo mês do ano anterior" if mensal else "")
+                       + " e média móvel de 3 períodos (suaviza picos isolados). "
+                       "Período incompleto no fim da base distorce "
                        "a última variação: confira a cobertura antes de concluir.", lv.nota)
         ws.set_row(linha + 1, 30)
         tipos = {_legivel(t["medida"]): t["formato"], "Variação no período": "percentual",
                  "Vs. mesmo período do ano anterior": "percentual",
                  "Média móvel (3 períodos)": t["formato"]}
-        linha = lv.tabela(ws, linha + 2, t["tabela"].tail(24), tipos)
+        tabela_comp = t["tabela"].tail(24)
+        if not mensal:
+            # série anual: "ano anterior" é a própria variação — coluna
+            # duplicada com outro nome não é análise nova
+            tabela_comp = tabela_comp.drop(
+                columns=["Vs. mesmo período do ano anterior"], errors="ignore")
+        linha = lv.tabela(ws, linha + 2, tabela_comp, tipos)
         break  # curadoria: no máximo um comparativo nesta aba
     return linha
 
@@ -2249,7 +2366,8 @@ def _rankings_extra(lv, c, ws, linha):
     for r in (analise.get("rankings") or []):
         # ranking já mostrado (dashboard/segmentos) não aparece de novo
         if not lv.registro.reivindicar(
-                chave_analise(r["medida"], r["dimensao"], r["titulo"]),
+                chave_analise(r["medida"], r["dimensao"], r["titulo"],
+                              recorte=r.get("filtro")),
                 f"Segmentos: ranking {r['titulo']}"):
             continue
         lv.faixa(ws, linha, f"RANKING — {r['titulo'].upper()} (participação e concentração)", 9)
@@ -2344,8 +2462,9 @@ def _cruzamentos_distribuicao(lv, c):
     linha = 3
     fluxo_dados = analise.get("fluxo")
     if fluxo_dados and lv.registro.reivindicar(
-            chave_analise(pergunta=f"{fluxo_dados['rotulo_entrada']} e "
-                                   f"{fluxo_dados['rotulo_saida']}: o quadro está crescendo?"),
+            chave_analise(pergunta=f"Tabela de detalhe do fluxo "
+                                   f"{fluxo_dados['rotulo_entrada']} x "
+                                   f"{fluxo_dados['rotulo_saida']} por ano"),
             "Cruzamentos: fluxo"):
         rot_e, rot_s = fluxo_dados["rotulo_entrada"], fluxo_dados["rotulo_saida"]
         lv.faixa(ws, linha, f"FLUXO — {rot_e.upper()} × {rot_s.upper()} POR ANO", 10)
@@ -2371,7 +2490,9 @@ def _cruzamentos_distribuicao(lv, c):
         if mostrados_cz >= MAX_CRUZAMENTOS:
             break
         if not lv.registro.reivindicar(
-                chave_analise(cz["medida"], " x ".join(cz["grupos"]), cz["titulo"]),
+                chave_analise(pergunta=f"Tabela de detalhe do cruzamento "
+                                       f"{cz['medida']} por {' x '.join(cz['grupos'])}",
+                              recorte=cz.get("filtro")),
                 f"Cruzamentos: {cz['titulo']}"):
             continue
         mostrados_cz += 1
@@ -2516,7 +2637,22 @@ def _cruzamentos_distribuicao(lv, c):
         ws.set_row(linha + 1, 30)
         mostrar = distribuicao.drop(columns=["_moeda"])
         tipos = {"Registros": "inteiro", "Valores muito fora do padrão": "inteiro"}
-        linha = lv.tabela(ws, linha + 2, mostrar, tipos)
+        # formato por linha: moeda com R$, valor pequeno com 2 casas
+        # (decimal de 1 casa virava 0,0 e escondia a medida)
+        destaques = {}
+        colunas_valor = [c for c in mostrar.columns
+                         if c not in ("Tabela", "Medida", "Registros",
+                                      "Valores muito fora do padrão")]
+        for i, (_, registro) in enumerate(distribuicao.iterrows()):
+            for coluna in colunas_valor:
+                if registro.get("_moeda"):
+                    destaques[(i, coluna)] = {
+                        "num_format": FORMATO_EXCEL["moeda"]}
+                elif abs(float(registro[coluna])) < 1:
+                    destaques[(i, coluna)] = {
+                        "num_format": "[$-416]#,##0.00"}
+        linha = lv.tabela(ws, linha + 2, mostrar, tipos,
+                          destaques=destaques)
     eventos_dados = analise.get("eventos")
     if eventos_dados:
         lv.faixa(ws, linha, f"EVENTOS DO CALENDÁRIO — {eventos_dados['titulo'].upper()}", 10)
@@ -2555,7 +2691,7 @@ def _analise_descritiva(lv, c):
                 "o que isso significa e onde a leitura é fraca.",
                 10, [18] * 10)
     ws.freeze_panes(3, 0)
-    linha = _banner_score(lv, ws, 3, c)
+    linha = 3  # banner de qualidade uma vez: executiva/dashboard/qualidade
     narrativa_dados = c.get("_narrativa")
     if not narrativa_dados:
         ws.merge_range(linha, 0, linha + 1, 9,
@@ -2603,7 +2739,7 @@ def _tomada_decisao(lv, c):
                 "e quando revisar. Impacto é estimativa com premissa explícita.",
                 10, [18] * 10)
     ws.freeze_panes(3, 0)
-    linha = _banner_score(lv, ws, 3, c)
+    linha = 3  # banner de qualidade uma vez: executiva/dashboard/qualidade
     dados = c.get("_decisao")
     if not dados or not dados.get("decisoes"):
         ws.merge_range(linha, 0, linha + 1, 9,
@@ -2741,7 +2877,7 @@ def _insights_negocio(lv, c):
                 "O que aconteceu, por que pode ter acontecido (hipótese, não causa provada) e o que fazer.",
                 10, [30, 15, 30, 15, 30, 15, 18, 15, 15, 15])
     ws.freeze_panes(3, 0)
-    linha = _banner_score(lv, ws, 3, c)
+    linha = 3  # banner de qualidade uma vez: executiva/dashboard/qualidade
     analise = c.get("_analise") or {}
     descobertas = analise.get("descobertas") or []
     lv.faixa(ws, linha, "DESCOBERTAS RANQUEADAS POR IMPACTO", 10)
@@ -3322,7 +3458,7 @@ def _inteligencia_preditiva_ml(lv, c):
             "Traduzindo o escolhido: ele "
             + ap.traducao_erro_medio(escolhido["mae"], chute["mae"],
                                      ap.unidade_do_rotulo(rotulo, moeda, periodo), moeda)
-            + "; " + ap.traducao_erro_percentual(escolhido["mape"]) + "; "
+            + "; " + ap.traducao_erro_percentual(escolhido["mape"], escolhido.get("fracao_zeros", 0), escolhido.get("smape")) + "; "
             + ap.traducao_rmse(escolhido["rmse"], escolhido["mae"], moeda) + ".",
             fundo=VERDE_CLARO, tamanho=10)
         faixa = bt["faixa"]

@@ -107,6 +107,11 @@ def carregar_yaml(caminho, *, padrao=None):
     conteúdo inválido vira :class:`YamlInvalido` em linguagem simples.
     """
     p = Path(caminho)
+    if p.stat().st_size > TAMANHO_MAXIMO_BYTES:
+        raise YamlInvalido(
+            f"{p}: arquivo de configuração grande demais "
+            f"({p.stat().st_size // 1_000_000} MB) — configuração é texto "
+            "curto; confira se o arquivo certo foi apontado")
     dados_brutos = p.read_bytes()
     if len(dados_brutos) > TAMANHO_MAXIMO_BYTES:
         raise YamlInvalido(

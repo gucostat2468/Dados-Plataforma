@@ -48,12 +48,9 @@ _PESSOA = {"cliente", "colaborador", "funcionario", "paciente", "aluno",
 
 
 def _nome_de_pessoa(coluna: str) -> bool:
-    partes = str(coluna).lower().split("_")
-    if partes[0] in ("endereco", "logradouro", "complemento"):
-        return True
-    if partes == ["nome"] or partes[:2] == ["nome", "completo"]:
-        return True
-    return partes[0] == "nome" and len(partes) > 1 and partes[1] in _PESSOA
+    from motor_lake.lgpd import eh_coluna_pessoal
+
+    return eh_coluna_pessoal(coluna)
 
 
 def colunas_sensiveis(projeto) -> dict:
@@ -70,6 +67,11 @@ def colunas_sensiveis(projeto) -> dict:
                     declaradas.setdefault(nome, tipo)
                 elif _nome_de_pessoa(nome):
                     declaradas.setdefault(nome, None)
+        if not declaradas:
+            # marcador: automático ligado mesmo sem coluna conhecida na
+            # config (fonte SQL/API) — texto livre e nome de coluna do
+            # próprio DataFrame ainda mascaram
+            declaradas["__automatico__"] = None
     return declaradas
 
 
@@ -78,6 +80,9 @@ _CPF_FORMATADO = re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b")
 _CNPJ_FORMATADO = re.compile(r"\b\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}\b")
 _TELEFONE_TEXTO = re.compile(r"(?:\+55[\s-]?)?(?:\(\d{2}\)|\b\d{2})[\s-]?9?\d{4}[-\s]\d{4}\b")
 _ONZE_DIGITOS = re.compile(r"\b\d{11}\b")
+_CPF_ESPACADO = re.compile(r"\b\d{3} \d{3} \d{3} \d{2}\b")
+_CEP_TEXTO = re.compile(r"\b\d{5}-\d{3}\b")
+_RG_FORMATADO = re.compile(r"\b\d{2}\.\d{3}\.\d{3}-[\dXx]\b")
 
 
 def _cpf_valido(digitos):
@@ -100,6 +105,10 @@ def mascarar_texto_livre(texto):
     texto = _EMAIL_TEXTO.sub(lambda m: mascarar_valor(m.group(), "email"), texto)
     texto = _CNPJ_FORMATADO.sub("**.***.***/****-**", texto)
     texto = _CPF_FORMATADO.sub(lambda m: mascarar_valor(m.group(), "cpf"), texto)
+    texto = _CPF_ESPACADO.sub(
+        lambda m: mascarar_valor(re.sub(r"\D", "", m.group()), "cpf"), texto)
+    texto = _RG_FORMATADO.sub("**.***.***-*", texto)
+    texto = _CEP_TEXTO.sub("*****-***", texto)
     texto = _TELEFONE_TEXTO.sub(
         lambda m: mascarar_valor(re.sub(r"\D", "", m.group()), "telefone"), texto)
     def _onze(m):
@@ -114,23 +123,46 @@ def mascarar_texto_livre(texto):
 
 def mascarar_dataframe(df, sensiveis):
     """Cópia do DataFrame com as colunas sensíveis mascaradas."""
-    if not sensiveis or df is None or len(df.columns) == 0:
+    if df is None or len(df.columns) == 0:
         return df
+    sensiveis = dict(sensiveis or {})
+    automatico = "__automatico__" in sensiveis
+    sensiveis.pop("__automatico__", None)
+    if not sensiveis and not automatico:
+        return df
+    from motor_lake.lgpd import eh_coluna_pessoal
+
     copia = df.copy()
+    alvos = {str(c).casefold(): t for c, t in sensiveis.items()}
+
+    def _sera_mascarada(coluna):
+        base = re.sub(r"^original_", "", str(coluna).casefold())
+        base = re.sub(r"_\d+$", "", base)
+        return base in alvos or (automatico and eh_coluna_pessoal(base))
+
     # texto livre de QUALQUER coluna: PII dentro da frase (observação com
     # CPF/e-mail/telefone) vazava inteiro mesmo com mascaramento ligado
     for coluna in copia.columns:
-        if copia[coluna].dtype == object:
-            serie = copia[coluna]
-            if serie.astype(str).str.contains(r"@|\d{3}\.\d{3}|\d{4}[-\s]\d{4}|\b\d{11}\b",
-                                              regex=True).any():
+        if _sera_mascarada(coluna):
+            continue
+        serie = copia[coluna]
+        if str(serie.dtype) in ("object", "category") or \
+                str(serie.dtype).startswith(("string", "str")):
+            if serie.astype(str).str.contains(
+                    r"@|\d{3}\.\d{3}|\d{4}[-\s]\d{4}|\b\d{11}\b|"
+                    r"\d{3} \d{3} \d{3} \d{2}|\d{5}-\d{3}",
+                    regex=True).any():
                 copia[coluna] = serie.map(mascarar_texto_livre)
-    for coluna, tipo in sensiveis.items():
-        # a coluna e suas cópias de auditoria (original_<coluna> na quarentena
-        # e nas duplicadas) — sem isso o valor íntegro vazava pelo relatório
-        for alvo in (coluna, f"original_{coluna}"):
-            if alvo in copia.columns:
-                copia[alvo] = copia[alvo].map(lambda v: mascarar_valor(v, tipo))
+    for coluna in copia.columns:
+        base = str(coluna).casefold()
+        base = re.sub(r"^original_", "", base)
+        base_sem_sufixo = re.sub(r"_\d+$", "", base)
+        tipo = alvos.get(base, alvos.get(base_sem_sufixo, ""))
+        if tipo == "" and automatico and eh_coluna_pessoal(base_sem_sufixo):
+            tipo = None
+        if tipo != "":
+            copia[coluna] = copia[coluna].map(
+                lambda v, t=tipo: mascarar_valor(v, t))
     return copia
 
 

@@ -432,4 +432,4 @@ def eh_feriado(dia, feriados):
     return any(inicio <= dia <= fim
                for f in feriados
                for inicio, fim in calcular_ocorrencias(
-                   f, dia.year - 1, dia.year + 1))
+                   {**f, "janela": {}}, dia.year - 1, dia.year + 1))

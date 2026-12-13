@@ -77,7 +77,7 @@ LIMITE_LINHAS_EXCEL = 1_000_000
 # lista o arquivo era ignorado em silêncio no Bronze (nem entrava, nem
 # aparecia como "sem tabela" na conferência)
 EXTENSOES = {".xlsx", ".xlsm", ".xls", ".xltx", ".xltm", ".csv", ".tsv",
-             ".parquet", ".json", ".jsonl", ".ndjson"}
+             ".parquet", ".json", ".jsonl", ".ndjson", ".zip"}
 NAO_INFORMADO = "Não informado"
 
 
@@ -156,11 +156,17 @@ def listar_arquivos(pasta, padrao):
     candidatos.sort(key=lambda p: (p.stat().st_mtime, p.name))
     vistos, validos, copias = {}, [], []
     for p in candidatos:
-        h = _hash(p)
-        if h in vistos:
-            copias.append({"arquivo": p.name, "copia_de": vistos[h]})
+        # partição no caminho (ano=2024/ × ano=2025/) é dado: conteúdo
+        # idêntico em partições diferentes NÃO é cópia
+        relativo = p.relative_to(pasta).as_posix()
+        particoes = tuple(parte for parte in relativo.split("/")[:-1]
+                          if "=" in parte)
+        chave_hash = (_hash(p), particoes)
+        if chave_hash in vistos:
+            copias.append({"arquivo": relativo,
+                           "copia_de": vistos[chave_hash]})
         else:
-            vistos[h] = p.name
+            vistos[chave_hash] = relativo
             validos.append(p)
     return validos, copias
 
@@ -288,6 +294,14 @@ def _delta_ativos(pasta_bronze, arquivos):
                         ("checkpoint", item))
         if not versoes:
             erro = "pasta _delta_log sem log legível"
+        elif sorted(versoes) != list(range(min(versoes),
+                                            max(versoes) + 1)):
+            # buraco no log (v0 e v2 sem v1): o remove perdido
+            # ressuscitaria linha apagada — dataset sai nomeado
+            faltam = [v for v in range(min(versoes), max(versoes) + 1)
+                      if v not in versoes]
+            erro = (f"log Delta com buraco: faltam as versões {faltam} "
+                    "(arquivo removido na origem poderia ressuscitar)")
         for versao in sorted(versoes):
             if erro:
                 break
@@ -309,12 +323,19 @@ def _delta_ativos(pasta_bronze, arquivos):
                 for acao in acoes:
                     if not isinstance(acao, dict):
                         continue
-                    if isinstance(acao.get("protocol"), dict) and \
-                            int(acao["protocol"].get("minReaderVersion") or 1) > 1:
-                        erro = ("protocolo Delta minReaderVersion "
-                                f"{acao['protocol']['minReaderVersion']} não "
-                                "suportado (deletion vectors/column mapping)")
-                        break
+                    if isinstance(acao.get("protocol"), dict):
+                        bruto = acao["protocol"].get("minReaderVersion")
+                        try:
+                            versao_leitor = int(bruto or 1)
+                        except (TypeError, ValueError):
+                            erro = (f"protocolo Delta malformado: "
+                                    f"minReaderVersion={bruto!r}")
+                            break
+                        if versao_leitor > 1:
+                            erro = ("protocolo Delta minReaderVersion "
+                                    f"{bruto} não suportado (deletion "
+                                    "vectors/column mapping)")
+                            break
                     add = acao.get("add")
                     if isinstance(add, dict) and add.get("path"):
                         if add.get("deletionVector"):
@@ -428,7 +449,8 @@ def ler_tabela(pasta_bronze, nome_tabela, t):
             lida = ler_planilha(caminho, aba=t.get("aba", 0),
                                 cabecalho_linha=t.get("cabecalho_linha", 1),
                                 remover_linha_total=bool(t.get("remover_linha_total")),
-                                lista=t.get("lista"))
+                                lista=t.get("lista"),
+                                membro_zip=t.get("membro_zip"))
         except ArquivoIlegivel as erro:
             ilegiveis.append({"arquivo": caminho.name, "motivo": str(erro)})
             continue
@@ -678,7 +700,9 @@ def tratar_tabela(bruto, t, regional=None):
     # duplicadas: para cada chave, fica a melhor cópia (válida e mais completa)
     limpo["_valida"] = limpo["_motivos"] == ""
     limpo["_preenchidos"] = limpo[list(colunas_cfg)].notna().sum(axis=1)
-    limpo = limpo.sort_values(["_valida", "_preenchidos", "_ordem", "_linha"], ascending=[False, False, True, True])
+    # desempate pela cópia MAIS RECENTE: arquivo corrigido que chega
+    # depois vence a versão antiga de mesma completude
+    limpo = limpo.sort_values(["_valida", "_preenchidos", "_ordem", "_linha"], ascending=[False, False, False, True])
     conflitos_grao = 0
     if chave:
         tem_chave = limpo[chave].notna().all(axis=1)
@@ -699,18 +723,24 @@ def tratar_tabela(bruto, t, regional=None):
         if outras and (~primeira).any():
             referencias = {}
             for idx, linha_ref in limpo[primeira & tem_chave].iterrows():
-                referencias[tuple(linha_ref[chave])] = linha_ref
+                referencias.setdefault(tuple(linha_ref[chave]),
+                                       []).append(linha_ref)
             for idx in limpo.index[~primeira]:
                 linha_dup = limpo.loc[idx]
-                ref = referencias.get(tuple(linha_dup[chave]))
-                if ref is None:
+                refs = referencias.get(tuple(linha_dup[chave]))
+                if not refs:
                     continue
-                conflito = any(
-                    pd.notna(linha_dup[c]) and pd.notna(ref[c])
-                    and linha_dup[c] != ref[c] for c in outras)
-                if conflito:
+                # duplicada se casa (igual/complementar) com ALGUMA
+                # mantida; conflito só se diverge de TODAS — comparar
+                # só com a primeira duplicava a cópia idêntica à segunda
+                def diverge(ref):
+                    return any(
+                        pd.notna(linha_dup[c]) and pd.notna(ref[c])
+                        and linha_dup[c] != ref[c] for c in outras)
+                if all(diverge(ref) for ref in refs):
                     primeira.loc[idx] = True
                     conflitos_grao += 1
+                    refs.append(linha_dup)
     else:
         primeira = pd.Series(True, index=limpo.index)
     duplicadas = limpo[~primeira]
@@ -782,6 +812,16 @@ def construir_dimensao(nome, d, silver):
     dim.insert(0, sk, np.arange(1, len(dim) + 1))
     # membro "Não informado": recebe as linhas do fato cuja chave veio vazia
     # texto recebe "Não informado"; número e data ficam vazios (senão a coluna mistura tipos)
+    # categoria real "Não informado" é o próprio membro desconhecido:
+    # duas linhas com a mesma chave natural quebram o Power BI
+    mascara_ni = pd.Series(True, index=dim.index)
+    for c in chave:
+        if dim[c].dtype == object:
+            mascara_ni &= dim[c].astype(str).str.strip().str.casefold() \
+                == NAO_INFORMADO.casefold()
+        else:
+            mascara_ni &= False
+    dim = dim[~mascara_ni]
     tipos = base.dtypes
     desconhecido = {sk: -1, **{c: (NAO_INFORMADO if tipos[c] == object else None) for c in chave + atributos}}
     tipos_originais = dim.dtypes
@@ -810,14 +850,34 @@ def enriquecer_dimensao(dim, e, silver):
     ref = silver[e["tabela"]]
     chaves_ref = [f"_k{i}" for i in range(len(ligar))]
     ref = ref.assign(**{k: ref[c].map(chave_texto) for k, c in zip(chaves_ref, ligar.values())})
-    ref = ref.dropna(subset=chaves_ref).drop_duplicates(chaves_ref)[chaves_ref + trazer]
+    # chave vazia é ausência, não valor: "" não casa com ""
+    for k in chaves_ref:
+        ref[k] = ref[k].replace("", None)
+    ref = ref.dropna(subset=chaves_ref)
+    conflitos_ref = int(ref.duplicated(subset=chaves_ref, keep=False).sum())
+    if conflitos_ref:
+        # mesma chave, valores diferentes na referência: fica a primeira,
+        # mas o conflito é contado e aparece no relatório sem par
+        ref = ref.drop_duplicates(chaves_ref)
+    ref = ref[chaves_ref + trazer]
     base = dim.assign(**{k: dim[c].map(chave_texto) for k, c in zip(chaves_ref, ligar)})
+    for k in chaves_ref:
+        base[k] = base[k].replace("", None)
     base = base.merge(ref, on=chaves_ref, how="left")
     # sem par = tem a cidade/UF preenchida, mas a referência não conhece (o membro -1 e os vazios não contam)
     preenchida = base[chaves_ref].notna().all(axis=1) & (base[dim.columns[0]] != -1)
+    if conflitos_ref:
+        relatorio_conflito = pd.DataFrame([{
+            **{c: "(referência com chave repetida)" for c in ligar},
+            "linhas_da_dimensao": conflitos_ref}])
+    else:
+        relatorio_conflito = None
     sem_par = preenchida & base[trazer].isna().all(axis=1)
     relatorio = (base[sem_par].groupby(list(ligar), dropna=False).size().reset_index(name="linhas_da_dimensao")
                  .sort_values("linhas_da_dimensao", ascending=False))
+    if relatorio_conflito is not None:
+        relatorio = pd.concat([relatorio, relatorio_conflito],
+                              ignore_index=True)
     return base.drop(columns=chaves_ref), relatorio, int(preenchida.sum())
 
 
@@ -857,15 +917,33 @@ def construir_fato(nome, f, silver, dims_cfg, dims):
             elif agg == "unico":
                 conflitos += int((g[m].nunique(dropna=True) > 1).sum())
                 serie = g[m].first().rename(m)
+            elif agg == "distintos":
+                serie = g[m].nunique(dropna=True).rename(m)
+            elif agg == "percentual":
+                raise ValueError(
+                    f"medida '{m}' do fato '{nome}': percentual é medida "
+                    "de relatório (expressão sobre o fato), não agregação "
+                    "do fato — declare em relatorios.<nome>.medidas")
+            elif agg == "soma":
+                # grupo todo vazio soma vazio, não zero inventado
+                serie = g[m].sum(min_count=1).rename(m)
             else:
-                serie = g[m].agg({"soma": "sum", "media": "mean", "minimo": "min", "maximo": "max"}[agg]).rename(m)
+                serie = g[m].agg({"media": "mean", "minimo": "min", "maximo": "max"}[agg]).rename(m)
             fato = fato.merge(serie.reset_index(), on=grao)
     else:
-        colunas = list(dict.fromkeys(grao + atributos + [m for m, a in medidas.items() if a != "contagem"]))
+        colunas = list(dict.fromkeys(grao + atributos + [m for m, a in medidas.items()
+                                                         if a not in ("contagem", "distintos")]))
         fato = tabela[colunas].copy()
         for m, agg in medidas.items():
             if agg == "contagem":
                 fato[m] = 1
+            elif agg == "distintos":
+                fato[m] = tabela[m].notna().astype("int64").values
+            elif agg == "percentual":
+                raise ValueError(
+                    f"medida '{m}' do fato '{nome}': percentual é medida "
+                    "de relatório (expressão sobre o fato), não agregação "
+                    "do fato — declare em relatorios.<nome>.medidas")
 
     orfas, chaves_usadas = 0, []
     for nd in cfg._lista(f.get("dimensoes")):
@@ -1020,10 +1098,25 @@ def construir_calendario(datas, eventos, idioma=None, fiscal=None,
     if dias_trabalho:
         cal["dia_trabalho"] = cal["dia_semana_numero"].isin(
             dias_trabalho)
-    def _colunas_dia_util(ponte_regiao, sufixo="", dias_regua=None):
+    def _datas_feriado_sem_janela(eventos_lista):
+        # janela de análise (dias_antes/depois) não é feriado: só o
+        # dia do feriado sai do dia útil
+        datas = set()
+        for e in eventos_lista or []:
+            if e.get("tipo") != "feriado":
+                continue
+            for ano in anos_ocorrencias:
+                for inicio, fim in ev.calcular_ocorrencias(
+                        {**e, "janela": {}}, ano, ano):
+                    datas.update(pd.date_range(inicio, fim, freq="D"))
+        return datas
+
+    def _colunas_dia_util(ponte_regiao, sufixo="", dias_regua=None,
+                          datas_feriado=None):
         feriados = ponte_regiao[ponte_regiao["tipo_evento"] == "feriado"] \
             if len(ponte_regiao) else ponte_regiao
-        datas_feriado = set(feriados["data"]) if len(feriados) else set()
+        if datas_feriado is None:
+            datas_feriado = set(feriados["data"]) if len(feriados) else set()
         cal[f"eh_feriado{sufixo}"] = cal["data"].isin(datas_feriado)
         if dias_regua:
             # régua própria da região: dia de trabalho dela, não o
@@ -1044,7 +1137,8 @@ def construir_calendario(datas, eventos, idioma=None, fiscal=None,
                      if len(feriados) else {})
             cal[f"feriado{sufixo}"] = cal["data"].map(nomes) \
                 .fillna("Sem feriado local")
-    _colunas_dia_util(ponte)
+    _colunas_dia_util(ponte,
+                      datas_feriado=_datas_feriado_sem_janela(eventos))
     # calendários regionais/municipais declarados: feriado local soma
     # sobre a base e ganha coluna própria — dia útil local não é o
     # dia útil nacional quando a cidade para e o país não
@@ -1067,7 +1161,8 @@ def construir_calendario(datas, eventos, idioma=None, fiscal=None,
             .drop_duplicates(["data", "evento"])
         _colunas_dia_util(
             ponte_r, sufixo=f"_{slug}",
-            dias_regua=(semanas_regionais or {}).get(slug))
+            dias_regua=(semanas_regionais or {}).get(slug),
+            datas_feriado=_datas_feriado_sem_janela(eventos_regiao))
     # semana por equipe declarada: varejo de sábado × escritório
     # seg-sex no mesmo calendário, fora do feriado nacional
     for slug_equipe, dias_equipe in (equipes or {}).items():
@@ -1710,8 +1805,12 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
                      f"inicio_proc={_inicio_do_processo(os.getpid()) or ''} "
                      f"inicio={datetime.now().isoformat()}".encode())
         # temporários de rodadas mortas do MESMO projeto (sob a trava, seguro)
+        padrao_tmp = re.compile(
+            rf"^\.tmp_{re.escape(nome)}_\d+_[0-9a-z]+$")
         for resto in raiz.glob(f".tmp_{nome}_*"):
-            if resto.is_dir() and not resto.is_symlink():
+            # projeto 'a' não apaga temporário do projeto 'a_b'
+            if padrao_tmp.match(resto.name) and resto.is_dir() \
+                    and not resto.is_symlink():
                 apagar_pasta(resto)
         return _processar_sem_trava(nome, raiz_lake, arquivo_config, raiz_projeto)
     except OSError as erro:

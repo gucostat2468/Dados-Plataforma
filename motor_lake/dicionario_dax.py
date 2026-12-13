@@ -26,7 +26,7 @@ FAMILIAS = [
 # projeto em inglês/espanhol tinha average_score somado e amount sem moeda
 _MEDIA = re.compile(r"(^|_)(nota|nps|csat|satisfacao|media|tempo|horas|minutos|dias|preco|taxa|pct|percentual|idade|avaliacao|average|avg|rating|score|rate|price|promedio|calificacion|precio)(_|$)", re.IGNORECASE)
 _MOEDA = re.compile(r"(valor|receita|faturamento|preco|custo|lucro|desconto|frete|salario|total|mrr|ticket|amount|revenue|price|cost|salary|income|profit|discount|freight|importe|precio|ingresos?|coste|gasto|salario)", re.IGNORECASE)
-_PESSOAL = {"nome", "email", "e_mail", "cpf", "telefone", "celular", "endereco", "rg", "whatsapp"}
+from motor_lake.lgpd import eh_coluna_pessoal as _eh_pessoal
 
 
 def _legivel(nome: str) -> str:
@@ -315,7 +315,7 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
             if nd not in dims:
                 continue
             for atributo in _colunas(dims[nd])[1:]:
-                if set(atributo.lower().split("_")) & _PESSOAL:
+                if _eh_pessoal(atributo):
                     continue
                 if not isinstance(dims[nd], (list, tuple)) and dims[nd][atributo].nunique(dropna=True) > 60:
                     continue

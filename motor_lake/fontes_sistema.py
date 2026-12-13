@@ -54,6 +54,7 @@ import gzip
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import time
@@ -101,11 +102,33 @@ class _RedirecionamentoSeguro(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         novo = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if novo is not None and urllib.parse.urlsplit(newurl).netloc != \
-                urllib.parse.urlsplit(req.full_url).netloc:
-            for cabecalho in ("Authorization", "authorization"):
-                novo.remove_header(cabecalho)
+        if novo is None:
+            return novo
+        origem = urllib.parse.urlsplit(req.full_url)
+        destino = urllib.parse.urlsplit(newurl)
+        if destino.netloc != origem.netloc or (
+                origem.scheme == "https" and destino.scheme == "http"):
+            for cabecalho in list(novo.headers):
+                nome = cabecalho.casefold()
+                if any(x in nome for x in ("auth", "token", "key",
+                                           "secret", "cookie", "senha")):
+                    novo.remove_header(cabecalho)
         return novo
+
+
+_ENV_PROIBIDAS = ("AWS_", "AZURE_", "GOOGLE_", "GCP_", "GITHUB_",
+                  "OPENAI_", "ANTHROPIC_", "DATABASE_", "PGPASSWORD",
+                  "MYSQL_PWD", "SSH_", "HOME", "PATH")
+
+
+def _env_permitida(nome_fonte, variavel):
+    """Fonte não lê qualquer variável do ambiente: credencial de nuvem/
+    sistema nunca vira cabeçalho para URL declarada."""
+    if variavel.startswith(_ENV_PROIBIDAS) or variavel in _ENV_PROIBIDAS:
+        raise ErroFonteSistema(
+            f"fonte '{nome_fonte}': variável {variavel} é credencial de "
+            "sistema/nuvem e não pode ser enviada para a API; declare "
+            "uma variável própria da fonte no .env")
 
 
 def _cabecalhos(nome_fonte: str, fonte: dict, raiz_projeto: Path) -> dict:
@@ -114,6 +137,7 @@ def _cabecalhos(nome_fonte: str, fonte: dict, raiz_projeto: Path) -> dict:
     for chave, valor in (fonte.get("cabecalhos") or {}).items():
         texto = str(valor)
         for variavel in re.findall(r"\{([A-Z][A-Z0-9_]*)\}", texto):
+            _env_permitida(nome_fonte, variavel)
             segredo = _env(variavel, raiz_projeto)
             if not segredo:
                 raise ErroFonteSistema(
@@ -123,6 +147,7 @@ def _cabecalhos(nome_fonte: str, fonte: dict, raiz_projeto: Path) -> dict:
         cabecalhos[str(chave)] = texto
     token_env = fonte.get("token_env")
     if token_env:
+        _env_permitida(nome_fonte, str(token_env))
         token = _env(str(token_env), raiz_projeto)
         if not token:
             raise ErroFonteSistema(
@@ -224,6 +249,13 @@ class _OAuth:
         self.renovacoes += 1
 
 
+def _descomprimir_com_teto(corpo: bytes, codificacao: str) -> bytes:
+    descompressor = zlib.decompressobj(
+        16 + zlib.MAX_WBITS if codificacao == "gzip" else zlib.MAX_WBITS)
+    saida = descompressor.decompress(corpo, LIMITE_RESPOSTA_BYTES + 1)
+    return saida
+
+
 def _buscar_pagina(nome_fonte: str, url: str, cabecalhos: dict,
                    timeout: float, tentativas: int,
                    oauth: _OAuth | None = None,
@@ -265,9 +297,14 @@ def _buscar_pagina(nome_fonte: str, url: str, cabecalhos: dict,
                 codificacao = (resposta.headers.get("Content-Encoding") or "").lower()
                 try:
                     if codificacao == "gzip":
-                        corpo = gzip.decompress(corpo)
+                        # teto na descompressão: gzip bomb não estoura RAM
+                        corpo = _descomprimir_com_teto(corpo, "gzip")
                     elif codificacao == "deflate":
-                        corpo = zlib.decompress(corpo)
+                        corpo = _descomprimir_com_teto(corpo, "deflate")
+                    if len(corpo) > LIMITE_RESPOSTA_BYTES:
+                        raise ErroFonteSistema(
+                            f"fonte '{nome_fonte}': resposta descomprimida "
+                            "passa do teto por página; declare paginação")
                 except (OSError, EOFError, zlib.error) as erro:
                     raise ConnectionError(
                         f"corpo {codificacao} corrompido ({_resumo(erro, 80)})") from erro
@@ -433,6 +470,7 @@ def _variaveis_com_env(nome_fonte: str, valor, raiz_projeto: Path):
     if isinstance(valor, str):
         texto = valor
         for variavel in re.findall(r"\{([A-Z][A-Z0-9_]*)\}", texto):
+            _env_permitida(nome_fonte, variavel)
             segredo = _env(variavel, raiz_projeto)
             if not segredo:
                 raise ErroFonteSistema(
@@ -446,6 +484,15 @@ def _variaveis_com_env(nome_fonte: str, valor, raiz_projeto: Path):
 def _extrair_api(nome_fonte: str, fonte: dict, raiz_projeto: Path) -> tuple[list, dict]:
     url_inicial = str(fonte["url"])
     cabecalhos = _cabecalhos(nome_fonte, fonte, raiz_projeto)
+    tem_segredo = any(any(x in k.casefold() for x in
+                          ("auth", "token", "key", "secret"))
+                      for k in cabecalhos) or fonte.get("oauth")
+    if tem_segredo and urllib.parse.urlsplit(url_inicial).scheme == "http" \
+            and urllib.parse.urlsplit(url_inicial).hostname not in (
+                "localhost", "127.0.0.1"):
+        raise ErroFonteSistema(
+            f"fonte '{nome_fonte}': URL http com token/segredo expõe a "
+            "credencial na rede; use https")
     timeout = float(fonte.get("timeout_segundos") or 30)
     tentativas = int(fonte.get("tentativas") or 3)
     paginacao = fonte.get("paginacao") or {}
@@ -481,8 +528,17 @@ def _extrair_api(nome_fonte: str, fonte: dict, raiz_projeto: Path) -> tuple[list
     registros: list = []
     hashes_pagina: set[str] = set()
     urls_visitadas: set[str] = set()
+    pagina = int(paginacao["pagina_inicial"]) \
+        if paginacao.get("pagina_inicial") is not None else 1
     url: str | None = url_inicial
-    pagina = int(paginacao.get("pagina_inicial") or 1)
+    if paginacao.get("parametro_pagina") and graphql is None:
+        # primeira chamada já pede a página inicial declarada (0 inclusa)
+        partes = urllib.parse.urlsplit(url_inicial)
+        pares = [(k, v) for k, v in urllib.parse.parse_qsl(partes.query)
+                 if k != str(paginacao["parametro_pagina"])]
+        pares.append((str(paginacao["parametro_pagina"]), str(pagina)))
+        url = urllib.parse.urlunsplit(
+            partes._replace(query=urllib.parse.urlencode(pares)))
     paginas = 0
     while url:
         if paginas >= maximo_paginas:
@@ -686,13 +742,15 @@ def _celula_json(valor):
     if isinstance(valor, (bytes, bytearray, memoryview)):
         return f"<binário: {len(valor)} bytes>"
     if isinstance(valor, Decimal):
-        return float(valor)
+        # número no JSON (texto quebrava comparação numérica a jusante);
+        # precisão de float é limitação declarada desta extração
+        return int(valor) if valor == int(valor) else float(valor)
     if isinstance(valor, UUID):
         return str(valor)
     if isinstance(valor, (datetime, date, hora)):
         return valor.isoformat()
-    if isinstance(valor, float) and valor != valor:  # NaN não é JSON válido
-        return None
+    if isinstance(valor, float) and not math.isfinite(valor):
+        return None  # NaN/Infinity não são JSON válido
     return valor
 
 
@@ -786,7 +844,7 @@ def _extrair_banco(nome_fonte: str, fonte: dict, raiz_projeto: Path,
 # =========================================================================
 
 EXTENSOES_NUVEM = {".xlsx", ".xlsm", ".xls", ".xltx", ".xltm", ".csv",
-                   ".tsv", ".parquet", ".json", ".jsonl", ".ndjson"}
+                   ".tsv", ".parquet", ".json", ".jsonl", ".ndjson", ".zip"}
 
 
 def _conferir_arquivo_nuvem(nome_fonte: str, extensao: str, dados: bytes):
@@ -820,6 +878,28 @@ def _conferir_arquivo_nuvem(nome_fonte: str, extensao: str, dados: bytes):
     if extensao in (".csv", ".tsv") and b"\x00" in dados[:65536]:
         corrompido("tem bytes nulos — não é texto CSV (arquivo binário "
                    "com extensão trocada?)")
+    if extensao == ".zip":
+        import io
+        import zipfile
+        from pathlib import PurePosixPath
+
+        from ingestao.leitor import EXTENSOES_SUPORTADAS
+        try:
+            with zipfile.ZipFile(io.BytesIO(dados)) as pacote:
+                membros = [i for i in pacote.infolist() if not i.is_dir()]
+                suportados = [
+                    i for i in membros
+                    if PurePosixPath(i.filename).suffix.lower()
+                    in EXTENSOES_SUPORTADAS]
+                if not suportados:
+                    corrompido("é um ZIP sem arquivo suportado pela esteira")
+                ruim = pacote.testzip()
+                if ruim:
+                    corrompido(f"tem membro corrompido ({ruim})")
+        except ErroFonteSistema:
+            raise
+        except (zipfile.BadZipFile, OSError, RuntimeError):
+            corrompido("não é um ZIP válido (download parcial ou trocado)")
 
 
 

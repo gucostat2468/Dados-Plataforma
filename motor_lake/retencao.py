@@ -76,7 +76,20 @@ def _fotos_acumuladas(pasta_bronze: Path, nome_fonte: str,
                 else relativo.rsplit("/", 1)[-1]
             if fnmatch.fnmatchcase(alvo.casefold(), padrao.casefold()):
                 fotos.append(caminho)
-    return sorted(fotos, key=lambda p: (p.stat().st_mtime, p.name))
+    def chave(p):
+        resto = p.stem[len(nome_fonte) + 1:] \
+            if p.stem.startswith(nome_fonte + "_") else ""
+        if _CARIMBO.match(resto):
+            try:
+                quando = datetime.strptime(
+                    resto[:15], "%Y%m%d_%H%M%S").replace(
+                    tzinfo=timezone.utc).timestamp()
+                return (quando, p.name)
+            except ValueError:
+                pass
+        return (p.stat().st_mtime, p.name)
+
+    return sorted(fotos, key=chave)
 
 
 def aplicar_retencao(nome, projeto, pasta_bronze, pasta_controle,
@@ -118,7 +131,17 @@ def aplicar_retencao(nome, projeto, pasta_bronze, pasta_controle,
             registro["bronze_mantidos_rollback"].append(
                 fotos[-1].relative_to(pasta_bronze).as_posix())
             for caminho in fotos[:-1]:
-                idade_dias = (agora - caminho.stat().st_mtime) / 86400
+                resto = caminho.stem[len(nome_fonte) + 1:] \
+                    if caminho.stem.startswith(nome_fonte + "_") else ""
+                nascimento = caminho.stat().st_mtime
+                if _CARIMBO.match(resto):
+                    try:
+                        nascimento = datetime.strptime(
+                            resto[:15], "%Y%m%d_%H%M%S").replace(
+                            tzinfo=timezone.utc).timestamp()
+                    except ValueError:
+                        pass
+                idade_dias = (agora - nascimento) / 86400
                 if idade_dias <= dias:
                     continue
                 tamanho = caminho.stat().st_size

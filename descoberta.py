@@ -21,12 +21,26 @@ from openpyxl import load_workbook
 
 VERSAO_DESCOBERTA = 4
 EXTENSOES = {".xlsx", ".xlsm", ".xls", ".xltx", ".xltm", ".csv", ".tsv",
-             ".parquet", ".json", ".jsonl", ".ndjson"}
+             ".parquet", ".json", ".jsonl", ".ndjson", ".zip"}
 PALETA = {
     "navy": "#17365D", "blue": "#4472C4", "light": "#D9EAF7",
     "bg": "#F3F6FA", "white": "#FFFFFF", "red": "#C00000",
     "amber": "#E69F00", "green": "#548235", "gray": "#65758B",
 }
+
+
+
+def _mascarar_cabecalho(valor):
+    """Arquivo sem cabeçalho: a 'linha de cabeçalho' é dado pessoal
+    (nome/CPF/e-mail) e não pode ir íntegra para cache/Excel."""
+    from motor_lake.privacidade import mascarar_texto_livre
+    texto = str(valor)
+    mascarado = mascarar_texto_livre(texto)
+    if mascarado != texto:
+        return mascarado
+    if "@" in texto or any(c.isdigit() for c in texto):
+        return mascarado
+    return texto
 
 
 def _sha256(path: Path) -> str:
@@ -339,7 +353,8 @@ def _perfil_linhas(nome_aba, rows, estado="nÃƒÂ£o informado", caminho=""):
     return {
         "aba": str(nome_aba), "estado": estado, "linhas_fisicas_lidas": total_linhas,
         "linhas_de_dados_apos_cabecalho_candidato": linhas_de_dados,
-        "linha_cabecalho_candidata": header_idx, "cabecalhos_candidatos": headers,
+        "linha_cabecalho_candidata": header_idx,
+        "cabecalhos_candidatos": [_mascarar_cabecalho(h) for h in headers],
         "colunas": cols, "linhas_vazias": linhas_vazias,
         "linhas_duplicadas_exatas": duplicadas, "formulas": formulas, "erros_formula": erros_formula,
         "resultado_calculado_formulas_verificado": False,
@@ -385,15 +400,18 @@ def _perfil_excel(path: Path):
 
 def _perfil_tabular(path: Path):
     ext = path.suffix.lower()
-    if ext == ".csv":
+    if ext in (".csv", ".tsv"):
+        separador = "\t" if ext == ".tsv" else None
         try:
-            blocos = pd.read_csv(path, sep=None, engine="python", dtype=object, chunksize=50_000)
+            blocos = pd.read_csv(path, sep=separador, engine="python",
+                                 dtype=object, chunksize=50_000)
             primeiro = next(blocos, None)
         except UnicodeDecodeError:
             # Dado aberto federal costuma vir em Latin-1/cp1252 (ex.: CVM):
             # a descoberta não pode bloquear todos os projetos por encoding.
-            blocos = pd.read_csv(path, sep=None, engine="python", dtype=object,
-                                 chunksize=50_000, encoding="cp1252")
+            blocos = pd.read_csv(path, sep=separador, engine="python",
+                                 dtype=object, chunksize=50_000,
+                                 encoding="cp1252")
             primeiro = next(blocos, None)
         if primeiro is None:
             return [_perfil_linhas("dados", (), "n\u00e3o aplic\u00e1vel")]
@@ -412,9 +430,23 @@ def _perfil_tabular(path: Path):
                 yield from batch.to_pylist()
         linhas = chain((cabecalhos,), (tuple(l.get(c) for c in cabecalhos) for l in linhas_parquet()))
         return [_perfil_linhas("dados", linhas, "n\u00e3o aplic\u00e1vel")]
-    if ext == ".json":
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return _perfilar_dataframe(pd.json_normalize(raw))
+    if ext in (".json", ".jsonl", ".ndjson"):
+        dados = path.read_bytes()
+        for enc in ("utf-8-sig", "cp1252"):
+            try:
+                texto = dados.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        else:
+            raise ValueError("JSON em codificação não reconhecida (nem UTF-8 nem cp1252)")
+        if ext == ".json":
+            from ingestao.leitor import _extrair_lista
+            registros = _extrair_lista(json.loads(texto), None)
+        else:
+            registros = [json.loads(linha) for linha in texto.splitlines()
+                         if linha.strip()]
+        return _perfilar_dataframe(pd.json_normalize(registros))
     raise ValueError(f"Formato tabular n\u00e3o suportado: {ext}")
 
 
@@ -572,6 +604,7 @@ def descobrir(pasta_bronze: Path, pasta_controle: Path, projetos_configurados=()
     controle = Path(pasta_controle).resolve()
     arquivos_no_bronze = sorted(
         p for p in bronze.rglob("*") if p.is_file()
+        and p.resolve().is_relative_to(bronze)
         and not p.name.startswith(("~$", "."))
         and p.name.lower() != "_leia_me.txt"
         and not p.name.endswith((".sugerido", ".override.yaml", ".gitkeep", ".tmp", ".part", ".crdownload"))
@@ -593,18 +626,32 @@ def descobrir(pasta_bronze: Path, pasta_controle: Path, projetos_configurados=()
             rel_path = controle / "descobertas" / f"{stem}_v{VERSAO_DESCOBERTA}_{path_id}_{digest[:12]}.json"
             if rel_path.exists():
                 cache = json.loads(rel_path.read_text(encoding="utf-8"))
-                if cache.get("versao_descoberta") == VERSAO_DESCOBERTA:
+                if (isinstance(cache, dict)
+                        and cache.get("versao_descoberta") == VERSAO_DESCOBERTA
+                        and cache.get("sha256") == digest
+                        and cache.get("localizacao")
+                        == path.relative_to(bronze).as_posix()
+                        and isinstance(cache.get("abas"), list)):
                     cache["_cache_path_origem"] = str(rel_path)
                     relatorios.append(cache)
                     continue
-            abas = _perfil_excel(path) if path.suffix.lower() in {".xlsx", ".xlsm", ".xls", ".xltx", ".xltm"} else _perfil_tabular(path)
+            extra_zip = {}
+            if path.suffix.lower() == ".zip":
+                from ingestao.leitor import membro_zip_temporario
+                with membro_zip_temporario(path) as (membro, extra_zip):
+                    abas = _perfil_excel(membro) if membro.suffix.lower() in {
+                        ".xlsx", ".xlsm", ".xls", ".xltx", ".xltm"} \
+                        else _perfil_tabular(membro)
+            else:
+                abas = _perfil_excel(path) if path.suffix.lower() in {".xlsx", ".xlsm", ".xls", ".xltx", ".xltm"} else _perfil_tabular(path)
             if _sha256(path) != digest:
                 raise RuntimeError("o arquivo mudou durante a descoberta; tente novamente com a fonte fechada")
             rel = {"versao_descoberta": VERSAO_DESCOBERTA,
                    "arquivo": path.name, "localizacao": path.relative_to(bronze).as_posix(),
                    "sha256": digest, "bytes": path.stat().st_size,
                    "descoberto_em": datetime.now().astimezone().isoformat(),
-                   "abas": abas, "regras_negocio": "n\u00e3o inferidas; aguardam confirma\u00e7\u00e3o"}
+                   "abas": abas, "regras_negocio": "n\u00e3o inferidas; aguardam confirma\u00e7\u00e3o",
+                   **extra_zip}
             relatorios.append(rel)
             rel_path.parent.mkdir(parents=True, exist_ok=True)
             temp = rel_path.with_suffix(".json.tmp")

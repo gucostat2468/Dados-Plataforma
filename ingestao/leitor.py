@@ -10,22 +10,41 @@ restante da esteira precisar mudar:
 - JSON: lista de registros, objeto com lista dentro (caminho declarável
   em ``lista``, ex.: ``dados.itens``) e NDJSON (.jsonl/.ndjson).
 - Parquet: leitura direta.
+- ZIP: um membro suportado, ou o membro declarado em ``membro_zip``
+  (padrão como ``*DRE*.csv``); vários candidatos sem declaração são
+  recusados em vez de a esteira adivinhar qual tabela é a certa.
 
 Toda leitura devolve ``metadados`` (formato, separador/codificação/aba,
 hash SHA-256 e tamanho do arquivo) para o registro de linhagem
 (ingestao/linhagem.py): de onde veio, quando foi lido e com qual regra.
 """
+import fnmatch
 import hashlib
 import json
 import re
+import stat
+import tempfile
+import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pandas as pd
 
 CODIFICACOES = ("utf-8-sig", "utf-8", "cp1252", "latin-1")
 SEPARADORES = (";", ",", "\t", "|")
 _ROTULO_TOTAL = re.compile(r"^\s*(total|subtotal|total geral|geral)\b", re.IGNORECASE)
+EXTENSOES_SUPORTADAS = {
+    ".xlsx", ".xlsm", ".xls", ".xltx", ".xltm", ".csv", ".tsv",
+    ".parquet", ".json", ".jsonl", ".ndjson",
+}
+# Limites anti zip-bomb. São altos para dado público real (ANP/CVM/ANS),
+# mas um pacote que expande sem limite não pode derrubar a rodada nem
+# encher o disco antes de qualquer validação de conteúdo.
+ZIP_MAX_MEMBROS = 1_000
+ZIP_MAX_BYTES_MEMBRO = 2 * 1024 ** 3
+ZIP_MAX_BYTES_TOTAL = 4 * 1024 ** 3
+ZIP_MAX_RAZAO_EXPANSAO = 200
 
 
 class ArquivoIlegivel(Exception):
@@ -271,11 +290,156 @@ def _remover_linhas_total(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     primeira = df.iloc[:, 0].astype(object)
     mascara = primeira.map(lambda v: bool(_ROTULO_TOTAL.match(str(v))) if v is not None else False)
     removidas = int(mascara.sum())
-    return df[~mascara].reset_index(drop=True), removidas
+    # índice físico preservado: _linha aponta a linha real da origem
+    return df[~mascara], removidas
+
+
+@contextmanager
+def membro_zip_temporario(caminho, membro_zip=None):
+    """Extrai com segurança o membro declarado/único de um ZIP.
+
+    O nome interno nunca vira caminho no disco: o conteúdo vai para um
+    temporário com nome nosso. Assim ``../`` ou link simbólico dentro do
+    pacote não escreve fora da pasta temporária. Devolve
+    ``(caminho_temporario, metadados_do_membro)``.
+    """
+    p = Path(caminho)
+    try:
+        pacote = zipfile.ZipFile(p)
+    except (zipfile.BadZipFile, OSError) as erro:
+        raise ArquivoIlegivel(
+            f"{p.name}: não é um ZIP válido ({type(erro).__name__}: "
+            f"{_detalhe_limpo(erro)}). Confira se o download terminou."
+        ) from erro
+    with pacote:
+        infos = [i for i in pacote.infolist() if not i.is_dir()]
+        if len(infos) > ZIP_MAX_MEMBROS:
+            raise ArquivoIlegivel(
+                f"{p.name}: ZIP com {len(infos)} arquivos, acima do limite "
+                f"de {ZIP_MAX_MEMBROS}; separe a fonte antes de ingerir.")
+        total = sum(i.file_size for i in infos)
+        if total > ZIP_MAX_BYTES_TOTAL:
+            raise ArquivoIlegivel(
+                f"{p.name}: ZIP expande para {total} bytes, acima do limite "
+                f"de {ZIP_MAX_BYTES_TOTAL}; separe a fonte antes de ingerir.")
+        nomes = {}
+        for info in infos:
+            nome = info.filename.replace("\\", "/")
+            chave = nome.casefold()
+            if chave in nomes:
+                raise ArquivoIlegivel(
+                    f"{p.name}: ZIP tem dois membros com o mesmo nome "
+                    f"({info.filename!r}); renomeie na origem para não "
+                    "ler o arquivo errado.")
+            nomes[chave] = info
+            if info.flag_bits & 0x1:
+                raise ArquivoIlegivel(
+                    f"{p.name}: membro {info.filename!r} está protegido "
+                    "por senha; a esteira não guarda senha de arquivo.")
+            modo = info.external_attr >> 16
+            if modo and stat.S_ISLNK(modo):
+                raise ArquivoIlegivel(
+                    f"{p.name}: membro {info.filename!r} é link simbólico; "
+                    "recusado por segurança.")
+            if info.file_size > ZIP_MAX_BYTES_MEMBRO:
+                raise ArquivoIlegivel(
+                    f"{p.name}: membro {info.filename!r} expande para "
+                    f"{info.file_size} bytes, acima do limite de "
+                    f"{ZIP_MAX_BYTES_MEMBRO}.")
+            if info.compress_size and info.file_size / info.compress_size \
+                    > ZIP_MAX_RAZAO_EXPANSAO:
+                raise ArquivoIlegivel(
+                    f"{p.name}: membro {info.filename!r} expande "
+                    f"{info.file_size / info.compress_size:.0f}x o tamanho "
+                    "compactado; recusado como possível zip-bomb.")
+        suportados = [
+            i for i in infos
+            if PurePosixPath(i.filename.replace("\\", "/")).suffix.lower()
+            in EXTENSOES_SUPORTADAS
+            and not i.filename.replace("\\", "/").startswith("__MACOSX/")
+            and not PurePosixPath(i.filename).name.startswith("._")
+        ]
+        if membro_zip:
+            padrao = str(membro_zip).replace("\\", "/").casefold()
+            escolhidos = [
+                i for i in infos
+                if fnmatch.fnmatchcase(
+                    i.filename.replace("\\", "/").casefold(), padrao)
+                or fnmatch.fnmatchcase(
+                    PurePosixPath(i.filename).name.casefold(), padrao)
+            ]
+            if not escolhidos:
+                raise ArquivoIlegivel(
+                    f"{p.name}: nenhum membro casa com membro_zip="
+                    f"{membro_zip!r}. Membros suportados: "
+                    f"{[i.filename for i in suportados[:20]]}.")
+            if len(escolhidos) > 1:
+                raise ArquivoIlegivel(
+                    f"{p.name}: membro_zip={membro_zip!r} casa com "
+                    f"{len(escolhidos)} membros "
+                    f"{[i.filename for i in escolhidos[:20]]}; refine o "
+                    "padrão para escolher um só.")
+            escolhido = escolhidos[0]
+            if escolhido not in suportados:
+                raise ArquivoIlegivel(
+                    f"{p.name}: membro declarado {escolhido.filename!r} "
+                    "não é formato lido pela esteira "
+                    f"({sorted(EXTENSOES_SUPORTADAS)}).")
+        elif len(suportados) == 1:
+            escolhido = suportados[0]
+        elif not suportados:
+            raise ArquivoIlegivel(
+                f"{p.name}: ZIP sem arquivo suportado pela esteira "
+                f"({sorted(EXTENSOES_SUPORTADAS)}).")
+        else:
+            raise ArquivoIlegivel(
+                f"{p.name}: ZIP com {len(suportados)} arquivos suportados "
+                f"{[i.filename for i in suportados[:20]]}; declare "
+                "membro_zip na tabela para escolher um, sem adivinhação.")
+        extensao = PurePosixPath(escolhido.filename).suffix.lower()
+        hash_membro = hashlib.sha256()
+        gravados = 0
+        with tempfile.TemporaryDirectory(prefix="dados_plataforma_zip_") as tmp:
+            destino = Path(tmp) / f"membro{extensao}"
+            try:
+                with pacote.open(escolhido) as origem, \
+                        destino.open("wb") as saida:
+                    while True:
+                        bloco = origem.read(1024 * 1024)
+                        if not bloco:
+                            break
+                        gravados += len(bloco)
+                        if gravados > ZIP_MAX_BYTES_MEMBRO:
+                            raise ArquivoIlegivel(
+                                f"{p.name}: membro {escolhido.filename!r} "
+                                "expandiu além do limite durante a leitura; "
+                                "recusado como possível zip-bomb.")
+                        hash_membro.update(bloco)
+                        saida.write(bloco)
+            except ArquivoIlegivel:
+                raise
+            except (zipfile.BadZipFile, OSError, RuntimeError) as erro:
+                raise ArquivoIlegivel(
+                    f"{p.name}: membro {escolhido.filename!r} corrompido "
+                    f"({type(erro).__name__}: {_detalhe_limpo(erro)})."
+                ) from erro
+            if gravados != escolhido.file_size:
+                raise ArquivoIlegivel(
+                    f"{p.name}: membro {escolhido.filename!r} declarou "
+                    f"{escolhido.file_size} bytes e entregou {gravados}; "
+                    "pacote truncado/corrompido.")
+            yield destino, {
+                "membro_zip": escolhido.filename,
+                "formato_membro": extensao.lstrip("."),
+                "membro_sha256": hash_membro.hexdigest(),
+                "membro_tamanho_bytes": gravados,
+                "membros_no_zip": len(infos),
+                "membros_suportados_no_zip": len(suportados),
+            }
 
 
 def ler_planilha(caminho, aba=0, cabecalho_linha=1, remover_linha_total=False,
-                 lista=None) -> PlanilhaLida:
+                 lista=None, membro_zip=None) -> PlanilhaLida:
     p = Path(caminho)
     if not p.exists():
         raise ArquivoIlegivel(f"arquivo não encontrado: {p}")
@@ -285,6 +449,23 @@ def ler_planilha(caminho, aba=0, cabecalho_linha=1, remover_linha_total=False,
     ext = p.suffix.lower()
     metadados = {"arquivo": p.name, "formato": ext.lstrip("."),
                  "cabecalho_linha": cabecalho_linha}
+    if ext == ".zip":
+        with membro_zip_temporario(p, membro_zip=membro_zip) as (membro, extra):
+            lida = ler_planilha(
+                membro, aba=aba, cabecalho_linha=cabecalho_linha,
+                remover_linha_total=remover_linha_total, lista=lista)
+        # Linhagem aponta para o pacote que chegou ao Bronze; o membro
+        # escolhido e o hash dele ficam ao lado, sem apagar a origem.
+        lida.metadados.update(extra)
+        lida.metadados["arquivo"] = p.name
+        lida.metadados["formato"] = "zip"
+        lida.metadados["sha256"] = _hash_arquivo(p)
+        lida.metadados["tamanho_bytes"] = p.stat().st_size
+        return lida
+    if membro_zip:
+        raise ArquivoIlegivel(
+            f"{p.name}: membro_zip só vale para arquivo .zip; remova a "
+            "declaração ou aponte para o pacote certo.")
     try:
         cabecalho_linha = int(cabecalho_linha)
         if cabecalho_linha < 1:

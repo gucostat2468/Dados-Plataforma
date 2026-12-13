@@ -162,6 +162,8 @@ def _conv_numero(v, milhar=True, virgula_milhar=False):
     negativo_contabil = s.startswith("(") and s.endswith(")")
     if negativo_contabil:
         s = "-" + s[1:-1]
+    elif s.endswith("-") and len(s) > 1:
+        s = "-" + s[:-1]  # negativo contábil à direita: 1.234,56-
     if "," in s and "." in s:
         if s.rfind(",") > s.rfind("."):
             s = s.replace(".", "").replace(",", ".")
