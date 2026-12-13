@@ -160,18 +160,20 @@ def test_escrever_dicionario_e_trava_de_producao(tmp_path):
 
 
 def test_time_intelligence_so_fato_ligado_ao_calendario_sql():
+    # formato publicado da esteira SQL: ligação ao calendário é por
+    # sk_tempo; fato sem sk_tempo não ganha time intelligence oficial
     gold = {"tabelas": {
                 "dim_calendario": {"tipo": "CALENDARIO",
-                                   "colunas": ["data", "ano", "mes"]},
+                                   "colunas": ["sk_tempo", "data", "ano", "mes"]},
                 "fato_vendas": {"tipo": "FATO", "coluna_data": "data",
                                 "chave_negocio": ["pedido_id"],
-                                "colunas": ["pedido_id", "data", "valor"]},
+                                "colunas": ["pedido_id", "sk_tempo", "data", "valor"]},
                 "fato_estoque": {"tipo": "FATO", "coluna_data": "data",
                                  "chave_negocio": ["produto_id"],
                                  "colunas": ["produto_id", "data", "estoque"]}},
             "relacionamentos": [
                 {"fato": "fato_vendas", "dim": "dim_calendario",
-                 "coluna_fato": "data", "coluna_dim": "data"}]}
+                 "coluna_fato": "sk_tempo", "coluna_dim": "sk_tempo"}]}
     cat = montar_catalogo_sql("loja", gold)
     mtd_vendas = [m for m in _oficiais(cat)
                   if m["tabela"] == "fato_vendas" and "(MTD)" in m["nome"]]
