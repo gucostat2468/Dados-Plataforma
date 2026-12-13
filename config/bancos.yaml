@@ -225,6 +225,9 @@ bancos:
     schema_silver: dw_silver_ecommerce
     schema_gold: dw_gold_ecommerce
     modelo_analitico: auto
+    # Dados de treino vao ate 2026; data de 2028 e sujeira plantada e
+    # nao pode esticar o calendario com ano vazio (cai no -1 contada).
+    calendario: {teto_data_futura: "2027-12-31"}
     tratamento_chaves_sem_correspondencia: membro_desconhecido
     exigir_metadados_semanticos: true
     objetivo_analise: "Analisar receita, pedidos, itens, pagamentos, entregas e devoluções por mês, canal, produto e cliente, separando a sujeira plantada em quarentena com motivo."
@@ -376,6 +379,9 @@ bancos:
     schema_silver: dw_silver_rh
     schema_gold: dw_gold_rh
     modelo_analitico: auto
+    # Dados de treino vao ate 2026; data de 2028 e sujeira plantada e
+    # nao pode esticar o calendario com ano vazio (cai no -1 contada).
+    calendario: {teto_data_futura: "2027-12-31"}
     tratamento_chaves_sem_correspondencia: membro_desconhecido
     exigir_metadados_semanticos: true
     objetivo_analise: "Analisar quadro de funcionários, admissões, demissões, folha de pagamento, férias e ponto por departamento e cargo."
@@ -504,6 +510,9 @@ bancos:
     schema_silver: dw_silver_nps
     schema_gold: dw_gold_nps
     modelo_analitico: auto
+    # Dados de treino vao ate 2026; data de 2028 e sujeira plantada e
+    # nao pode esticar o calendario com ano vazio (cai no -1 contada).
+    calendario: {teto_data_futura: "2027-12-31"}
     tratamento_chaves_sem_correspondencia: membro_desconhecido
     exigir_metadados_semanticos: true
     objetivo_analise: "Analisar nota NPS e categorias promotor, neutro e detrator por onda, segmento e canal, com ponderação declarada."
@@ -604,6 +613,9 @@ bancos:
     schema_silver: dw_silver_hospital
     schema_gold: dw_gold_hospital
     modelo_analitico: auto
+    # Dados de treino vao ate 2026; data de 2028 e sujeira plantada e
+    # nao pode esticar o calendario com ano vazio (cai no -1 contada).
+    calendario: {teto_data_futura: "2027-12-31"}
     tratamento_chaves_sem_correspondencia: membro_desconhecido
     exigir_metadados_semanticos: true
     objetivo_analise: "Analisar atendimentos, tempo de espera, procedimentos, internações e glosas por convênio, especialidade e tipo de atendimento."
@@ -716,6 +728,9 @@ bancos:
     schema_silver: dw_silver_logistica
     schema_gold: dw_gold_logistica
     modelo_analitico: auto
+    # Dados de treino vao ate 2026; data de 2028 e sujeira plantada e
+    # nao pode esticar o calendario com ano vazio (cai no -1 contada).
+    calendario: {teto_data_futura: "2027-12-31"}
     tratamento_chaves_sem_correspondencia: membro_desconhecido
     exigir_metadados_semanticos: true
     objetivo_analise: "Analisar entregas, cumprimento de SLA, custo, peso e ocorrências por rota, centro de distribuição e motorista."
@@ -823,6 +838,9 @@ bancos:
     schema_silver: dw_silver_educacao
     schema_gold: dw_gold_educacao
     modelo_analitico: auto
+    # Dados de treino vao ate 2026; data de 2028 e sujeira plantada e
+    # nao pode esticar o calendario com ano vazio (cai no -1 contada).
+    calendario: {teto_data_futura: "2027-12-31"}
     tratamento_chaves_sem_correspondencia: membro_desconhecido
     exigir_metadados_semanticos: true
     objetivo_analise: "Analisar matrículas, aprovação, frequência, evasão e inadimplência de mensalidades por curso e modalidade."
