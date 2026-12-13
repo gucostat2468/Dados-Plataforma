@@ -55,7 +55,8 @@ _CHAVES_SEGREDO = {"apikey", "privatekey", "accesskey", "secretkey",
 _URL_COM_CREDENCIAL = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s@]+@")
 _QUERY_SEGREDO = re.compile(
     r"[?&;](password|senha|passwd|pwd|token|api[_-]?key|secret|"
-    r"access[_-]?key)=[^&\s]+", re.IGNORECASE)
+    r"access[_-]?key|access[_-]?token|refresh[_-]?token|sig)=[^&\s]+",
+    re.IGNORECASE)
 
 
 def _medidas_ocultas_por_papel(projeto) -> dict:
@@ -140,7 +141,8 @@ def problemas_segredos(obj, caminho: str) -> list[str]:
     problemas = []
     if isinstance(obj, dict):
         for chave, valor in obj.items():
-            nome = str(chave).lower()
+            nome = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_",
+                          str(chave)).lower()
             partes = [p for p in re.split(r"[^a-z0-9]+", nome) if p]
             # *_env guarda o NOME da variável, não o segredo: valor que
             # não é nome de variável é segredo disfarçado
@@ -161,7 +163,8 @@ def problemas_segredos(obj, caminho: str) -> list[str]:
     elif isinstance(obj, list):
         for i, valor in enumerate(obj):
             problemas += problemas_segredos(valor, f"{caminho}[{i}]")
-    elif isinstance(obj, str) and (_URL_COM_CREDENCIAL.search(obj)
+    elif isinstance(obj, str) and ("-----BEGIN" in obj and "PRIVATE KEY-----" in obj
+                                   or _URL_COM_CREDENCIAL.search(obj)
                                    or _QUERY_SEGREDO.search(obj)
                                    or re.search(r"\bBearer\s+\S+", obj)
                                    or re.search(

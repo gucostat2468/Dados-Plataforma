@@ -55,8 +55,13 @@ def _nome_de_pessoa(coluna: str) -> bool:
 
 def colunas_sensiveis(projeto) -> dict:
     """{coluna: tipo} a mascarar, conforme a declaração do projeto."""
-    privacidade = projeto.get("privacidade") or {}
-    declaradas = {str(c): None for c in privacidade.get("mascarar") or []}
+    privacidade = (projeto or {}).get("privacidade") or {}
+    if not isinstance(privacidade, dict):
+        privacidade = {}
+    bruto = privacidade.get("mascarar") or []
+    if isinstance(bruto, str):
+        bruto = [bruto]  # "cpf" é uma coluna, não c/p/f
+    declaradas = {str(c): None for c in bruto}
     # LGPD por padrão: sem declaração, mascara. Só o opt-out explícito
     # (mascarar_automatico: false) desliga — ausência nunca é consentimento.
     if privacidade.get("mascarar_automatico") is not False:

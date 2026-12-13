@@ -49,7 +49,7 @@ MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "
 
 
 def fmt_valor(valor, formato="decimal"):
-    if valor is None or (isinstance(valor, float) and np.isnan(valor)):
+    if valor is None or (isinstance(valor, float) and not np.isfinite(valor)):
         return "—"
     if formato == "moeda":
         texto = f"{abs(valor):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
@@ -62,7 +62,7 @@ def fmt_valor(valor, formato="decimal"):
 
 
 def fmt_pct(valor, sinal=False):
-    if valor is None or (isinstance(valor, float) and np.isnan(valor)):
+    if valor is None or (isinstance(valor, float) and not np.isfinite(valor)):
         return "—"
     texto = f"{abs(valor) * 100:.1f}%".replace(".", ",")
     if valor < 0:
@@ -119,7 +119,8 @@ def _variacao(atual, base):
     """Variação percentual só com base positiva: de -100 para +50 não é
     '-150%' nem de 0 para 80 é 'infinito' — é virada de sinal, e a frase
     certa é o valor absoluto, não um percentual inventado."""
-    if base is None or atual is None or not np.isfinite(base) or base <= 0:
+    if base is None or atual is None or not np.isfinite(base) or base <= 0 \
+            or not np.isfinite(atual):
         return None
     return float(atual) / float(base) - 1
 
@@ -142,12 +143,16 @@ def score_qualidade(contexto):
     duplicadas = sum(r.get("duplicadas", 0) for r in tabelas.values())
     quarentena = sum(r.get("quarentena", 0) for r in tabelas.values())
     qualidade = contexto.get("qualidade") or []
-    preenchidos = [q.get("preenchido_pct", q.get("preenchido_%")) for q in qualidade
-                   if isinstance(q.get("preenchido_pct", q.get("preenchido_%")), (int, float))]
+    preenchidos = [min(100.0, max(0.0, float(q.get("preenchido_pct", q.get("preenchido_%")))))
+                   for q in qualidade
+                   if isinstance(q.get("preenchido_pct", q.get("preenchido_%")), (int, float))
+                   and np.isfinite(q.get("preenchido_pct", q.get("preenchido_%")))]
     validacoes = contexto["resultado"].get("validacoes") or []
     componentes = []
     def nota_pct(parte, todo):
-        return round(100 * parte / todo, 1) if todo else 100.0
+        if not todo:
+            return 100.0
+        return round(min(100.0, max(0.0, 100 * parte / todo)), 1)
     componentes.append(("Cobertura", "linhas aproveitadas ÷ linhas recebidas",
                         nota_pct(aproveitadas, chegaram), 30))
     componentes.append(("Completude", "preenchimento médio das colunas",
@@ -174,15 +179,23 @@ def score_qualidade(contexto):
     componentes.append(("Reconciliação", "validações aprovadas (Silver × Gold, grão, ligações)",
                         nota_pct(sum(1 for _, _, ok in validacoes if ok), len(validacoes)), 15))
     pesos = cfg_q.get("pesos") or {}
-    componentes = [(nome, como, nota, float(pesos.get(nome, peso)))
+    def _peso(nome, peso):
+        try:
+            p = float(pesos.get(nome, peso))
+        except (TypeError, ValueError):
+            return float(peso)
+        return p if np.isfinite(p) and p > 0 else float(peso)
+    componentes = [(nome, como, nota, _peso(nome, peso))
                    for nome, como, nota, peso in componentes]
     total_peso = sum(p for *_, p in componentes) or 1
     nota = round(sum(n * p for _, _, n, p in componentes) / total_peso, 1)
+    if not chegaram:
+        nota = 0.0  # sem nenhum dado não é qualidade perfeita
     return {
         "nota": nota, "componentes": componentes,
         "chegaram": chegaram, "aproveitadas": aproveitadas,
         "duplicadas": duplicadas, "quarentena": quarentena,
-        "cobertura": aproveitadas / chegaram if chegaram else 1.0,
+        "cobertura": aproveitadas / chegaram if chegaram else 0.0,
         "alertas_regras": alertas,
         "conflitos_grao": conflitos, "alertas_escala": escalas,
         "limiar_verde": float(cfg_q.get("limiar_verde", 90)),
@@ -206,10 +219,11 @@ def rankings(contexto):
         for medida in _medidas_declaradas(regra, df, formatos, somente_soma=True):
             dados = df[[grupos[0], medida]].copy()
             dados[medida] = pd.to_numeric(dados[medida], errors="coerce")
+            dados[grupos[0]] = dados[grupos[0]].map(rotulo_valor)
             dados = dados.dropna(subset=[medida]).groupby(grupos[0], dropna=False)[medida].sum()
             dados = dados.sort_values(ascending=False)
             total = float(dados.sum())
-            if total <= 0:
+            if not np.isfinite(total) or total <= 0:
                 continue
             # Categoria negativa (devolução/estorno) torna a participação
             # sobre o total líquido absurda (90% + 45% = acumulado 136%):
@@ -311,8 +325,11 @@ def tendencias(contexto):
                     dtype=float)
             variacao = _pct(valores)
             # mesmo período do ano anterior: 12 meses atrás (ou 1 ano, se anual)
-            passo = 12 if grupos[0] == "ano_mes" else 1
-            variacao_ano = _pct(valores, passo) if len(valores) > passo else pd.Series(dtype=float)
+            # "ano anterior" só existe em ano_mes (12 meses) e ano (1 ano);
+            # em mes/data/trimestre o passo 1 é período anterior, não ano.
+            passo = 12 if grupos[0] == "ano_mes" else 1 if grupos[0] == "ano" else None
+            variacao_ano = (_pct(valores, passo)
+                            if passo and len(valores) > passo else pd.Series(dtype=float))
             tabela = pd.DataFrame({
                 "Período": [rotulo_valor(v) for v in valores.index],
                 _legivel(medida): valores.values,
@@ -354,9 +371,13 @@ def cruzamentos(contexto, limite=4):
         for medida in _medidas_declaradas(regra, df, formatos, somente_soma=True):
             dados = df[grupos + [medida]].copy()
             dados[medida] = pd.to_numeric(dados[medida], errors="coerce")
-            dados = dados.dropna(subset=[medida]).sort_values(medida, ascending=False)
+            dados = dados.dropna(subset=[medida])
+            for g in grupos:
+                dados[g] = dados[g].map(rotulo_valor)
+            dados = (dados.groupby(grupos, dropna=False)[medida].sum()
+                     .reset_index().sort_values(medida, ascending=False))
             total = float(dados[medida].sum())
-            if total <= 0:
+            if not np.isfinite(total) or total <= 0:
                 continue
             tabela = dados.head(15).copy()
             tem_negativo = bool((dados[medida] < 0).any())
@@ -537,7 +558,12 @@ def resultados(contexto):
     longo["resultado"] = np.where(longo["pro"] > longo["contra"], "V",
                            np.where(longo["pro"] == longo["contra"], "E", "D"))
     longo["pontos"] = longo["resultado"].map({"V": pv, "E": pe, "D": 0.0})
-    janela = int(cfg_r.get("forma_janela", 5))
+    try:
+        janela = int(cfg_r.get("forma_janela", 5))
+    except (TypeError, ValueError):
+        janela = 5
+    if janela < 1:
+        janela = 5
     linhas = []
     for entidade, g in longo.groupby("entidade", sort=False):
         g = g.sort_values(["_data", "_ordem"], kind="stable") if col_data else g
@@ -592,8 +618,11 @@ def resultados(contexto):
         {"Resultado": f"Vitória de quem joga {rot_b}",
          "Confrontos": int((dados[va] < dados[vb]).sum())}])
     dist["Participação"] = dist["Confrontos"] / total
-    placares = (dados[va].astype(int).astype(str) + " x " +
-                dados[vb].astype(int).astype(str)).value_counts().head(10)
+    def _placar(v):
+        v = float(v)
+        return str(int(v)) if v.is_integer() else f"{v:g}".replace(".", ",")
+    placares = (dados[va].map(_placar) + " x " +
+                dados[vb].map(_placar)).value_counts().head(10)
     dist_placares = pd.DataFrame({"Placar": placares.index,
                                   "Confrontos": placares.values})
     dist_placares["Participação"] = dist_placares["Confrontos"] / total

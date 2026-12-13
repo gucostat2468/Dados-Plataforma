@@ -131,6 +131,8 @@ def rotulo_valor(valor):
             return "Não informado"
     except (TypeError, ValueError):
         pass
+    if isinstance(valor, float) and valor in (float("inf"), float("-inf")):
+        return "Não informado"
     if isinstance(valor, float) and valor.is_integer():
         valor = int(valor)  # ano 2019.0 lê-se 2019, nunca "2019.0"
     texto = str(valor).strip()
@@ -163,6 +165,12 @@ def filtro_legivel(filtro):
 
 def semaforo(nota, limiar_verde=90, limiar_ambar=75):
     """(ícone, texto, cor, cor_fundo) — nunca cor sozinha."""
+    try:
+        nota = float(nota)
+    except (TypeError, ValueError):
+        nota = float("nan")
+    if nota != nota:  # sem nota não é "corrija a fonte": é sem avaliação
+        return "●", "sem avaliação de qualidade", AMBAR, AMBAR_CLARO
     if nota >= limiar_verde:
         return "●", "dá para decidir", VERDE, VERDE_CLARO
     if nota >= limiar_ambar:

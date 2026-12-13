@@ -21,7 +21,7 @@ def regional(projeto) -> dict:
 
 
 def simbolo_moeda(projeto) -> str:
-    return MOEDAS.get(str(regional(projeto).get("moeda") or "BRL").upper(), "R$")
+    return MOEDAS.get(str(regional(projeto).get("moeda") or "BRL").strip().upper(), "R$")
 
 
 # Símbolo vigente na rodada: as funções de formatação (relatório, painel,
@@ -193,6 +193,8 @@ def zona_de(valor, zonas) -> str:
     try:
         v = float(valor)
     except (TypeError, ValueError):
+        return ""
+    if v != v or v in (float("inf"), float("-inf")):
         return ""
     faixas = zonas.get("faixas") or []
     for f in faixas:

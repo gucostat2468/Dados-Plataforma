@@ -1466,7 +1466,12 @@ def _somente_leitura_fora(funcao, caminho, _erro):
 
 def apagar_pasta(pasta):
     """Apaga uma pasta inteira com paciência (ver _tentar). Devolve False se não conseguiu."""
+    if pasta is None or str(pasta).strip() in ("", ".", ".."):
+        return False  # ''/'.' apagaria a pasta atual inteira (varredura 2026-12-13)
     pasta = Path(pasta)
+    resolvida = pasta.resolve()
+    if resolvida.parent == resolvida or resolvida == Path.home().resolve():
+        return False  # raiz/home nunca são pasta descartável do lake
     if not pasta.exists():
         return True
     try:

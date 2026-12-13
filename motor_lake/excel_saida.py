@@ -50,12 +50,19 @@ def _legivel(coluna):
 def nome_da_aba(nr, r, usados):
     """'aba' do projetos.yaml > título (se couber em 31 caracteres) > nome técnico legível."""
     from motor_lake.painel import titulo_legivel
+    def _valida(candidato):
+        return (isinstance(candidato, str) and candidato.strip()
+                and len(candidato) <= 31
+                and not (set(candidato) & CARACTERES_PROIBIDOS)
+                and not candidato.startswith("'") and not candidato.endswith("'")
+                and candidato.strip().lower() != "history")
     for candidato in (r.get("aba"), r.get("titulo"), titulo_legivel(nr)):
-        if candidato and len(candidato) <= 31 and not (set(candidato) & CARACTERES_PROIBIDOS):
+        if _valida(candidato):
             nome = candidato
             break
     else:
-        nome = "".join(c for c in titulo_legivel(nr) if c not in CARACTERES_PROIBIDOS)[:31]
+        nome = "".join(c for c in titulo_legivel(nr)
+                       if c not in CARACTERES_PROIBIDOS).strip(" '")[:31] or "Relatório"
     base, n = nome, 2
     while nome.lower() in {u.lower() for u in usados}:   # o Excel não diferencia maiúsculas
         sufixo = f" ({n})"

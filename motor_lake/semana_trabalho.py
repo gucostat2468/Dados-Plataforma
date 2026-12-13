@@ -105,7 +105,10 @@ def dias_declarados(cfg) -> list[int]:
 
 def rotulo_dias(dias) -> str:
     """[1,2,3,4] -> 'segunda, terça, quarta e quinta'."""
-    nomes = [NOMES[d - 1] for d in dias]
+    nomes = [NOMES[d - 1] for d in dias
+             if isinstance(d, int) and not isinstance(d, bool) and 1 <= d <= 7]
+    if not nomes:
+        return ""
     if len(nomes) == 1:
         return nomes[0]
     return ", ".join(nomes[:-1]) + " e " + nomes[-1]

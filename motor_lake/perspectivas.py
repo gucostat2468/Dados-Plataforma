@@ -71,8 +71,12 @@ def _objetos_normalizados(cfg) -> list:
         for tabela, colunas in bruto.items():
             objetos.append({
                 "tabela": str(tabela),
+                # string única é UMA coluna declarada; virar [] ampliaria
+                # a perspectiva para "todas as colunas" em silêncio
                 "colunas": [str(c) for c in colunas]
-                if isinstance(colunas, list) else []})
+                if isinstance(colunas, list)
+                else [str(colunas)] if isinstance(colunas, str) and colunas.strip()
+                else []})
     elif isinstance(bruto, list):
         for tabela in bruto:
             objetos.append({"tabela": str(tabela), "colunas": []})

@@ -68,7 +68,13 @@ def _literal_numero_dax(numero) -> str:
     """Número como literal DAX decimal puro (sem notação científica)."""
     from decimal import Decimal
 
-    return format(Decimal(str(numero)), "f")
+    try:
+        valor = float(numero)
+    except (TypeError, ValueError):
+        return "0"
+    if valor != valor or valor in (float("inf"), float("-inf")):
+        return "0"  # NaN/Infinity não são literais DAX válidos
+    return format(Decimal(str(valor)), "f")
 
 
 def _literal_texto_dax(texto: str) -> str:

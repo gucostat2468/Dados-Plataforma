@@ -19,6 +19,8 @@ _TOKENS_PESSOAIS = {
     "logradouro", "complemento", "diagnostico", "doenca", "cid",
     "salario", "remuneracao", "pix", "token", "segredo", "genero",
     "sexo", "raca", "religiao", "deficiencia", "prontuario",
+    "documento", "cnh", "matricula", "login", "latitude", "longitude",
+    "conta", "cartao", "agencia",
 }
 _PESSOAS = {
     "cliente", "colaborador", "funcionario", "paciente", "pessoa",
@@ -28,7 +30,9 @@ _PESSOAS = {
 
 
 def _tokens(nome):
-    texto = unicodedata.normalize("NFKD", str(nome or ""))
+    bruto = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(nome or ""))
+    bruto = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", bruto)
+    texto = unicodedata.normalize("NFKD", bruto)
     texto = "".join(c for c in texto if not unicodedata.combining(c))
     return [t for t in re.split(r"[^a-z0-9]+", texto.lower()) if t]
 
@@ -48,5 +52,7 @@ def eh_coluna_pessoal(nome) -> bool:
     if conjunto >= {"e", "mail"}:
         return True
     if conjunto >= {"titulo", "eleitor"}:
+        return True
+    if "usuario" in conjunto and conjunto & {"id", "codigo", "login"}:
         return True
     return False

@@ -102,10 +102,19 @@ def tabelas_usadas_consulta(consulta) -> set[str]:
     def profundidade(pos):
         return sql[:pos].count("(") - sql[:pos].count(")")
 
-    ctes = [(m.group(1).lower(), m.start(), profundidade(m.start()))
-            for m in re.finditer(
-                r"\b([A-Za-z_][\w]*)\s*(?:\([^)]*\))?\s+as\s*\(",
-                sql, re.IGNORECASE)]
+    recursiva = bool(re.match(r"\s*with\s+recursive\b", sql, re.IGNORECASE))
+    ctes = []
+    for m in re.finditer(r"\b([A-Za-z_][\w]*)\s*(?:\([^)]*\))?\s+as\s*\(",
+                         sql, re.IGNORECASE):
+        abre = sql.index("(", m.start())
+        nivel, fecha = 0, len(sql)
+        for i in range(abre, len(sql)):
+            nivel += (sql[i] == "(") - (sql[i] == ")")
+            if nivel == 0:
+                fecha = i
+                break
+        ctes.append((m.group(1).lower(), m.start(),
+                     profundidade(m.start()), abre, fecha))
     usadas = set()
     fim_clausula = {"where", "group", "order", "having", "limit", "offset",
                     "union", "intersect", "except", "window", "fetch",
@@ -140,9 +149,12 @@ def tabelas_usadas_consulta(consulta) -> set[str]:
                 base = ident.group(2).lower()
             else:
                 nome = base = ident.group(1).lower()
+            # dentro da própria definição, o nome é a tabela física
+            # (salvo WITH RECURSIVE, onde autorreferência é o desenho)
             eh_cte = any(cte == base and ini < pos
                          and prof <= profundidade(pos)
-                         for cte, ini, prof in ctes)
+                         and (recursiva or not (abre < pos < fecha))
+                         for cte, ini, prof, abre, fecha in ctes)
             if not eh_cte and base not in fim_clausula:
                 usadas.add(nome)
             pos += ident.end()
@@ -182,7 +194,12 @@ def problema_consulta(consulta, tabelas_permitidas=None) -> str | None:
     if achou:
         return (f"só leitura — a consulta contém '{achou.group(1).upper()}', que escreve ou "
                 "executa no banco; declare apenas um SELECT de leitura")
-    achou = _FUNCOES_PERIGOSAS.search(limpo)
+    # identificador entre aspas continua sendo função: "pg_sleep"(5)
+    # executa no PostgreSQL; só string literal é apagada nesta checagem
+    sem_strings = re.sub(r"'(?:[^']|'')*'", "''", sql)
+    sem_strings = re.sub(r'"((?:[^"]|"")*)"', r"\1", sem_strings)
+    sem_strings = re.sub(r"`([^`]*)`", r"\1", sem_strings)
+    achou = _FUNCOES_PERIGOSAS.search(sem_strings)
     if achou:
         return (f"só leitura — a função '{achou.group(1).upper()}' dorme, queima CPU, lê "
                 "arquivo do servidor ou executa código; não é leitura de negócio")
@@ -538,6 +555,9 @@ class ConectorMongo:
 
     def ler(self, nome_tabela: str, regra: dict, limite: int | None = None) -> pd.DataFrame:
         self.ultimo_truncado = False
+        if limite is not None and (isinstance(limite, bool)
+                                   or not isinstance(limite, int) or limite < 1):
+            raise ErroFonte(f"limite de linhas inválido: {limite!r}")
         colecao = (regra or {}).get("colecao") or nome_tabela
         if not _IDENT.match(str(colecao)):
             raise ErroFonte(f"nome de coleção inválido: {colecao!r}")
@@ -582,8 +602,8 @@ def criar_conector(cfg: dict):
 
     arquivo = cfg.get("arquivo")
     if arquivo and ".." in Path(str(arquivo)).parts:
-        problemas.append(f"{base}.arquivo: caminho com '..' sai do "
-                         "projeto; declare o caminho direto do .db")
+        raise ErroFonte("arquivo: caminho com '..' sai do projeto; "
+                        "declare o caminho direto do .db")
     if tipo == "sqlite":
         if cfg.get("arquivo"):
             caminho = Path(str(cfg["arquivo"])).expanduser()
@@ -671,12 +691,15 @@ def _normalizar_tabela(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     # Mongo com chave repetida: nome duplicado quebra qualquer acesso por
     # coluna depois (df["a"] vira DataFrame). Desambigua com sufixo.
     if df.columns.duplicated().any():
-        vistos: dict[str, int] = {}
+        usados: set[str] = set()
         nomes = []
         for coluna in df.columns:
             nome = str(coluna)
-            vistos[nome] = vistos.get(nome, 0) + 1
-            nomes.append(nome if vistos[nome] == 1 else f"{nome}_{vistos[nome]}")
+            candidato, sufixo = nome, 2
+            while candidato in usados:
+                candidato = f"{nome}_{sufixo}"; sufixo += 1
+            usados.add(candidato)
+            nomes.append(candidato)
         df.columns = nomes
     normalizadas = []
     for coluna in df.columns:

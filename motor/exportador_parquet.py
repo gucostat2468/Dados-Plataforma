@@ -52,6 +52,9 @@ def exportar_silver_parquet(
     cfg_banco: dict | None = None,
     pasta_staging: Path | None = None,
 ) -> Path:
+    if not nome_banco or Path(str(nome_banco)).name != str(nome_banco) \
+            or str(nome_banco) in (".", ".."):
+        raise ValueError(f"nome de banco inválido para exportar: {nome_banco!r}")
     pasta_tmp = pasta_staging or (root_datalake / nome_banco / "01_silver_tmp")
     if pasta_tmp.exists():
         shutil.rmtree(pasta_tmp)
@@ -107,6 +110,9 @@ def exportar_gold_parquet_staging(
     pasta_staging: Path | None = None,
 ) -> tuple[Path, dict]:
     """Exporta todas as tabelas Gold para modelo_tmp/ antes da validação e publicação atômica."""
+    if not nome_banco or Path(str(nome_banco)).name != str(nome_banco) \
+            or str(nome_banco) in (".", ".."):
+        raise ValueError(f"nome de banco inválido para exportar: {nome_banco!r}")
     pasta_gold = root_datalake / nome_banco / "02_gold"
     pasta_gold.mkdir(parents=True, exist_ok=True)
     pasta_tmp = pasta_staging or (pasta_gold / "modelo_tmp")

@@ -116,9 +116,11 @@ def roteiro_power_bi(catalogo, projeto=None, dims=None):
     segmentacoes = []
     for nd, df in (dims or {}).items():
         colunas = list(df.columns) if hasattr(df, "columns") else list(df or [])
+        pessoais = {"nome", "cpf", "cnpj", "email", "telefone", "celular",
+                    "endereco", "nascimento", "rg", "pix"}
         validas = [c for c in colunas
                    if not str(c).startswith("sk_")
-                   and not set(str(c).split("_")) & {"id", "codigo", "cod"}]
+                   and not set(str(c).lower().split("_")) & ({"id", "codigo", "cod"} | pessoais)]
         for coluna in validas[:3]:
             segmentacoes.append(f"`{nd}[{coluna}]`")
     if not segmentacoes:

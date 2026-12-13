@@ -113,7 +113,8 @@ def gravar_particionado(df, pasta, nome, colunas) -> dict:
     import os
     import uuid
 
-    if Path(str(nome)).name != str(nome) or ".." in str(nome):
+    if not str(nome).strip() or Path(str(nome)).name != str(nome) \
+            or ".." in str(nome) or str(nome) in (".", ".."):
         raise ErroParticao(f"nome de tabela inválido: {nome!r}")
     colunas = [str(c) for c in colunas]
     df = _com_derivadas(df, colunas)
@@ -213,6 +214,17 @@ def ler_particionado(caminho, filtros=None):
     filtros = {str(k): (v if isinstance(v, (list, tuple, set))
                          else [v])
                for k, v in (filtros or {}).items()}
+    colunas_particao = set()
+    for arquivo in caminho.rglob("*.parquet"):
+        for parte in arquivo.relative_to(caminho).parts[:-1]:
+            if "=" in parte:
+                colunas_particao.add(parte.partition("=")[0])
+    desconhecidos = sorted(set(filtros) - colunas_particao)
+    if desconhecidos and colunas_particao:
+        raise ErroParticao(
+            f"filtro de partição desconhecido: {desconhecidos} — "
+            f"colunas de partição são {sorted(colunas_particao)}; "
+            "typo no filtro devolveria tudo sem avisar")
     selecionados = []
     for arquivo in sorted(caminho.rglob("*.parquet")):
         relativo = arquivo.relative_to(caminho)

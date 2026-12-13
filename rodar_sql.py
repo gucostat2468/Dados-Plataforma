@@ -93,9 +93,14 @@ def limpar_staging_orfao(destino, schema_silver: str, schema_gold: str) -> list[
         for base in (schema_silver, schema_gold):
             orfaos = conn.execute(text(
                 "SELECT nspname FROM pg_namespace WHERE nspname LIKE :padrao ESCAPE '\\'"
-            ), {"padrao": base.replace("_", r"\_") + r"\_stg\_%"}).scalars().all()
+            ), {"padrao": base.replace("\\", "\\\\").replace("%", r"\%")
+                .replace("_", r"\_") + r"\_stg\_%"}).scalars().all()
             for nome in orfaos:
-                conn.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{nome}" CASCADE')
+                if not nome.startswith(base + "_stg_"):
+                    continue
+                conn.exec_driver_sql(
+                    'DROP SCHEMA IF EXISTS "'
+                    + str(nome).replace('"', '""') + '" CASCADE')
                 removidos.append(nome)
     return removidos
 

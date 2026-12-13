@@ -524,6 +524,7 @@ def _construir_gold_relacional(
                     "dim": destino, "coluna_dim": col_destino, "orfaos": None,
                 })
         for rel in relacoes_configuradas:
+            origem = normalizar_nome(rel.get("tabela_origem", ""))
             destino = normalizar_nome(rel.get("tabela_destino", ""))
             col_origem = normalizar_nome(rel.get("coluna_origem", ""))
             col_destino = normalizar_nome(rel.get("coluna_destino", ""))

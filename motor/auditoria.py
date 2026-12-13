@@ -39,7 +39,7 @@ def auditar_parquet_vs_gold(
             "ok": n_pq == n_gold,
         })
 
-    aprovado = all(c["ok"] for c in checagens)
+    aprovado = bool(checagens) and all(c["ok"] for c in checagens)
     return {
         **reconciliacao,
         "status": ("OK_COM_ALERTAS" if reconciliacao.get("avisos") else "OK") if aprovado else "DIVERGENCIA",
@@ -57,6 +57,7 @@ def auditar_sql_silver_vs_gold(
     """Compara cada linha por chave declarada e seus atributos comuns antes da publicação."""
     checagens: list[dict] = []
     avisos: list[dict] = []
+    geradas_sem_silver = 0
     divergencia_max = Decimal(0)
     total_orfaos = 0
 
@@ -67,6 +68,7 @@ def auditar_sql_silver_vs_gold(
             if "." not in str(meta["origem"]):
                 # dim_calendario e afins: gerada pela esteira, sem tabela
                 # Silver correspondente para reconciliar
+                geradas_sem_silver += 1
                 continue
             origem_tab = meta["origem"].split(".", 1)[-1]
             sil_fqn = f"{quote_ident(schema_silver)}.{quote_ident(origem_tab)}"
@@ -211,7 +213,10 @@ def auditar_sql_silver_vs_gold(
                 avisos.append({"tipo": "CHAVE_NULA", "relacionamento": rel.get("coluna_origem"),
                                "quantidade": int(rel["chaves_nulas"]), "tratamento": "Mapeada para membro desconhecido"})
 
-    aprovado = all(item["ok"] for item in checagens)
+    # sem nenhuma checagem e sem tabela gerada ignorada não é aprovação:
+    # é ausência de auditoria. Só calendário gerado = nada a reconciliar.
+    aprovado = (all(item["ok"] for item in checagens)
+                and bool(checagens or geradas_sem_silver))
     return {"status": ("OK_COM_ALERTAS" if avisos else "OK") if aprovado else "DIVERGENCIA",
             "aprovado": aprovado, "divergencia_max": float(divergencia_max),
             "total_orfaos": total_orfaos, "checagens": checagens, "avisos": avisos}
