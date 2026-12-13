@@ -76,10 +76,12 @@ def test_tempo_oficial_so_para_fato_com_sk_tempo():
 def test_nao_aditiva_nunca_soma_oficial():
     cat = montar_catalogo_sql("loja", _gold_estrela())
     somas = [m["dax"] for m in cat["medidas"]
-             if m["status"] == "oficial" and "SUM(" in m["dax"]]
+             if m["status"] == "oficial" and "SUM(" in m["dax"]
+             and "CALCULATE" not in m["dax"]]
     assert somas and all("valor_total" in d or "quantidade" in d
                          for d in somas)
-    assert any(m["status"] != "oficial" and "estoque" in m["dax"].lower()
+    # estoque semi-aditivo: oficial é último valor filtrado, nunca soma crua
+    assert any("último valor" in m["nome"] and m["status"] == "oficial"
                for m in cat["medidas"])
 
 
@@ -93,8 +95,11 @@ def test_agregacao_declarada_gera_funcao_certa():
                           None)
     oficiais = {m["nome"]: m["dax"] for m in cat["medidas"]
                 if m["status"] == "oficial"}
-    assert "DISTINCTCOUNT" in oficiais["Cupons distintos (X)"]
+    # distintos já agregado por linha do grão não se recompõe: sugestão
+    assert any(m["status"] != "oficial" and "cupons" in m["dax"].lower()
+               for m in cat["medidas"])
     assert "AVERAGE" in oficiais["Média Nota (X)"]
+    assert "AVERAGE" in oficiais["Média Frete (X)"]  # unico: média, não soma
     assert "MIN(" in oficiais["Menor Piso (X)"]
     assert "MAX(" in oficiais["Maior Teto (X)"]
     assert not any("SUM(" in d for d in oficiais.values())
