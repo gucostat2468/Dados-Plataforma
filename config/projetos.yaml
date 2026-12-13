@@ -49,7 +49,13 @@
 #   fatos:     <fato>: {tabela, grao, data, dimensoes, medidas, degeneradas}
 #              grao = o que é UMA linha do fato. Se for mais grosso que a tabela
 #              (ex.: pedido x item), o motor agrega. medidas: soma | media |
-#              minimo | maximo | unico (valor do grão, ex.: frete) | contagem
+#              minimo | maximo | unico (valor do grão, ex.: frete) | contagem |
+#              distintos | semiaditiva (estoque/saldo de foto: no DAX oficial
+#              é o último valor no tempo, nunca soma entre datas)
+#              Só soma/contagem somam no DAX oficial: nota/preço/taxa usam
+#              média mesmo se declarados soma. pesos: {nota: quantidade}
+#              declara o peso da média ponderada oficial (sem peso, a média
+#              oficial é simples e rotulada como simples).
 #
 # RELATÓRIOS: <nome>: {fato, filtro, agrupar_por, medidas, calculadas, titulo, grafico, principal}
 #   titulo / descricao (opcionais): o que aparece no cartão do painel, em linguagem de negócio

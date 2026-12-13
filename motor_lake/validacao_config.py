@@ -23,7 +23,7 @@ TIPOS_COLUNA = {"texto", "numero", "inteiro", "data", "email", "telefone", "cpf"
 GRAFICOS = {"linha", "barras", "heatmap", "tabela", "empilhado", "mapa"}
 FORMATOS = {"moeda", "percentual", "inteiro", "decimal"}
 AGREGACOES = {"soma", "media", "minimo", "maximo", "contagem", "distintos", "percentual",
-              "unico"}
+              "unico", "semiaditiva"}
 TIPOS_FONTE = {"banco", "api", "nuvem"}
 MODOS_FONTE = {"foto", "acumular"}
 MODELOS_ANALITICOS = {"auto", "estrela", "relacional"}
@@ -700,7 +700,7 @@ _CAMPOS = {
                     "detectar_mudancas"},
     "dimensao": {"tabela", "chave", "atributos", "enriquecer"},
     "fato": {"tabela", "grao", "data", "dimensoes", "medidas", "degeneradas",
-             "limite_orfas_pct", "datas_papel"},
+             "limite_orfas_pct", "datas_papel", "pesos"},
     "relatorio": {"fato", "filtro", "agrupar_por", "medidas", "calculadas",
                   "titulo", "descricao", "aba", "grafico", "principal",
                   "cores", "cor", "cor_por", "ordem", "base_minima"},
@@ -1063,6 +1063,28 @@ def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
             for nm in nomes_medidas:
                 if nm not in da_tabela:
                     problemas.append(f"{cf}.medidas: '{nm}' não é coluna de '{fato['tabela']}'")
+        # pesos da média ponderada: pesos: {nota: quantidade} — a chave
+        # precisa ser medida declarada e o peso, coluna da tabela; peso
+        # errado em silêncio viraria média simples rotulada de ponderada
+        pesos = fato.get("pesos")
+        if pesos is not None:
+            if not isinstance(pesos, dict):
+                problemas.append(f"{cf}.pesos: precisa ser um mapa "
+                                 "{medida: coluna_peso}")
+            else:
+                for nm, peso in pesos.items():
+                    if nm not in nomes_medidas:
+                        problemas.append(
+                            f"{cf}.pesos.{nm}: '{nm}' não é medida "
+                            f"declarada deste fato")
+                    if peso not in da_tabela:
+                        problemas.append(
+                            f"{cf}.pesos.{nm}: peso '{peso}' não é coluna "
+                            f"de '{fato['tabela']}'")
+                    elif peso == nm:
+                        problemas.append(
+                            f"{cf}.pesos.{nm}: peso não pode ser a própria "
+                            "medida")
         for nd in _lista(fato.get("dimensoes")):
             dim = dimensoes.get(nd) if isinstance(dimensoes.get(nd), dict) else {}
             for parte in _lista(dim.get("chave")):
@@ -1135,7 +1157,13 @@ def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
                                  "(só a primeira valeria, em silêncio)")
             for agg in preenchidas:
                 alvo = medida[agg]
-                if agg == "percentual":
+                if agg in ("unico", "semiaditiva"):
+                    problemas.append(
+                        f"{cr}.medidas.{nm}.{agg}: {agg} é agregação do "
+                        "fato (valor do grão/foto), não de relatório; no "
+                        "relatório use soma/media/minimo/maximo/contagem/"
+                        "distintos/percentual sobre o fato publicado")
+                elif agg == "percentual":
                     nomes = _nomes_expr(problemas, f"{cr}.medidas.{nm}.percentual", alvo)
                     for nome in sorted((nomes or set()) - disponiveis - {"True", "False"}):
                         problemas.append(f"{cr}.medidas.{nm}.percentual: '{nome}' não está "
