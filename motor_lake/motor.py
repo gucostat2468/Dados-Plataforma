@@ -914,7 +914,10 @@ def construir_fato(nome, f, silver, dims_cfg, dims):
         for m, agg in medidas.items():
             if agg == "contagem":
                 serie = g.size().rename(m)
-            elif agg == "unico":
+            elif agg in ("unico", "semiaditiva"):
+                # valor do grão/foto (frete do pedido, estoque do dia):
+                # dentro do grão vale o valor preenchido; dois valores
+                # diferentes = conflito contado, nunca soma/média
                 conflitos += int((g[m].nunique(dropna=True) > 1).sum())
                 serie = g[m].first().rename(m)
             elif agg == "distintos":
