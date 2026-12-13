@@ -324,9 +324,10 @@ def construir_contexto(nome: str, cfg: dict, tabelas_brutas: dict, linhagem: lis
                 silver_dim[c] = silver_dim[c].astype("Int64")
             elif pd.api.types.is_bool_dtype(silver_dim[c]):
                 silver_dim[c] = silver_dim[c].astype("boolean")
-        dim_df, conflitos = construir_dimensao(
+        dim_df, info_dim = construir_dimensao(
             modelo_dim, {"tabela": n, "chave": chave, "atributos": atributos},
             {n: silver_dim})
+        conflitos = info_dim["conflitos"]
         # duplicidade/conflito contado, nunca resolvido em silêncio:
         # quantas chaves repetem, quantas linhas e quais atributos
         # divergem — na tabela RECEBIDA (a regra de duplicidade já pode

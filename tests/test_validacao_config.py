@@ -39,10 +39,16 @@ def test_configs_atuais_do_repositorio_sao_validas():
     assert cfg.carregar()  # carregar já valida e não levanta
 
 
-def test_projeto_valido_e_chave_desconhecida_aceita():
+def test_projeto_valido_e_chave_desconhecida_reprova_nomeada():
+    # Antes, chave desconhecida era aceita ("evolui por
+    # configuração") e scd:/snowflake:/ponte: declarados sumiam em
+    # silêncio. Agora reprova nomeando chave, caminho e conhecidas.
+    assert validar_projetos(copy.deepcopy(PROJETO_OK)) == []
     projeto = copy.deepcopy(PROJETO_OK)
-    projeto["loja"]["campo_futuro"] = {"qualquer": "coisa"}  # evolui por configuração
-    assert validar_projetos(projeto) == []
+    projeto["loja"]["campo_futuro"] = {"qualquer": "coisa"}
+    problemas = validar_projetos(projeto)
+    assert any("projetos.loja.campo_futuro: chave desconhecida" in p
+               and "conhecidas:" in p for p in problemas), problemas
 
 
 @pytest.mark.parametrize("mutacao,trecho", [
