@@ -74,7 +74,13 @@ def construir_relatorios_negocio(
                 meta_dim = tabelas.get(nome_dim)
                 if not meta_dim or meta_dim.get("tipo") != "DIM" or coluna not in set(meta_dim.get("colunas") or []):
                     raise ValueError(f"Relatorio {nome_relatorio}: dimensao/coluna invalida: {item}.")
-                rel = next((x for x in relacionamentos if x["fato"] == fato and x["dim"] == nome_dim), None)
+                # Relacao ativa primeiro: data de papel/herdada inativa
+                # com a mesma dimensao nao pode roubar o agrupamento.
+                rel = next((x for x in relacionamentos
+                            if x["fato"] == fato and x["dim"] == nome_dim
+                            and x.get("ativa", True)), None) or next(
+                    (x for x in relacionamentos
+                     if x["fato"] == fato and x["dim"] == nome_dim), None)
                 if not rel:
                     raise ValueError(f"Relatorio {nome_relatorio}: {fato} nao possui ligacao com {nome_dim}.")
                 if nome_dim not in aliases_dim:
@@ -421,7 +427,14 @@ def gerar_relatorios_analiticos_sql(
     pasta_gold.mkdir(parents=True, exist_ok=True)
     completo = pasta_gold / f"{nome}_relatorio_executivo_analitico.xlsx"
     escrever_relatorio_completo(contexto, completo)
-    return {"completo": completo}
+    # Artefato replicavel de hierarquias/RLS (ou ausencia declarada),
+    # ao lado do HTML do modelo: declarar e nao gerar instrucao seria
+    # o mesmo silencio de antes.
+    from motor.modelo_powerbi_sql import gerar_artefato_hierarquias_seguranca
+    artefato = pasta_gold / f"{nome}_hierarquias_seguranca.md"
+    artefato.write_text(
+        gerar_artefato_hierarquias_seguranca(nome, gold_info), encoding="utf-8")
+    return {"completo": completo, "hierarquias_seguranca": artefato}
 
 
 def _tipo_relatorio(tipo_sql: str, semantica: str = "",

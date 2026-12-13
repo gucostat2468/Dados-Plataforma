@@ -50,6 +50,68 @@ def validar_contrato_semantico(infos: list[InfoTabela], cfg_banco: dict) -> list
             "projeto: tratamento_chaves_sem_correspondencia deve ser 'bloquear' ou 'membro_desconhecido'"
         )
 
+    # Calendario (teto), hierarquias e seguranca declarados: forma
+    # conferida no preflight para declaracao quebrada nao ser ignorada
+    # em silencio nem derrubar a rodada depois da captura. A conferencia
+    # contra o publicado (tabela/coluna existe na Gold) roda na Gold.
+    calendario_cfg = cfg_banco.get("calendario")
+    if calendario_cfg is not None:
+        if not isinstance(calendario_cfg, dict):
+            lacunas.append("projeto: calendario precisa ser um mapa "
+                           "(teto_data_futura, max_dias_futuros, sem_teto, "
+                           "piso_data_passada)")
+        else:
+            extras = set(calendario_cfg) - {"teto_data_futura", "max_dias_futuros",
+                                            "sem_teto", "piso_data_passada"}
+            if extras:
+                lacunas.append(f"projeto: calendario com campo(s) desconhecido(s) "
+                               f"{sorted(extras)}")
+            for campo in ("teto_data_futura", "piso_data_passada"):
+                valor = calendario_cfg.get(campo)
+                if valor:
+                    from datetime import date as _date
+                    try:
+                        _date.fromisoformat(str(valor).strip())
+                    except ValueError:
+                        lacunas.append(f"projeto: calendario.{campo} invalida "
+                                       f"{valor!r}; use AAAA-MM-DD")
+            dias = calendario_cfg.get("max_dias_futuros")
+            if dias is not None and (not isinstance(dias, int)
+                                     or isinstance(dias, bool) or dias < 0):
+                lacunas.append("projeto: calendario.max_dias_futuros precisa "
+                               "ser inteiro >= 0")
+            if calendario_cfg.get("sem_teto") and (
+                    calendario_cfg.get("teto_data_futura") or dias is not None):
+                lacunas.append("projeto: calendario.sem_teto conflita com "
+                               "teto_data_futura/max_dias_futuros")
+    hierarquias_cfg = cfg_banco.get("hierarquias")
+    if hierarquias_cfg is not None:
+        if not isinstance(hierarquias_cfg, dict) or not hierarquias_cfg:
+            lacunas.append("projeto: hierarquias precisa ser um mapa "
+                           "nome -> {tabela, niveis}")
+        else:
+            for nome_h, cfg_h in hierarquias_cfg.items():
+                if not isinstance(cfg_h, dict) or not cfg_h.get("tabela") \
+                        or not isinstance(cfg_h.get("niveis"), list) \
+                        or len(cfg_h.get("niveis") or []) < 2:
+                    lacunas.append(f"hierarquia {nome_h}: declare tabela e ao "
+                                   "menos 2 niveis (do geral ao detalhe)")
+    seguranca_cfg = cfg_banco.get("seguranca")
+    if seguranca_cfg is not None:
+        papeis_cfg = seguranca_cfg.get("papeis") if isinstance(seguranca_cfg, dict) else None
+        if not isinstance(papeis_cfg, dict) or not papeis_cfg:
+            lacunas.append("projeto: seguranca.papeis precisa declarar ao "
+                           "menos um papel nomeado")
+        else:
+            for nome_p, cfg_p in papeis_cfg.items():
+                if not isinstance(cfg_p, dict) or not (
+                        cfg_p.get("filtros") or cfg_p.get("objetos_ocultos")
+                        or cfg_p.get("colunas_ocultas")
+                        or cfg_p.get("medidas_ocultas")):
+                    lacunas.append(f"papel {nome_p}: declare filtros, "
+                                   "objetos_ocultos ou medidas_ocultas; papel "
+                                   "vazio nao restringe nada")
+
     regras = cfg_banco.get("regras_tabelas") or {}
     infos_por_nome = {normalizar_nome(info.nome): info for info in infos}
     regras_por_nome = {normalizar_nome(nome): regra for nome, regra in regras.items()}
@@ -115,6 +177,22 @@ def validar_contrato_semantico(infos: list[InfoTabela], cfg_banco: dict) -> list
         for campo in ("coluna_data", "coluna_incremental", "coluna_desempate"):
             if regra.get(campo):
                 refs.append((campo, regra[campo]))
+        datas_papel = regra.get("datas_papel")
+        if datas_papel is not None:
+            if not isinstance(datas_papel, list):
+                lacunas.append(f"tabela {info.nome}: datas_papel precisa ser "
+                               "uma lista de colunas de data")
+            else:
+                for valor in datas_papel:
+                    refs.append(("datas_papel", valor))
+                    if regra.get("coluna_data") and \
+                            normalizar_nome(valor) == normalizar_nome(regra["coluna_data"]):
+                        lacunas.append(
+                            f"tabela {info.nome}: datas_papel contem a "
+                            "coluna_data principal; data de papel e a outra data")
+        if "herdar_dimensoes" in regra and not isinstance(regra["herdar_dimensoes"], bool):
+            lacunas.append(f"tabela {info.nome}: herdar_dimensoes precisa ser "
+                           "true ou false")
         for nome_ref, valor in refs:
             ref = normalizar_nome(valor)
             if ref not in cols:

@@ -80,9 +80,15 @@ def _montar_modelo_gold(contexto):
         medidas = [c for c in meta.get("colunas", [])
                    if str((metadados.get(c) or {}).get("uso_analitico", "")).lower() == "medida"]
         amostra = amostras.get(nome)
+        degeneradas = set(meta.get("chaves_degeneradas") or [])
+        sks_papel = {d.get("sk") for d in meta.get("datas_papel") or []}
         colunas = []
         for c in meta.get("colunas", []):
-            if c == meta.get("pk") or c in (meta.get("chave_negocio") or []):
+            if c in degeneradas:
+                papel = "degenerada"
+            elif c in sks_papel:
+                papel = "liga_papel"
+            elif c == meta.get("pk") or c in (meta.get("chave_negocio") or []):
                 papel = "chave"
             elif str(c).startswith("sk_"):
                 papel = "liga"
@@ -99,7 +105,12 @@ def _montar_modelo_gold(contexto):
             linhas = max(linhas - 1, 0)  # sem a linha -1 "Não informado"
         grao = str(meta.get("grao") or "").strip() or " + ".join(meta.get("chave_negocio") or []) or "–"
         tabelas.append({"nome": nome, "tipo": tipo, "linhas": linhas,
-                        "colunas": colunas, "grao": grao, "medidas": medidas})
+                        "colunas": colunas, "grao": grao, "medidas": medidas,
+                        "avisos": meta.get("avisos") or [],
+                        "dimensao_so_chave": bool(meta.get("dimensao_so_chave")),
+                        "medidas_dimensao": meta.get("medidas_dimensao") or [],
+                        "chaves_degeneradas": sorted(degeneradas),
+                        "datas_papel": meta.get("datas_papel") or []})
     relacoes = []
     for r in gold.get("relacionamentos") or []:
         sem_par = int(r.get("chaves_sem_correspondencia") or 0) + int(r.get("chaves_nulas") or 0)
@@ -107,7 +118,12 @@ def _montar_modelo_gold(contexto):
         situacao, pct = _situacao(sem_par, int(fato_meta.get("linhas") or 0))
         relacoes.append({"fato": r["fato"], "dim": r["dim"],
                          "col_fato": r["coluna_fato"], "col_dim": r["coluna_dim"],
-                         "sem_par": sem_par, "pct": pct, "situacao": situacao})
+                         "sem_par": sem_par, "pct": pct, "situacao": situacao,
+                         "ativa": r.get("ativa", True),
+                         "tipo_relacao": r.get("tipo_relacao", ""),
+                         "fato_pai": r.get("fato_pai", ""),
+                         "papel": r.get("papel", ""),
+                         "instrucao": r.get("instrucao", "")})
     from motor_lake.dicionario_dax import montar_catalogo
     dims, fatos = contexto["dims"], contexto["fatos"]
     calendario = contexto.get("calendario")
@@ -115,7 +131,14 @@ def _montar_modelo_gold(contexto):
                                calendario if calendario is not None and len(calendario) else None,
                                silver=contexto.get("silver"))
     return {"tabelas": tabelas, "relacoes": relacoes, "dax": catalogo,
-            "relacoes_nao_publicadas": gold.get("relacionamentos_nao_publicados") or []}
+            "modelo_sql": True,
+            "relacoes_nao_publicadas": gold.get("relacionamentos_nao_publicados") or [],
+            "herancas": gold.get("herancas") or [],
+            "colunas_nao_publicadas": gold.get("colunas_nao_publicadas") or [],
+            "avisos_modelo": gold.get("avisos_modelo") or [],
+            "calendario": gold.get("calendario") or {},
+            "hierarquias": gold.get("hierarquias") or [],
+            "seguranca": gold.get("seguranca") or []}
 
 
 def montar_modelo(contexto):
@@ -217,6 +240,43 @@ def escrever_star_schema_html(contexto, caminho):
     return caminho
 
 
+def _secao_hierarquia_seguranca_relacional(contexto, gold):
+    """Hierarquia/RLS declarados (ou ausência explícita) no guia relacional."""
+    nome = html.escape(str(contexto.get("nome", "")))
+    partes = [f"<p>O artefato <code>{nome}_hierarquias_seguranca.md</code>, na "
+              "mesma pasta deste guia, traz as instruções replicáveis. "
+              "Hierarquia e papel só existem dentro do Power BI publicado.</p>"]
+    hierarquias = gold.get("hierarquias") or []
+    if hierarquias:
+        itens = "".join(
+            f"<li><b>{html.escape(h['nome'])}</b> ({html.escape(h['tabela'])}): "
+            + " → ".join(f"{html.escape(h['tabela'])}[{html.escape(n)}]"
+                         for n in h["niveis"]) + "</li>"
+            for h in hierarquias)
+        partes.append(f"<p>Hierarquias declaradas:</p><ul>{itens}</ul>")
+    else:
+        partes.append("<p><b>Nenhuma hierarquia declarada neste projeto.</b></p>")
+    papeis = gold.get("seguranca") or []
+    if papeis:
+        for papel in papeis:
+            filtros = "".join(
+                f"<li>{html.escape(f['tabela'])}: "
+                f"<code>{html.escape(f['expressao_dax'])}</code></li>"
+                for f in papel["filtros"])
+            partes.append(
+                f"<p><b>Papel {html.escape(papel['nome'])}</b>"
+                + (f" — {html.escape(papel['descricao'])}" if papel["descricao"] else "")
+                + f"</p><ul>{filtros}</ul>")
+    else:
+        partes.append(
+            "<p><b>Nenhum papel de segurança (RLS/OLS) declarado neste "
+            "projeto:</b> quem tiver acesso ao relatório publicado vê todos "
+            "os dados.</p>")
+    for aviso in gold.get("avisos_modelo") or []:
+        partes.append(f"<p>⚠ {html.escape(str(aviso))}</p>")
+    return "".join(partes)
+
+
 def escrever_guia_modelagem_relacional(contexto, caminho):
     """Gera guia navegavel sem representar tabelas transacionais como fatos/dimensoes."""
     gold = contexto.get("_gold_info") or {}
@@ -249,6 +309,7 @@ def escrever_guia_modelagem_relacional(contexto, caminho):
 <section><h2>Relações encontradas</h2><p>As ligações abaixo vieram das chaves estrangeiras entre as tabelas selecionadas.</p><table><caption>Relações entre as tabelas</caption><thead><tr><th scope="col">Tabela de origem</th><th scope="col">Coluna</th><th scope="col">Tabela relacionada</th><th scope="col">Chave</th></tr></thead><tbody>{linhas_rel}</tbody></table></section>
 <section><h2>Como levar os dados ao Power BI</h2><p><b>Local dos Parquets publicados:</b> <code id="caminho-modelo">{pasta_modelo}</code> <button id="copiar-caminho" type="button">Copiar caminho</button></p><ol><li>No Power BI Desktop, escolha <b>Obter dados</b> e conecte ao PostgreSQL analítico para selecionar as tabelas do schema Gold; se usar Parquet, importe os arquivos da pasta correspondente a cada tabela acima.</li><li>Carregue as tabelas necessárias para responder às perguntas do relatório. Não precisa carregar tabelas que não serão usadas.</li><li>Na <b>Exibição de modelo</b>, revise as chaves e crie as relações indicadas nesta página. Confirme se a chave do lado relacionado é única antes de escolher cardinalidade 1 para muitos; não force essa cardinalidade se os dados não confirmarem.</li><li>Use a direção de filtro mais simples que atenda às análises. Relações muitos para muitos e filtros bidirecionais precisam de regra explícita para evitar totais ambíguos.</li><li>Crie medidas para os indicadores, confira totais com a planilha executiva e publique o modelo depois das validações.</li></ol></section>
 <section><h2>Quando criar uma camada dimensional</h2><p>Para relatórios recorrentes com eventos mensuráveis (acontecimentos com números) e atributos de contexto estáveis (categoria, unidade, calendário), modele fatos e dimensões explicitamente e documente o grão. Para exploração operacional ou entidades com relações específicas, mantenha o modelo relacional. A decisão depende das perguntas e das regras de negócio; este guia não transforma tabelas em fatos ou dimensões por nome.</p></section>
+<section><h2>Hierarquias e segurança (RLS/OLS)</h2>{_secao_hierarquia_seguranca_relacional(contexto, gold)}</section>
 <section><h2>Origem e rastreabilidade</h2><p>As tabelas foram derivadas da Silver analítica. A conexão de origem continua somente leitura. Consulte a planilha de governança desta execução para regras, validações e reconciliação.</p></section>
 </main><script>const q=document.querySelector('#filtro');q.addEventListener('input',()=>{{const termo=q.value.toLocaleLowerCase('pt-BR');document.querySelectorAll('.card').forEach(c=>c.hidden=!c.dataset.search.includes(termo));}});document.querySelector('#copiar-caminho').addEventListener('click',async()=>{{const b=document.querySelector('#copiar-caminho');try{{await navigator.clipboard.writeText(document.querySelector('#caminho-modelo').textContent);b.textContent='Copiado';}}catch{{b.textContent='Selecione e copie o caminho';}}}});</script></body></html>'''
     Path(caminho).parent.mkdir(parents=True, exist_ok=True)
@@ -390,7 +451,8 @@ MODELO_HTML = r"""<!doctype html>
       <span><i style="background:var(--navy)"></i>Fato (o que se mede)</span>
       <span><i style="background:var(--azul)"></i>Dimensão (o que descreve)</span>
       <span><i style="background:var(--teal)"></i>Calendário</span>
-      <span>🔑 chave · 🔗 liga na dimensão · Σ medida · 🔒 dado pessoal</span>
+      <span>🔑 chave · 🔗 liga na dimensão · Σ medida · 🔒 dado pessoal · ◇ chave degenerada (identifica o pai, sem ligar fato em fato)</span>
+      <span><b style="color:var(--suave)">┄┄</b> relação inativa (data de papel/herdada: usar USERELATIONSHIP)</span>
       <span><b style="color:var(--verde)">━</b> todas ligadas <b style="color:var(--ambar)">━</b> menos de 5% sem par <b style="color:var(--vermelho)">━</b> 5% ou mais sem par</span>
     </div>
     <div class="palco">
@@ -440,7 +502,7 @@ abasNav.forEach((b, i) => {
 });
 
 // ------------------------------------------------------------------ desenho
-const icone = c => ({chave: "🔑", grao: "🔑", liga: "🔗", medida: "Σ", pessoal: "🔒"}[c.papel] || "");
+const icone = c => ({chave: "🔑", grao: "🔑", liga: "🔗", liga_papel: "🔗", degenerada: "◇", medida: "Σ", pessoal: "🔒"}[c.papel] || "");
 const altura = t => CAB + Math.min(t.colunas.length, MAX_COL) * LIN + (t.colunas.length > MAX_COL ? LIN : 0) + 6;
 let pos = {}, vista = {x: 0, y: 0, k: 1}, selecionada = null, relSel = null, visiveis = [];
 
@@ -515,8 +577,8 @@ function desenhar() {
     const apagada = (destaque && !(r.fato === selecionada || r.dim === selecionada)) || (relSel !== null && relSel !== D.relacoes.indexOf(r));
     const s1 = dimEsq ? 8 : -16, s2 = dimEsq ? -16 : 8;
     const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, seta = dimEsq ? "▶" : "◀";
-    return `<g class="rel${relSel === D.relacoes.indexOf(r) ? " sel" : ""}${apagada ? " apagado" : ""}" data-rel="${D.relacoes.indexOf(r)}" tabindex="0" role="button" aria-label="Relação ${esc(r.dim)}[${esc(r.col_dim)}] um para muitos ${esc(r.fato)}[${esc(r.col_fato)}]. Enter para ver o detalhe.">
-      <path class="linha" d="${caminho}" stroke="${cor}"/><path class="toque" d="${caminho}"/>
+    return `<g class="rel${relSel === D.relacoes.indexOf(r) ? " sel" : ""}${apagada ? " apagado" : ""}" data-rel="${D.relacoes.indexOf(r)}" tabindex="0" role="button" aria-label="Relação ${r.ativa === false ? "inativa " : ""}${esc(r.dim)}[${esc(r.col_dim)}] um para muitos ${esc(r.fato)}[${esc(r.col_fato)}]. Enter para ver o detalhe.">
+      <path class="linha" d="${caminho}" stroke="${cor}"${r.ativa === false ? ' stroke-dasharray="7 5"' : ""}/><path class="toque" d="${caminho}"/>
       <text x="${a.x + s1}" y="${a.y - 6}" fill="${cor}">1</text>
       <text x="${b.x + s2}" y="${b.y - 6}" fill="${cor}">*</text>
       <text x="${mx - 6}" y="${my + 5}" fill="${cor}" style="font-size:12px">${seta}</text></g>`;
@@ -550,11 +612,14 @@ function painelLateral() {
   const lado = document.getElementById("lado");
   if (relSel !== null) {
     const r = D.relacoes[relSel];
-    lado.innerHTML = `<h2>Relação</h2>
+    lado.innerHTML = `<h2>Relação${r.ativa === false ? " inativa" : ""}</h2>
       <p><b>${esc(r.dim)}[${esc(r.col_dim)}]</b> 1 ──▶ * <b>${esc(r.fato)}[${esc(r.col_fato)}]</b></p>
       <ul><li><b>Cardinalidade:</b> Muitos para um (*:1): cada linha do fato aponta para UMA linha da dimensão.</li>
       <li><b>Direção do filtro:</b> Única (a dimensão filtra o fato, a seta).</li>
+      <li><b>Ativa no Power BI:</b> ${r.ativa === false ? "não — crie a relação e desmarque \"Tornar esta relação ativa\"; a medida usa USERELATIONSHIP (passo das relações)." : "sim."}</li>
+      ${r.fato_pai ? `<li><b>Origem:</b> dimensão conformada herdada do fato pai <b>${esc(r.fato_pai)}</b> pela chave degenerada do filho.</li>` : ""}
       <li><b>Linhas do fato sem par:</b> ${fmt(r.sem_par)} (${pct(r.pct)}) <span class="selo ${r.situacao}">${{ok: "todas ligadas", aviso: "poucas sem par", erro: "revisar a fonte"}[r.situacao]}</span></li></ul>
+      ${r.instrucao ? `<div class="dica">${esc(r.instrucao)}</div>` : ""}
       <p class="nota">${r.col_dim === "data" ? "Linha sem par aqui = data fora do calendário." : "Linha sem par vai para a linha −1 \"Não informado\" da dimensão: continua no total, nada some."}</p>`;
     return;
   }
@@ -580,9 +645,11 @@ function painelLateral() {
     <h3>${t.tipo === "fato" ? "Filtrado por" : "Filtra"}</h3>
     <ul>${rels.map(r => `<li>${esc(t.tipo === "fato" ? r.dim : r.fato)} <span class="selo ${r.situacao}">${r.sem_par ? fmt(r.sem_par) + " sem par" : "ok"}</span></li>`).join("") || "<li>nenhuma relação</li>"}</ul>
     ${pessoais.length ? `<div class="dica">🔒 <b>${pessoais.map(esc).join(", ")}</b> parece dado pessoal. No Power BI: botão direito → <span class="botao-pbi">Ocultar na exibição de relatório</span>.</div>` : ""}
+    ${(t.avisos || []).map(a => `<div class="dica">⚠ ${esc(a)}</div>`).join("")}
+    ${(t.chaves_degeneradas || []).length ? `<div class="dica">◇ <b>${t.chaves_degeneradas.map(esc).join(", ")}</b> é chave degenerada: identifica o registro do fato pai sem ligar fato em fato. Oculte a coluna e conte pais distintos com <code>DISTINCTCOUNT(${esc(t.nome)}[${esc(t.chaves_degeneradas[0])}])</code>; filtre pelas dimensões herdadas do pai.</div>` : ""}
     <h3>Colunas (${t.colunas.length})</h3>
     <table><caption>Colunas da tabela selecionada</caption><tr><th scope="col"><span class="sr">Ícone</span></th><th scope="col">Coluna</th><th scope="col">Papel</th></tr>${t.colunas.map(c => `<tr><td>${c.icone}</td><td>${esc(c.nome)}</td><td>${
-      {chave: "🔑 chave", grao: "🔑 grão", liga: "🔗 liga", medida: "Σ medida", pessoal: "🔒 pessoal", atributo: "descreve"}[c.papel]}</td></tr>`).join("")}</table>`;
+      {chave: "🔑 chave", grao: "🔑 grão", liga: "🔗 liga", liga_papel: "🔗 data de papel (inativa)", degenerada: "◇ degenerada", medida: "Σ medida", pessoal: "🔒 pessoal", atributo: "descreve"}[c.papel]}</td></tr>`).join("")}</table>`;
 }
 
 // ------------------------------------------------------------------ zoom, arrastar, clicar
@@ -682,6 +749,12 @@ const calendario = D.tabelas.some(t => t.tipo === "calendario");
 const calCols = (D.tabelas.find(t => t.tipo === "calendario") || {colunas: []}).colunas.map(c => c.nome);
 const calTemDesconhecido = calCols.includes("status_data");
 const pessoais = D.tabelas.flatMap(t => t.colunas.filter(c => c.papel === "pessoal").map(c => `${t.nome}[${c.nome}]`));
+const calInfo = D.calendario || {};
+const calTetoHtml = D.modelo_sql && calendario ? `<div class="dica"><b>Intervalo do calendário:</b> ${esc(calInfo.inicio || "–")} a ${esc(calInfo.fim || "–")}. <b>Teto de data futura:</b> ${calInfo.teto_data_futura ? esc(calInfo.teto_data_futura) + " (" + esc(calInfo.origem_teto || "") + ")" : "sem teto (declarado)"}${calInfo.piso_data_passada ? " · <b>piso:</b> " + esc(calInfo.piso_data_passada) : ""}. Data fora do intervalo não estica o calendário nem some: a linha cai no membro <b>-1</b> e fica contada abaixo.</div>` +
+  (calInfo.datas_fora_do_intervalo || []).map(x => `<div class="dica">⚠ <b>${esc(x.fato)}.${esc(x.coluna)}</b>: ${fmt(x.acima_do_teto)} linha(s) acima do teto${x.menor_acima_do_teto ? " (" + esc(x.menor_acima_do_teto) + " a " + esc(x.maior_acima_do_teto) + ")" : ""}${x.abaixo_do_piso ? " e " + fmt(x.abaixo_do_piso) + " abaixo do piso" : ""} caíram no -1. ${esc(x.tratamento)}</div>`).join("") : "";
+const naoResumir = D.tabelas.flatMap(t => (t.medidas_dimensao || []).map(m => `${t.nome}[${m}]`));
+const degeneradasHtml = D.tabelas.flatMap(t => (t.chaves_degeneradas || []).map(c => `${t.nome}[${c}]`));
+const datasPapelCruas = D.tabelas.flatMap(t => (t.datas_papel || []).map(d => `${t.nome}[${d.coluna}] (use ${d.sk} inativa)`));
 
 const passos = [
   ["Importar as tabelas (" + D.tabelas.length + " arquivos .parquet)", `
@@ -704,9 +777,10 @@ const passos = [
     <ol class="cliques"><li>Barra da esquerda → terceiro ícone, <span class="botao-pbi">Exibição de modelo</span>.</li>
     <li>Arraste a <b>coluna da dimensão</b> (lado 1) e solte em cima da <b>coluna do fato</b> (lado *).</li>
     <li>Na janela que abre, confira: <b>Cardinalidade</b> = <span class="botao-pbi">Muitos para um (*:1)</span> · <b>Direção do filtro cruzado</b> = <span class="botao-pbi">Única</span> · <b>Tornar esta relação ativa</b> marcado → <span class="botao-pbi">OK</span>.</li></ol>
-    <table><caption>Relacionamentos para criar no Power BI</caption><tr><th scope="col">Arraste daqui (dimensão, lado 1)</th><th scope="col">para cá (fato, lado *)</th><th scope="col">Situação no gold</th></tr>
-    ${D.relacoes.map(r => `<tr><td>${esc(r.dim)}[${esc(r.col_dim)}]</td><td>${esc(r.fato)}[${esc(r.col_fato)}]</td><td><span class="selo ${r.situacao}">${r.sem_par ? fmt(r.sem_par) + " sem par" : "todas ligadas"}</span></td></tr>`).join("")}</table>
-    <div class="dica"><b>Nunca</b> ligue um fato a outro fato. Se o Power BI avisar de <b>relação ambígua</b> ou criar uma linha tracejada (inativa), algo foi ligado errado: confira com a tabela acima.</div>`],
+    <table><caption>Relacionamentos para criar no Power BI</caption><tr><th scope="col">Arraste daqui (dimensão, lado 1)</th><th scope="col">para cá (fato, lado *)</th><th scope="col">Ativa?</th><th scope="col">Situação no gold</th></tr>
+    ${D.relacoes.map(r => `<tr><td>${esc(r.dim)}[${esc(r.col_dim)}]</td><td>${esc(r.fato)}[${esc(r.col_fato)}]</td><td>${r.ativa === false ? "<b>Inativa</b> (desmarque \"Tornar esta relação ativa\")" : "Ativa"}</td><td><span class="selo ${r.situacao}">${r.sem_par ? fmt(r.sem_par) + " sem par" : "todas ligadas"}</span></td></tr>`).join("")}</table>
+    ${D.relacoes.filter(r => r.ativa === false).map(r => `<div class="dica"><b>Relação inativa ${esc(r.fato)}[${esc(r.col_fato)}]:</b> ${esc(r.instrucao || "crie inativa e use USERELATIONSHIP na medida.")}</div>`).join("")}
+    <div class="dica"><b>Nunca</b> ligue um fato a outro fato: fato filho filtra pelas dimensões herdadas do pai e pela chave degenerada (◇), não por relação fato→fato. Linha <b>tracejada</b> é relação inativa de propósito quando está na tabela acima como inativa (data de papel/herdada); tracejada fora da tabela, ou aviso de <b>relação ambígua</b>, é ligação errada: confira com a tabela.</div>`],
   ["Organizar o desenho como uma estrela", `
     <ol class="cliques"><li>Na <span class="botao-pbi">Exibição de modelo</span>, arraste ${fatos.length > 1 ? "os fatos" : "o fato"} para o <b>centro</b> e as dimensões em volta (como na aba <b>Desenho</b>).</li>
     ${fatos.length > 1 ? `<li><b>Com ${fatos.length} fatos, crie uma página de layout por estrela:</b> embaixo da tela, clique no <span class="botao-pbi">+</span> (ao lado de "Todas as tabelas") → arraste o fato para a página nova → botão direito no fato → <span class="botao-pbi">Adicionar tabelas relacionadas</span>. Renomeie a página com o nome do fato.</li>` : ""}
@@ -715,10 +789,14 @@ const passos = [
     ${calTemDesconhecido ? `<div class="dica"><b>Não</b> marque esta dim_calendario como tabela de datas: ela tem a linha <b>-1 "Não informado"</b> com <b>data vazia</b>, e a validação do Power BI exige datas únicas, contínuas e sem vazio — vai recusar. A relação por <b>sk_tempo</b> já filtra o fato; nas análises temporais, filtre <b>status_data = Valida</b> para a linha -1 não entrar.</div>` : `<ol class="cliques"><li>No painel <b>Dados</b>, clique em <b>dim_calendario</b> → aba <span class="botao-pbi">Ferramentas de tabela</span> → <span class="botao-pbi">Marcar como tabela de datas</span> → escolha a coluna <b>data</b> → <span class="botao-pbi">OK</span>.</li></ol>`}
     <ol class="cliques">
     ${calCols.includes("nome_mes") ? `<li>Clique na coluna <b>nome_mes</b> → <span class="botao-pbi">Ferramentas de coluna</span> → <span class="botao-pbi">Classificar por coluna</span> → <b>mes</b>.${calCols.includes("nome_dia_semana") ? ` Faça o mesmo com <b>nome_dia_semana</b> → <b>${calCols.includes("dia_semana_numero") ? "dia_semana_numero" : "dia_semana_num"}</b>.` : ""}</li>` : ""}
-    <li><b>Por quê:</b> sem isso, os meses aparecem em ordem alfabética (abril, agosto, dezembro...)${calTemDesconhecido ? "." : " e as funções de tempo do DAX (acumulado no ano, mês anterior) não funcionam."}</li></ol>`]] : []),
+    <li><b>Por quê:</b> sem isso, os meses aparecem em ordem alfabética (abril, agosto, dezembro...)${calTemDesconhecido ? "." : " e as funções de tempo do DAX (acumulado no ano, mês anterior) não funcionam."}</li></ol>
+    ${calTetoHtml}`]] : []),
   ["Esconder o que o leitor não precisa ver", `
     <ol class="cliques"><li>Em cada fato, botão direito nas colunas <b>sk_...</b>${calendario ? " e <b>data</b>" : ""} → <span class="botao-pbi">Ocultar na exibição de relatório</span>. Quem monta o gráfico usa as colunas da <b>dimensão</b> (ex.: o nome da categoria), nunca o número da chave.</li>
     ${pessoais.length ? `<li>🔒 Dados pessoais, oculte também: <b>${pessoais.map(esc).join(", ")}</b>.</li>` : ""}
+    ${naoResumir.length ? `<li>⚠ <b>Medida morando em dimensão</b> — clique na coluna → <span class="botao-pbi">Ferramentas de coluna</span> → <b>Resumir por</b> → <span class="botao-pbi">Não resumir</span>: <b>${naoResumir.map(esc).join(", ")}</b>. Somar direto repete o valor por linha do fato e infla o total.</li>` : ""}
+    ${degeneradasHtml.length ? `<li>◇ <b>Chave degenerada</b> (identifica o fato pai): oculte <b>${degeneradasHtml.map(esc).join(", ")}</b> e conte pais distintos com medida <code>DISTINCTCOUNT</code>. Nunca ligue fato em fato.</li>` : ""}
+    ${datasPapelCruas.length ? `<li>📅 <b>Data crua de papel</b>: oculte <b>${datasPapelCruas.map(esc).join(", ")}</b>; quem filtra é o <b>sk_tempo_...</b> inativo via USERELATIONSHIP.</li>` : ""}
     <li>As colunas numéricas dos fatos: <b>não</b> arraste direto para os gráficos. Use as medidas do passo seguinte.</li></ol>`],
   ["Criar as medidas DAX básicas", `
     <ol class="cliques"><li>No painel <b>Dados</b>, clique no fato → aba <span class="botao-pbi">Ferramentas de tabela</span> → <span class="botao-pbi">Nova medida</span> → cole uma linha → <kbd>Enter</kbd>.</li></ol>
@@ -726,11 +804,37 @@ const passos = [
     <p class="nota"><b>Por que nem tudo soma?</b> Some o que faz sentido somar (dinheiro, quantidade). Nota, NPS, preço e taxa usam <b>média</b> (somar 3 notas 5 dá 15, que não é nota de nada); estoque/saldo usa o <b>último valor</b> no tempo; distintos/percentual sem base não viram medida oficial — a linha de sugestão explica o que declarar. Estas básicas são as mesmas do catálogo DAX ao lado.</p>
     <button class="copiar" type="button" data-texto="${esc(dax.join("\n"))}">Copiar todas</button>
     <p class="nota">O catálogo completo de medidas deste projeto está na aba <b>Dicionário DAX</b> desta página (busca, filtro por família e copiar com um clique) e nos arquivos <b>${esc(D.projeto)}_dicionario_dax.md</b> e <b>${esc(D.projeto)}_medidas.dax</b>, na mesma pasta deste desenho.</p>`],
+  ...(D.modelo_sql ? [["Hierarquias e segurança (RLS/OLS)", `
+    <p class="nota">O mesmo conteúdo está no artefato <b>${esc(D.projeto)}_hierarquias_seguranca.md</b>, na mesma pasta deste desenho. Hierarquia e papel só existem dentro do Power BI publicado: Excel, HTML e Parquet desta execução contêm <b>todos</b> os dados.</p>
+    <h3>Hierarquias de navegação</h3>
+    ${(D.hierarquias || []).length ? `<ol class="cliques"><li><span class="botao-pbi">Exibição de modelo</span> → botão direito na tabela → <span class="botao-pbi">Nova hierarquia</span> → renomeie → arraste as colunas na ordem (do geral ao detalhe).</li></ol>
+    <table><caption>Hierarquias declaradas</caption><tr><th scope="col">Hierarquia</th><th scope="col">Tabela</th><th scope="col">Níveis</th></tr>
+    ${D.hierarquias.map(h => `<tr><td>${esc(h.nome)}${h.descricao ? " — " + esc(h.descricao) : ""}</td><td>${esc(h.tabela)}</td><td>${h.niveis.map(n => esc(h.tabela) + "[" + esc(n) + "]").join(" → ")}</td></tr>`).join("")}</table>`
+    : `<div class="dica"><b>Nenhuma hierarquia declarada neste projeto.</b> Quem montar o Power BI decide a navegação do zero; nada foi gerado em silêncio. Para declarar: <code>hierarquias:</code> no banco em <code>config/bancos.yaml</code> (exemplo no artefato .md).</div>`}
+    <h3>Segurança de linha/coluna (RLS/OLS)</h3>
+    ${(D.seguranca || []).length ? `<ol class="cliques"><li><span class="botao-pbi">Modelagem</span> → <span class="botao-pbi">Gerenciar funções</span> → <span class="botao-pbi">Criar</span> → nome do papel → selecione a tabela do filtro → cole a expressão DAX.</li>
+    <li>Confira com <span class="botao-pbi">Modelagem</span> → <span class="botao-pbi">Exibir como</span> antes de publicar; atribua pessoas/grupos ao papel no serviço do Power BI.</li></ol>
+    ${D.seguranca.map(p => `<p><b>Papel ${esc(p.nome)}</b>${p.descricao ? " — " + esc(p.descricao) : ""}</p>` +
+      p.filtros.map(f => `<p class="nota">Filtro em ${esc(f.tabela)} (${esc(f.descricao)}):</p><pre>${esc(f.expressao_dax)}</pre>`).join("") +
+      (p.objetos_ocultos.length ? `<div class="dica">Objetos ocultos (OLS): <b>${p.objetos_ocultos.map(esc).join(", ")}</b>. OLS não tem botão no Desktop: aplique com Tabular Editor/TMSL (detalhe no artefato .md).</div>` : "") +
+      (p.medidas_ocultas.length ? `<div class="dica">Medidas ocultas: <b>${p.medidas_ocultas.map(esc).join(", ")}</b> (Tabular Editor/TMSL; confira o nome exato no dicionário DAX).</div>` : "") +
+      (p.avisos || []).map(a => `<div class="dica">⚠ ${esc(a)}</div>`).join("")).join("")}`
+    : `<div class="dica"><b>Nenhum papel de segurança (RLS/OLS) declarado neste projeto:</b> quem tiver acesso ao relatório publicado vê todos os dados do modelo. Para declarar: <code>seguranca.papeis</code> no banco em <code>config/bancos.yaml</code> (exemplo no artefato .md).</div>`}`]] : []),
   ["Conferir se o modelo está certo", `
     <ol class="cliques"><li>Crie uma página de relatório → visual <span class="botao-pbi">Cartão</span> → arraste a medida <b>Linhas ...</b> de cada fato. Os números têm que ser:</li></ol>
     <table><caption>Conferência de linhas por fato</caption><tr><th scope="col">Medida</th><th scope="col">Tem que dar</th></tr>${fatos.map(f => `<tr><td>Linhas ${esc(f.nome.replace(/^fato_/, ""))}</td><td><b>${fmt(f.linhas)}</b></td></tr>`).join("")}</table>
     <ol class="cliques" start="2"><li>Coloque uma <span class="botao-pbi">Tabela</span> com uma coluna de dimensão (ex.: uma categoria) + a medida de total. A soma das linhas tem que ser igual ao cartão. Se der <b>maior</b>, alguma relação está ao contrário ou um fato foi ligado em outro fato.</li>
     <li>Linha <b>"Não informado"</b> aparecendo na tabela é normal: são as linhas sem par (coluna Situação do passo 3). Elas existem para o total bater.</li></ol>`],
+  ...(D.modelo_sql ? [["Registros: o que não foi ligado/publicado e por quê", `
+    <p class="nota">Nada some sem registro: relação não publicada, coluna fora da Gold, herança impossível e aviso de modelo aparecem aqui com o motivo.</p>
+    ${(D.herancas || []).length ? `<h3>Herança de dimensões do fato pai</h3><table><caption>Heranças fato filho</caption><tr><th scope="col">Filho → pai</th><th scope="col">Herdado</th><th scope="col">Sem pai / chave nula</th></tr>
+    ${D.herancas.map(h => `<tr><td>${esc(h.fato_filho)}.${esc(h.coluna_filho)} → ${esc(h.fato_pai)}</td><td>${h.dimensoes_herdadas.length ? h.dimensoes_herdadas.map(x => esc(x.dim) + " via " + esc(x.coluna_filho) + (x.ativa ? "" : " (inativa)")).join("; ") : "nada — " + esc(h.motivo || "") + (h.instrucao_manual ? " " + esc(h.instrucao_manual) : "")}${(h.nao_herdadas || []).map(x => "<br>Não herdado: " + esc(x.dim) + " — " + esc(x.motivo)).join("")}</td><td>${fmt(h.linhas_sem_pai || 0)} / ${fmt(h.linhas_chave_nula || 0)}</td></tr>`).join("")}</table>` : ""}
+    ${(D.relacoes_nao_publicadas || []).length ? `<h3>Relações não publicadas</h3><table><caption>Relações não publicadas</caption><tr><th scope="col">De</th><th scope="col">Para</th><th scope="col">Motivo</th></tr>
+    ${D.relacoes_nao_publicadas.map(r => `<tr><td>${esc(r.fato)}.${esc(r.coluna_fato)}</td><td>${esc(r.dim)}.${esc(r.coluna_dim)}</td><td>${esc(r.motivo)}${r.instrucao_manual ? " " + esc(r.instrucao_manual) : ""}</td></tr>`).join("")}</table>` : `<p>Nenhuma relação ficou de fora.</p>`}
+    ${(D.colunas_nao_publicadas || []).length ? `<h3>Colunas duplicadas tratadas</h3><table><caption>Colunas duplicadas</caption><tr><th scope="col">Coluna</th><th scope="col">Publicada?</th><th scope="col">Motivo</th></tr>
+    ${D.colunas_nao_publicadas.map(c => `<tr><td>${esc(c.tabela)}.${esc(c.coluna)}</td><td>${c.publicada ? "sim, registrada" : "não"}</td><td>${esc(c.motivo)}</td></tr>`).join("")}</table>` : ""}
+    ${(D.avisos_modelo || []).map(a => `<div class="dica">⚠ ${esc(a)}</div>`).join("")}
+    ${D.tabelas.flatMap(t => (t.avisos || []).map(a => `<div class="dica">⚠ ${esc(a)}</div>`)).join("")}`]] : []),
 ];
 document.getElementById("pbi").innerHTML = `<p class="nota">Passo a passo com os nomes <b>deste</b> projeto. Marque cada passo quando terminar: fica salvo neste navegador.</p>` +
   passos.map(([titulo, corpo], i) => {

@@ -356,6 +356,7 @@ def main() -> None:
         print(f"   Excel governanca/rastreabilidade: {governanca['xlsx'].name} em {report_dir}")
         modelo_html = f"{args.banco}_{'guia_modelagem' if gold_info.get('modelo_analitico') == 'relacional' else 'star_schema'}.html"
         print(f"   Modelagem: {modelo_html}; Dicionario: {dic_paths['html'].name}")
+        print(f"   Hierarquias/seguranca: {relatorios['hierarquias_seguranca'].name} em {report_dir}")
         print(f"   Painel web: {painel_sql}; indice geral: {indice_paineis}")
         print(f"   Manifesto: {arqs_ctrl['manifesto']}; Auditoria: {arqs_ctrl['reconciliacao']}")
     except Exception as erro:
