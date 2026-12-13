@@ -961,10 +961,18 @@ bancos:
 # perfilamento é hipótese (status: sugerida não é aplicado). Tipos e exemplos
 # em docs/regras_erros_governanca.md.
 #
-# FONTES para o relatório completo (mesmo motor da esteira de planilhas).
+# FONTES para o relatório completo + modelo dimensional publicado
+# (mesmo motor da esteira de planilhas; modelo em <saida>/modelo/*.parquet
+# com _manifesto.json — o HTML/DAX descreve esses arquivos de verdade).
 # PostgreSQL, MySQL, SQLite, MongoDB e Databricks entram pelo mesmo caminho:
 #   python -m motor.relatorio_fonte --fonte minha_fonte
 # Credencial NUNCA aqui: só o nome da variável de ambiente (valor no .env).
+# Papel é declarado (FATO/DIM/TABELA), nunca adivinhado pelo tamanho.
+# FK com nome diferente da chave da dimensão e chave composta ligam por
+# 'relacionamentos' (mesmo formato da esteira SQL). No FATO, 'dimensoes'
+# lista as tabelas DIM que ele usa e 'medidas' declara as oficiais
+# (medida sobre atributo de dimensão é proibida e registrada).
+# 'limite_linhas' (fonte e/ou tabela) funciona e avisa truncamento.
 # Descomente e ajuste um exemplo:
 #
 # fontes:
@@ -974,9 +982,18 @@ bancos:
 #     schema: public
 #     descricao: "Vendas da loja (PostgreSQL)"
 #     tabelas:
-#       vendas:   {papel: FATO, chave: id_venda, coluna_data: data_venda, obrigatorias: [id_venda, valor_bruto]}
+#       vendas:
+#         papel: FATO
+#         chave: id_venda
+#         coluna_data: data_venda
+#         obrigatorias: [id_venda, valor_bruto]
+#         dimensoes: [clientes, produtos]
+#         medidas: {receita: {soma: valor_bruto, formato: moeda}}
 #       clientes: {papel: DIM, chave: id_cliente}
 #       produtos: {papel: DIM, chave: id_produto}
+#     # só precisa declarar quando a FK tem nome diferente da chave:
+#     relacionamentos:
+#       - {tabela_origem: vendas, coluna_origem: cliente_cod, tabela_destino: clientes, coluna_destino: id_cliente}
 #     privacidade: {mascarar: [nome_cliente, email]}
 #   loja_mysql:
 #     tipo: mysql

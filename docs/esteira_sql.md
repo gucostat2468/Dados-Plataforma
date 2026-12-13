@@ -188,14 +188,37 @@ Como configurar, em linguagem simples:
 2. Em `config/bancos.yaml`, na seção `fontes`, declare `tipo`
    (`postgresql`, `mysql`, `sqlite`, `mongodb` ou `databricks`),
    `conexao_env` com o nome da variável, e as `tabelas` com papel
-   (`FATO`/`DIM`), `chave` e `coluna_data`. Exemplos de todas as fontes
-   estão comentados no próprio arquivo.
-3. Opcional: `analise.destaques/fluxo/qualidade/decisao` e
+   (`FATO`/`DIM`/`TABELA`), `chave` (simples ou lista, se composta) e
+   `coluna_data`. Sem nenhum `FATO` declarado o relatório reprova
+   nomeando o problema — a maior tabela nunca vira fato por tamanho.
+   Exemplos de todas as fontes estão comentados no próprio arquivo.
+3. Ligações: a dimensão liga pela chave com o mesmo nome no fato ou
+   por `relacionamentos` declarados na fonte (mesmo formato da esteira
+   SQL: `tabela_origem`, `coluna_origem`, `tabela_destino`,
+   `coluna_destino`; coluna pode ser lista para chave composta). É
+   assim que FK com nome diferente (ex.: `produto_cod` → `produto_id`)
+   e papel (vendedor/gerente na mesma dimensão) ligam. O que não liga
+   fica registrado com motivo no manifesto e nas validações.
+   No fato, `dimensoes: [clientes, produtos]` declara quais dimensões
+   ele usa e `medidas: {receita: {soma: valor_bruto}}` declara as
+   medidas oficiais — medida sobre atributo de dimensão é proibida
+   (somaria o valor repetido por linha do fato) e fica registrada.
+   `limite_linhas` na fonte e/ou na tabela funciona (vale o menor) e
+   o truncamento é avisado como amostra, nunca como base completa.
+4. Opcional: `analise.destaques/fluxo/qualidade/decisao` e
    `privacidade.mascarar` funcionam igual ao projeto de planilha;
    colunas de nome/e-mail/CPF/telefone são mascaradas automaticamente.
-4. Rode o comando. Saem `<fonte>_relatorio_completo.xlsx` e
-   `<fonte>_relatorio_erros.xlsx`, com linhagem (fonte, banco, schema,
-   tabela, linhas lidas) sem nenhuma credencial.
+5. Rode o comando. Saem `<fonte>_relatorio_completo.xlsx`,
+   `<fonte>_relatorio_erros.xlsx`, governança/devolução/regras
+   sugeridas e o **modelo dimensional publicado** em `modelo/`
+   (um Parquet por fato/dimensão/calendário, com SK, membro -1
+   "Não informado" e `modelo/_manifesto.json` listando tabelas,
+   relacionamentos publicados e não publicados com motivo, tabelas
+   soltas `TABELA` e conflitos de dimensão contados). O HTML de star
+   schema e o DAX descrevem exatamente esses Parquets — importe a
+   pasta `modelo/` no Power BI seguindo o passo a passo do HTML.
+   Linhagem (fonte, banco, schema, tabela, linhas lidas) vai sem
+   nenhuma credencial.
 
 A leitura é somente leitura (`SELECT`/`find` nas tabelas declaradas;
 consulta declarada precisa começar com SELECT/WITH). Use um usuário de
