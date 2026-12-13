@@ -72,9 +72,15 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
     camadas_mapa = []
     rels_cfg = projeto.get("relatorios") or {}
 
+    problemas_garantia = []
     for nr, r_cfg in rels_cfg.items():
         arq_src = pasta_p_gold / f"{nr}.json"
         if not arq_src.exists():
+            # relatório declarado sumindo do painel em silêncio era
+            # entrega errada: reprova nomeando o relatório
+            problemas_garantia.append(
+                f"painel web: relatório declarado {nr!r} sem dados "
+                f"publicados ({arq_src.name} não existe na Gold)")
             continue
         copiar_atomico(arq_src, pasta_dados / f"{nr}.json")
         raw = json.loads(arq_src.read_text(encoding="utf-8"))
@@ -173,6 +179,24 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
         if orfao.name not in referenciados:
             orfao.unlink(missing_ok=True)
     _embutir_dados(pasta_dest, manifesto)
+    # TRAVA DE GARANTIA DO PAINEL: manifesto/dados íntegros e todo
+    # arquivo que o manifesto promete existindo na pasta entregue.
+    from motor_lake.garantia_entregas import (ErroGarantiaEntrega,
+                                              conferir_arquivo_prometido,
+                                              conferir_texto_entregue)
+    problemas_garantia += conferir_texto_entregue(
+        pasta_dest / "manifesto.json", "painel web")
+    problemas_garantia += conferir_arquivo_prometido(
+        pasta_dest / "index.html", "painel web")
+    if star_rel:
+        problemas_garantia += conferir_arquivo_prometido(
+            pasta_dest / star_rel, "painel web (star schema)")
+    for rel in manifesto["relatorios"]:
+        problemas_garantia += conferir_texto_entregue(
+            pasta_dest / rel["arquivo"], "painel web")
+    if problemas_garantia:
+        raise ErroGarantiaEntrega(problemas_garantia,
+                                  f"painel do projeto {nome!r}")
     return pasta_dest / "index.html"
 
 

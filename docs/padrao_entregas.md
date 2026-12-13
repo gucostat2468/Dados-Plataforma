@@ -47,6 +47,16 @@ O HTML SQL segue o mesmo padrao de uso do HTML de arquivos: se houver estrela, t
 - Entregas sinteticas seguem a mesma organizacao e apresentacao, mas identificam sua natureza ficticia, o mecanismo usado no teste e as limitacoes de compatibilidade ou escala.
 - Uma origem real nunca e alterada pela analise. A captura SQL usa acesso de leitura; escrita e transformacao ocorrem em destino analitico separado.
 
+## Trava de garantia das entregas (nenhuma entrega errada em silencio)
+
+Antes de publicar, em todas as esteiras (arquivos, SQL e fontes) e em qualquer projeto, atual ou futuro, a trava transversal (`motor_lake/garantia_entregas.py`) confere as entregas contra o modelo publicado daquela esteira. Divergencia reprova a publicacao antes da troca e a entrega anterior fica intacta; falha de relatorio completo, erros/governanca, guia ou star schema nao e mais "aviso" com publicacao mesmo assim.
+
+- Dicionario DAX auditado em producao: toda medida oficial referencia tabela/coluna existente no publicado, a agregacao oficial respeita a declarada (somar medida declarada media/distintos/minimo/maximo/percentual reprova), formato presente e reconhecido, time intelligence so com calendario ligado ao fato, USERELATIONSHIP so sobre relacionamento existente, oficial x sugestao rotulado e contagens batendo; a escrita do dicionario rele o artefato e confere que sugestao nao vazou para o `.dax` oficial.
+- Arquivo prometido existe e nao esta vazio, incluindo arquivo citado dentro do guia/HTML (a promessa `_dicionario_dax.md`/`_medidas.dax` "na mesma pasta" sem os arquivos reprova).
+- Planilha abre, nenhuma aba vazia, grafico com titulo (no grafico ou na celula do bloco) e pelo menos uma serie com rotulo de dados visivel.
+- HTML/JSON integros, painel com linhas/medidas iguais as do relatorio publicado, Parquet do modelo com as linhas do publicado, governanca reconciliando recebidas/aproveitadas e ML declarado com baseline e backtest/teste declarados na aba.
+- Aprovada, a rodada publica `_garantia_entregas.json` junto das entregas: o que foi conferido por entrega e a lacuna declarada do que nao e automatizavel (ex.: colar o DAX no Power BI Desktop, leitura de negocio, desenho final na tela do celular), com o motivo. Lacuna nunca e fingida como conferencia.
+
 ## Organizacao de uma execucao sintetica
 
 Os exemplos de teste ficam em `testes_sinteticos/<projeto>/`, espelhando as camadas e os artefatos do projeto real. Para SQL, uma simulacao em SQLite pode testar regras e agregacoes locais, mas nao substitui uma execucao integral em PostgreSQL nem prova suporte a outro banco. Essa limitacao precisa constar junto aos resultados.
