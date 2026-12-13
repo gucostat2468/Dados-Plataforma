@@ -4,9 +4,23 @@ MongoDB e Databricks/Spark SQL).
 Cada fonte declarada em ``config/bancos.yaml`` (seção ``fontes``) lê as
 tabelas/coleções/consultas declaradas e entrega o mesmo formato interno:
 ``{nome_tabela: DataFrame}`` + linhagem sem credencial. O relatório completo
-é gerado pelo MESMO motor da esteira de planilhas (ver
+e o modelo dimensional publicado (Parquet em ``modelo/``, com manifesto)
+são gerados reaproveitando o MESMO motor da esteira de planilhas (ver
 ``motor/relatorio_fonte.py``) — fonte nova é configuração + conector, nunca
-um segundo motor de relatório.
+um segundo motor de relatório nem um star schema fingido no HTML.
+
+Contrato de modelagem da fonte (nada é adivinhado):
+- ``papel: FATO|DIM|TABELA`` por tabela; sem nenhum FATO o relatório
+  reprova nomeando o problema (a maior tabela NÃO vira fato);
+- ``chave`` simples ou composta (lista) — composta nunca é truncada;
+- ``relacionamentos`` da fonte no mesmo formato da esteira SQL
+  (``tabela_origem``/``coluna_origem``/``tabela_destino``/
+  ``coluna_destino``, coluna simples ou lista para chave composta):
+  é assim que uma FK com nome diferente da chave da dimensão liga;
+- ``medidas``/``dimensoes`` por tabela FATO funcionam (medida declarada
+  sobre atributo de dimensão é proibida como oficial e registrada);
+- ``limite_linhas`` da fonte e/ou da tabela funciona de verdade
+  (vale o menor dos dois) e o truncamento é avisado na linhagem.
 
 Segurança:
 - credencial só por variável de ambiente (``conexao_env``); URL, senha ou
@@ -275,9 +289,16 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
                      "descricao", "objetivo_analise", "perguntas_negocio",
                      "tabelas", "privacidade", "analise", "ml", "regras",
                      "responsavel", "limite_linhas", "timeout_segundos",
-                     "relatorios", "dimensoes", "qualidade"}
+                     "relatorios", "qualidade", "relacionamentos"}
+    if "dimensoes" in cfg:
+        # era aceita e ignorada: reprova claro dizendo onde declarar
+        problemas.append(
+            f"{base}.dimensoes: não existe 'dimensoes' no nível da fonte; "
+            "declare as dimensões do modelo em tabelas.<fato>.dimensoes "
+            "(nomes das tabelas DIM) e as colunas de agrupamento do "
+            "relatório em analise.dimensoes")
     for chave in cfg:
-        if chave not in _CHAVES_FONTE:
+        if chave not in _CHAVES_FONTE and chave != "dimensoes":
             problemas.append(
                 f"{base}.{chave}: chave desconhecida na fonte (typo? "
                 "como está, seria ignorada em silêncio)")
@@ -342,7 +363,8 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
         _CHAVES_TABELA = {"nome", "papel", "chave", "coluna_data", "colunas",
                           "consulta", "tabelas_permitidas", "schema",
                           "colecao", "filtro", "obrigatorias", "regras",
-                          "analise", "descricao", "limite_linhas"}
+                          "analise", "descricao", "limite_linhas",
+                          "medidas", "dimensoes"}
         for chave_regra in regra:
             if chave_regra not in _CHAVES_TABELA:
                 problemas.append(
@@ -375,6 +397,122 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
         papel = str(regra.get("papel") or "").upper()
         if papel and papel not in {"FATO", "DIM", "TABELA"}:
             problemas.append(f"{base}.tabelas.{nome_tabela}.papel: use FATO, DIM ou TABELA")
+        limite_tab = regra.get("limite_linhas")
+        if limite_tab is not None and (
+                not isinstance(limite_tab, int) or isinstance(limite_tab, bool)
+                or limite_tab <= 0 or limite_tab > 10_000_000):
+            problemas.append(
+                f"{base}.tabelas.{nome_tabela}.limite_linhas: inteiro positivo "
+                f"até 10000000 (veio {limite_tab!r})")
+        chave_tab = regra.get("chave")
+        if chave_tab is not None and not (
+                isinstance(chave_tab, str) and chave_tab.strip()
+                or isinstance(chave_tab, list) and chave_tab
+                and all(isinstance(c, str) and c.strip() for c in chave_tab)):
+            problemas.append(
+                f"{base}.tabelas.{nome_tabela}.chave: nome de coluna ou lista "
+                f"de colunas (chave composta) (veio {chave_tab!r})")
+        medidas_tab = regra.get("medidas")
+        if medidas_tab is not None:
+            if papel and papel != "FATO":
+                problemas.append(
+                    f"{base}.tabelas.{nome_tabela}.medidas: medida mora no FATO; "
+                    f"esta tabela é {papel} (somar atributo de dimensão repete "
+                    "o valor por linha do fato)")
+            if not isinstance(medidas_tab, dict) or not medidas_tab:
+                problemas.append(
+                    f"{base}.tabelas.{nome_tabela}.medidas: mapa "
+                    "{nome: {soma|media|minimo|maximo|contagem: coluna}}")
+            else:
+                for nome_med, definicao in medidas_tab.items():
+                    caminho_med = f"{base}.tabelas.{nome_tabela}.medidas.{nome_med}"
+                    if isinstance(definicao, str) and definicao.strip():
+                        continue  # atalho: nome: coluna = soma da coluna
+                    if not isinstance(definicao, dict):
+                        problemas.append(
+                            f"{caminho_med}: use {{soma|media|minimo|maximo|"
+                            "contagem: coluna} ou o nome da coluna")
+                        continue
+                    ops = [op for op in ("soma", "media", "minimo", "maximo",
+                                         "contagem") if op in definicao]
+                    extras = set(definicao) - {"soma", "media", "minimo",
+                                               "maximo", "contagem", "formato"}
+                    if len(ops) != 1 or extras:
+                        problemas.append(
+                            f"{caminho_med}: exatamente uma operação "
+                            "(soma/media/minimo/maximo/contagem) e, se quiser, "
+                            f"'formato' (veio {sorted(definicao)})")
+                    elif ops[0] != "contagem" and not (
+                            isinstance(definicao[ops[0]], str)
+                            and definicao[ops[0]].strip()):
+                        problemas.append(
+                            f"{caminho_med}.{ops[0]}: nome da coluna do fato")
+        dimensoes_tab = regra.get("dimensoes")
+        if dimensoes_tab is not None:
+            if papel and papel != "FATO":
+                problemas.append(
+                    f"{base}.tabelas.{nome_tabela}.dimensoes: só tabela FATO "
+                    "declara as dimensões que usa")
+            if not isinstance(dimensoes_tab, list) or not dimensoes_tab or not all(
+                    isinstance(d, str) and d.strip() for d in dimensoes_tab):
+                problemas.append(
+                    f"{base}.tabelas.{nome_tabela}.dimensoes: lista com os "
+                    "nomes das tabelas DIM que este fato usa (coluna de "
+                    "agrupamento do relatório vai em analise.dimensoes)")
+    declaradas = tabelas_declaradas(cfg)
+    for nome_tabela, regra in declaradas.items():
+        for dim in regra.get("dimensoes") or []:
+            if dim not in declaradas:
+                problemas.append(
+                    f"{base}.tabelas.{nome_tabela}.dimensoes: dimensão "
+                    f"{dim!r} não é uma tabela declarada da fonte")
+            elif str(declaradas[dim].get("papel") or "").upper() != "DIM":
+                problemas.append(
+                    f"{base}.tabelas.{nome_tabela}.dimensoes: {dim!r} não "
+                    "está declarada com papel DIM")
+    relacionamentos = cfg.get("relacionamentos")
+    if relacionamentos is not None:
+        if not isinstance(relacionamentos, list):
+            problemas.append(
+                f"{base}.relacionamentos: lista de "
+                "{tabela_origem, coluna_origem, tabela_destino, coluna_destino}")
+        else:
+            for i, rel in enumerate(relacionamentos):
+                caminho_rel = f"{base}.relacionamentos[{i}]"
+                if not isinstance(rel, dict):
+                    problemas.append(f"{caminho_rel}: precisa ser um mapa")
+                    continue
+                extras = set(rel) - {"tabela_origem", "coluna_origem",
+                                     "tabela_destino", "coluna_destino"}
+                if extras:
+                    problemas.append(
+                        f"{caminho_rel}: chave(s) desconhecida(s) "
+                        f"{sorted(extras)} (seriam ignoradas)")
+                for campo in ("tabela_origem", "tabela_destino"):
+                    if rel.get(campo) not in declaradas:
+                        problemas.append(
+                            f"{caminho_rel}.{campo}: {rel.get(campo)!r} não "
+                            "é uma tabela declarada da fonte")
+                colunas = {}
+                for campo in ("coluna_origem", "coluna_destino"):
+                    valor = rel.get(campo)
+                    lista = [valor] if isinstance(valor, str) else valor
+                    if not isinstance(lista, list) or not lista or not all(
+                            isinstance(c, str) and c.strip() for c in lista):
+                        problemas.append(
+                            f"{caminho_rel}.{campo}: nome de coluna ou lista "
+                            "de colunas (chave composta, na mesma ordem dos "
+                            "dois lados)")
+                        lista = []
+                    colunas[campo] = lista
+                if colunas["coluna_origem"] and colunas["coluna_destino"] and (
+                        len(colunas["coluna_origem"])
+                        != len(colunas["coluna_destino"])):
+                    problemas.append(
+                        f"{caminho_rel}: coluna_origem tem "
+                        f"{len(colunas['coluna_origem'])} coluna(s) e "
+                        f"coluna_destino tem {len(colunas['coluna_destino'])}; "
+                        "chave composta precisa do mesmo tamanho dos dois lados")
     # regras declarativas anti-adivinhação: validadas antes de ler a fonte
     from motor_lake.qualidade import validar_regras
     tabelas_conhecidas = {str(n): [] for n in tabelas_declaradas(cfg)}
@@ -404,6 +542,29 @@ def tabelas_declaradas(cfg: dict) -> dict[str, dict]:
                 saida[str(item["nome"])] = dict(item)
         elif item:
             saida[str(item)] = {}
+    return saida
+
+
+def relacionamentos_declarados(cfg: dict) -> list[dict]:
+    """Relacionamentos declarados normalizados (colunas sempre listas).
+
+    Mesmo formato da esteira SQL (``config/bancos.yaml``): é a declaração
+    que liga FK com nome diferente da chave da dimensão e chave composta
+    sem truncar. Sem declaração, só liga a chave da DIM com o mesmo nome
+    no fato — o resto é registrado com motivo, nunca some em silêncio.
+    """
+    saida = []
+    for rel in (cfg or {}).get("relacionamentos") or []:
+        if not isinstance(rel, dict):
+            continue
+        def _lista(valor):
+            return [valor] if isinstance(valor, str) else list(valor or [])
+        saida.append({
+            "tabela_origem": rel.get("tabela_origem"),
+            "coluna_origem": _lista(rel.get("coluna_origem")),
+            "tabela_destino": rel.get("tabela_destino"),
+            "coluna_destino": _lista(rel.get("coluna_destino")),
+        })
     return saida
 
 
@@ -722,15 +883,20 @@ def ler_fonte(nome: str, cfg: dict, conector=None) -> tuple[dict[str, pd.DataFra
     tipo = tipo_normalizado(cfg)
     proprio = conector is None
     conector = conector or criar_conector(cfg)
-    limite = cfg.get("limite_linhas")
+    limite_fonte = cfg.get("limite_linhas")
     tabelas, linhagem = {}, []
     try:
         for nome_tabela, regra in tabelas_declaradas(cfg).items():
+            # limite da tabela funciona de verdade (antes era aceito e
+            # ignorado): vale o menor entre o da fonte e o da tabela
+            limites = [int(x) for x in (limite_fonte, regra.get("limite_linhas"))
+                       if x]
+            limite = min(limites) if limites else None
             try:
                 permitidas = set(tabelas_declaradas(cfg)) | {
                     str(x) for x in (regra.get("tabelas_permitidas") or [])}
                 import inspect
-                kwargs = {"limite": int(limite) if limite else None}
+                kwargs = {"limite": limite}
                 if "tabelas_permitidas" in inspect.signature(conector.ler).parameters:
                     kwargs["tabelas_permitidas"] = permitidas
                 df = conector.ler(nome_tabela, regra, **kwargs)
@@ -752,6 +918,7 @@ def ler_fonte(nome: str, cfg: dict, conector=None) -> tuple[dict[str, pd.DataFra
                 "linhas_lidas": int(len(df)),
                 "consulta_declarada": bool(regra.get("consulta")),
                 "colunas_normalizadas": colunas_normalizadas,
+                "limite_linhas": limite,
                 "truncado": bool(getattr(conector, "ultimo_truncado", False)),
                 **({"aviso": f"limite_linhas={limite} atingido: há mais linhas "
                              "na fonte; o relatório cobre só as primeiras "
