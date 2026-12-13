@@ -357,6 +357,16 @@ def gerar_relatorios_analiticos_sql(
             }
 
     modelo = {"dimensoes": dims_cfg, "fatos": fatos_cfg}
+    # segurança/hierarquias/partições declaradas na configuração SQL
+    # atravessam para o HTML do star schema: declarado não some em
+    # silêncio só porque a esteira é a SQL (o HTML declara a
+    # ausência quando nada foi declarado)
+    modelo_sql = projeto_sql.get("modelo") or {}
+    if isinstance(modelo_sql, dict):
+        for chave in ("hierarquias", "drillthrough", "particoes",
+                      "incremental"):
+            if modelo_sql.get(chave):
+                modelo[chave] = modelo_sql[chave]
     # Liga informacao SQL e regras de negocio opcionais ao formato compartilhado pelo relatorio.
     projeto = {
         "descricao": (projeto_sql.get("objetivo_analise") or projeto_sql.get("descricao") or nome)
@@ -365,6 +375,7 @@ def gerar_relatorios_analiticos_sql(
         "perguntas_negocio": projeto_sql.get("perguntas_negocio") or [],
         "tabelas": tabelas_cfg, "modelo": modelo, "relatorios": definicoes_relatorios,
         "analise": projeto_sql.get("analise") or {},
+        "seguranca": projeto_sql.get("seguranca") or {},
         "privacidade": projeto_sql.get("privacidade") or {},
         "ml": projeto_sql.get("ml"),
     }

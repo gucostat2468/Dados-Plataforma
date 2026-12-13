@@ -1136,10 +1136,13 @@ def _ligar_dimensao(fato, nome_fato, rotulo, nd, sk_publicada, mapa,
             columns={sk_dim: sk_publicada,
                      **{parte: mapa[parte] for parte in chave}})
         fato = fato.merge(ref, on=colunas_fato, how="left")
-    tem_chave = fato[colunas_fato].notna().all(axis=1)
-    orfas = int((tem_chave & fato[sk_publicada].isna()).sum())
+    tem_chave = fato[colunas_fato].notna().all(axis=1).to_numpy()
+    orfa = tem_chave & fato[sk_publicada].isna().to_numpy()
     fato[sk_publicada] = fato[sk_publicada].fillna(-1).astype("int64")
-    return fato, orfas
+    # devolve as MÁSCARAS (órfã, chave nula): quem chama conta LINHA
+    # distinta — somar ocorrências por dimensão/papel fazia o
+    # percentual passar de 100% e chave nula caía no -1 sem contar
+    return fato, orfa, ~tem_chave
 
 
 def construir_ponte(nome, ponte, fatos_cfg, dims_cfg, dims, silver):
@@ -1262,13 +1265,26 @@ def construir_fato(nome, f, silver, dims_cfg, dims):
                     "de relatório (expressão sobre o fato), não agregação "
                     "do fato — declare em relatorios.<nome>.medidas")
 
-    orfas, chaves_usadas = 0, []
+    # Órfã conta LINHA distinta do fato, não ocorrência por
+    # dimensão/papel: somar por ligação fazia o percentual passar
+    # de 100% (a mesma linha órfã em loja e produto contava 2x) e
+    # chave NULA caía no membro -1 sem contar — sumia do
+    # percentual em silêncio. chaves_orfas = linhas sem
+    # correspondência em alguma ligação (órfã ou chave nula),
+    # sempre <= linhas do fato; detalhe vai junto.
+    linhas_orfas = np.zeros(len(fato), dtype=bool)
+    linhas_nulas = np.zeros(len(fato), dtype=bool)
+    ocorrencias_orfas = 0
+    chaves_usadas = []
     for rotulo, nd, sk_publicada, mapa in ligacoes:
-        fato, orfas_ligacao = _ligar_dimensao(
+        fato, orfa, nula = _ligar_dimensao(
             fato, nome, rotulo, nd, sk_publicada, mapa,
             dims_cfg, dims, data_col)
-        orfas += orfas_ligacao
+        ocorrencias_orfas += int(orfa.sum())
+        linhas_orfas |= orfa
+        linhas_nulas |= nula
         chaves_usadas += list(mapa.values())
+    orfas = int((linhas_orfas | linhas_nulas).sum())
     # a chave natural sai só DEPOIS de ligar todas as dimensões/papéis
     fica = set(grao) | set(cfg._lista(f.get("degeneradas"))) | set(papeis)
     fato = fato.drop(columns=[c for c in dict.fromkeys(chaves_usadas) if c not in fica])
@@ -1280,8 +1296,11 @@ def construir_fato(nome, f, silver, dims_cfg, dims):
     sks = [sk for _r, _nd, sk, _mapa in ligacoes]
     ordem = list(dict.fromkeys(grao + sks + (["data"] if data_col else []) +
                                [c for c in fato.columns if c not in grao + sks + ["data"]]))
-    return fato[ordem], {"conflitos_no_grao": conflitos, "chaves_orfas": orfas, "agregado": agregar,
-                         "chave_tabela": chave_tabela}
+    return fato[ordem], {"conflitos_no_grao": conflitos, "chaves_orfas": orfas,
+                         "linhas_orfas": int(linhas_orfas.sum()),
+                         "linhas_chave_nula": int(linhas_nulas.sum()),
+                         "ocorrencias_orfas": ocorrencias_orfas,
+                         "agregado": agregar, "chave_tabela": chave_tabela}
 
 
 NOMES_MES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto",
@@ -2023,7 +2042,7 @@ def _duplicadas_df(duplicadas, projeto, sensiveis):
 
 def _garantia_entregas_arquivos(nome, projeto, resultado, tmp, dims_pub,
                                 fatos_pub, calendario, relatorios_pub,
-                                qualidade_ctx):
+                                qualidade_ctx, pontes_pub=None):
     """Trava transversal da esteira de arquivos, antes de publicar.
 
     Nenhuma entrega sai errada em silêncio: falha de relatório completo,
@@ -2040,6 +2059,7 @@ def _garantia_entregas_arquivos(nome, projeto, resultado, tmp, dims_pub,
     from motor_lake.dicionario_dax import montar_catalogo as _catalogo_dax
     from motor_lake.garantia_entregas import (
         auditar_catalogo_dax, conferir_arquivo_prometido,
+        conferir_ponte_papeis,
         conferir_contagens, conferir_planilha, conferir_promessa_dax_no_html,
         conferir_promessas_no_texto, conferir_texto_entregue,
         escrever_manifesto_garantia)
@@ -2093,8 +2113,10 @@ def _garantia_entregas_arquivos(nome, projeto, resultado, tmp, dims_pub,
             problemas += conferir_promessa_dax_no_html(
                 texto, gold, nome, entrega)
     # dicionário DAX auditado contra o modelo publicado desta esteira
+    pontes_pub = pontes_pub or {}
     modelo_publicado = {nm: [str(c) for c in df.columns]
-                        for nm, df in {**dims_pub, **fatos_pub}.items()}
+                        for nm, df in {**dims_pub, **fatos_pub,
+                                       **pontes_pub}.items()}
     if len(calendario):
         modelo_publicado["dim_calendario"] = [str(c) for c in
                                               calendario.columns]
@@ -2116,25 +2138,51 @@ def _garantia_entregas_arquivos(nome, projeto, resultado, tmp, dims_pub,
         for medida, agg in cfg.normalizar_medidas(
                 fcfg.get("medidas")).items():
             agregacoes[(nf, medida)] = agg
+        for entrada in cfg._lista(fcfg.get("papeis_dimensao")):
+            if not isinstance(entrada, dict):
+                continue
+            nd, papel = entrada.get("dimensao"), entrada.get("papel")
+            if nd in dims_pub and papel:
+                relacoes.append((nf, nd))
+                sk = str(dims_pub[nd].columns[0])
+                relacoes_colunas.append(((nd, sk),
+                                         (nf, f"{sk}_{papel}")))
+    pontes_cfg = (projeto.get("modelo") or {}).get("pontes") or {}
+    for np_, pcfg in pontes_cfg.items():
+        pcfg = pcfg if isinstance(pcfg, dict) else {}
+        nf_p, nd_p = pcfg.get("fato"), pcfg.get("dimensao")
+        if np_ in pontes_pub and nf_p in fatos_pub \
+                and nd_p in dims_pub:
+            relacoes += [(nf_p, np_), (np_, nd_p)]
+            grao_p = cfg._lista(
+                (fatos_cfg.get(nf_p) or {}).get("grao"))
+            for g in grao_p:
+                relacoes_colunas.append(((nf_p, g), (np_, g)))
+            sk_p = str(dims_pub[nd_p].columns[0])
+            relacoes_colunas.append(((nd_p, sk_p), (np_, sk_p)))
     try:
         catalogo = _catalogo_dax(nome, projeto, dims_pub, fatos_pub,
-                                 calendario)
+                                 calendario, pontes=pontes_pub)
         problemas += auditar_catalogo_dax(
             catalogo, modelo_publicado, relacoes=relacoes,
             agregacoes_declaradas=agregacoes,
             relacoes_colunas=relacoes_colunas)
+        problemas += conferir_ponte_papeis(catalogo, projeto,
+                                           modelo_publicado)
         entregas["dicionario_dax"]["checagens"] += [
             "toda medida oficial referencia tabela/coluna publicada",
             "agregação oficial respeita a declarada",
             "time intelligence só com calendário ligado ao fato",
-            "oficial × sugestão rotulado e contagens batendo"]
+            "oficial × sugestão rotulado e contagens batendo",
+            "ponte M:N/papel de dimensão declarado tem medida "
+            "oficial (peso/USERELATIONSHIP) no catálogo"]
     except Exception as erro:  # noqa: BLE001 - auditoria que quebra reprova
         problemas.append(f"dicionário DAX: auditoria não rodou "
                          f"({type(erro).__name__}: {erro})")
     # Parquet publicado com as linhas do modelo em memória
     try:
         import pyarrow.parquet as _pq
-        for nm, df in {**dims_pub, **fatos_pub,
+        for nm, df in {**dims_pub, **fatos_pub, **pontes_pub,
                        **({"dim_calendario": calendario}
                           if len(calendario) else {})}.items():
             arquivo = gold / "modelo" / f"{nm}.parquet"
@@ -2583,8 +2631,10 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
         limite_orfas = float(f.get("limite_orfas_pct", 0))
         pct_orfas = round(100 * info["chaves_orfas"] / len(fatos[nf]), 2) if len(fatos[nf]) else 0.0
         resultado["validacoes"].append(
-            (f"gold: {nf} com chave sem correspondência na dimensão"
-             + (f" (limite {limite_orfas:g}%; achado {pct_orfas:g}%)" if limite_orfas else ""),
+            (f"gold: {nf} com linha sem correspondência na dimensão "
+             f"(órfã ou chave nula; {info.get('linhas_orfas', 0)} órfã(s), "
+             f"{info.get('linhas_chave_nula', 0)} com chave nula)"
+             + (f" (limite {limite_orfas:g}%; achado {pct_orfas:g}% das linhas)" if limite_orfas else ""),
              info["chaves_orfas"], pct_orfas <= limite_orfas if limite_orfas else info["chaves_orfas"] == 0))
         if f.get("data"):
             sem_data = int(fatos[nf]["data"].isna().sum())
@@ -2707,7 +2757,7 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
                 info_particoes[nm] = info
         if info_particoes:
             resultado["particoes"] = info_particoes
-        escrever_livro_modelo(dims_pub, fatos_pub, calendario, projeto, tmp / "gold" / f"{nome}_modelo.xlsx")
+        escrever_livro_modelo(dims_pub, fatos_pub, calendario, projeto, tmp / "gold" / f"{nome}_modelo.xlsx", pontes=pontes_pub)
         # relatórios: UM Excel (índice + uma aba cada) e os JSON que o painel web lê
         relatorios = {nr: (ordenar_relatorio(df, projeto["relatorios"][nr], f), f) for nr, (df, f) in relatorios.items()}
         relatorios_pub = {nr: (mascarar_tabelas({"_": df}, sensiveis)["_"], f)
@@ -2731,7 +2781,8 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
                 "nome": nome, "projeto": projeto, "resultado": resultado, "silver": silver_pub,
                 "quarentenas": quarentenas_pub, "duplicadas": duplicadas_pub, "erros_detalhados": erros_detalhados,
                 "qualidade": qualidade, "de_paras": de_paras, "dims": dims_pub,
-                "fatos": fatos_pub, "calendario": calendario, "relatorios": relatorios_pub},
+                "fatos": fatos_pub, "pontes": pontes_pub,
+                "calendario": calendario, "relatorios": relatorios_pub},
                 tmp / "gold" / f"{nome}_relatorio_completo.xlsx")
         except Exception as erro:  # noqa: BLE001 - o relat?rio nunca derruba a publica??o dos dados
             resultado["aviso_relatorio_completo"] = f"{type(erro).__name__}: {erro}"
@@ -2763,7 +2814,7 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
         # Como o relatório completo, é um extra: se falhar, os dados (já validados) são publicados assim mesmo
         try:
             gerar_guia(nome, projeto, dims_pub, fatos_pub, calendario, relatorios_pub, raiz / GOLD / nome,
-                       tmp / "gold" / f"{nome}_guia_power_bi.md")
+                       tmp / "gold" / f"{nome}_guia_power_bi.md", pontes=pontes_pub)
         except Exception as erro:   # noqa: BLE001 - o guia nunca derruba a publicação dos dados
             resultado["aviso_guia_power_bi"] = f"{type(erro).__name__}: {erro}"
         (tmp / "gold" / "_painel").mkdir(parents=True, exist_ok=True)
@@ -2775,7 +2826,7 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
         # antes da troca e a entrega anterior fica intacta.
         problemas_garantia = _garantia_entregas_arquivos(
             nome, projeto, resultado, tmp, dims_pub, fatos_pub, calendario,
-            relatorios_pub, qualidade_ctx)
+            relatorios_pub, qualidade_ctx, pontes_pub=pontes_pub)
         if problemas_garantia:
             apagar_pasta(tmp)
             from motor_lake.garantia_entregas import ErroGarantiaEntrega
