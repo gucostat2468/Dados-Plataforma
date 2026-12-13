@@ -792,23 +792,139 @@ def _nome_sk(dim):
 
 
 def construir_dimensao(nome, d, silver):
+    """Dimensão publicada: uma linha por chave (ou por versão, no
+    SCD tipo 2) + membro -1 "Não informado".
+
+    Atributo que muda para a mesma chave (cliente que mudou de
+    cidade) NUNCA resolve calado:
+    - scd {tipo: 2, vigencia_de: coluna}: cada versão vira linha com
+      vigencia_de/vigencia_ate/vigente e sk próprio; o fato liga na
+      versão vigente na data dele (histórico preservado).
+    - scd {tipo: 1}: fica o valor mais recente (por vigencia_de, se
+      declarada; senão a última ocorrência na fonte) e o histórico é
+      reatribuído de propósito, declarado.
+    - sem scd: fica o mais frequente SÓ como valor provisório e o
+      conflito é devolvido contado para a validação da rodada
+      reprovar a publicação até declarar tipo 1 ou tipo 2.
+    Devolve (dim, info) com conflitos/tipo_scd/versoes contados.
+    """
     chave = cfg._lista(d["chave"])
     # atributo igual à chave é declaração natural (dim_regiao: chave
     # regiao, atributos [regiao]): coluna duplicada derrubava o groupby
     # com ValueError cru
     atributos = [a for a in dict.fromkeys(cfg._lista(d.get("atributos")))
                  if a not in chave]
-    base = silver[d["tabela"]][chave + atributos].dropna(subset=chave)
+    scd = d.get("scd") if isinstance(d.get("scd"), dict) else {}
+    tipo_scd = scd.get("tipo")
+    if tipo_scd not in (None, 1, 2):
+        raise ValueError(
+            f"dimensão '{nome}': scd.tipo {tipo_scd!r} não suportado "
+            "(use 1 para sobrescrever ou 2 para versões com vigência)")
+    vig_de, vig_ate = scd.get("vigencia_de"), scd.get("vigencia_ate")
+    extras = [c for c in (vig_de, vig_ate)
+              if c and c not in chave + atributos]
+    fonte = silver[d["tabela"]]
+    faltando = [c for c in chave + atributos + extras
+                if c not in fonte.columns]
+    if faltando:
+        raise ValueError(
+            f"dimensão '{nome}': coluna(s) {faltando} não existe(m) "
+            f"na tabela '{d['tabela']}'")
+    base = fonte[chave + atributos + extras].dropna(
+        subset=chave).copy()
+    base["_ordem"] = np.arange(len(base))
     grupos = base.groupby(chave, dropna=False, sort=True)
-    dim = grupos.size().reset_index()[chave]
-    conflitos = 0
-    for a in atributos:
-        # valor mais frequente do atributo para cada chave (empate: o menor, para ser reproduzível)
-        contagem = base.dropna(subset=[a]).groupby(chave + [a]).size().reset_index(name="_n")
-        moda = contagem.sort_values(chave + ["_n", a], ascending=[True] * len(chave) + [False, True])
-        dim = dim.merge(moda.drop_duplicates(chave)[chave + [a]], on=chave, how="left")
-        conflitos += int((grupos[a].nunique(dropna=True) > 1).sum())
+    conflitos_atributo = sum(
+        int((grupos[a].nunique(dropna=True) > 1).sum())
+        for a in atributos)
+    if tipo_scd == 2:
+        if not vig_de:
+            raise ValueError(
+                f"dimensão '{nome}': SCD tipo 2 pede vigencia_de "
+                "(coluna de data em que cada versão passou a valer)")
+        base["vigencia_de"] = pd.to_datetime(
+            base[vig_de], errors="coerce").dt.normalize()
+        sem_data = int(base["vigencia_de"].isna().sum())
+        if sem_data:
+            raise ValueError(
+                f"dimensão '{nome}': {sem_data} linha(s) sem "
+                f"'{vig_de}' válido — versão sem data de vigência "
+                "não tem como ser escolhida pelo fato; corrija a "
+                "fonte ou declare scd tipo 1")
+        if vig_ate:
+            base["_ate_fonte"] = pd.to_datetime(
+                base[vig_ate], errors="coerce").dt.normalize()
+        cols_versao = chave + atributos + ["vigencia_de"] + \
+            (["_ate_fonte"] if vig_ate else [])
+        versoes = base[cols_versao].drop_duplicates()
+        # mesma chave, mesma vigência, atributos diferentes: não há
+        # regra declarada que decida — erro nomeado, nunca moda
+        por_vigencia = versoes.groupby(
+            chave + ["vigencia_de"], dropna=False).size()
+        ambiguas = int((por_vigencia > 1).sum())
+        if ambiguas:
+            raise ValueError(
+                f"dimensão '{nome}': {ambiguas} chave(s) com "
+                "atributos diferentes valendo desde a mesma data "
+                f"('{vig_de}') — corrija a fonte; o motor não "
+                "escolhe versão por moda")
+        versoes = versoes.sort_values(
+            chave + ["vigencia_de"]).reset_index(drop=True)
+        # versões consecutivas idênticas colapsam na mais antiga
+        if atributos:
+            anterior = versoes.groupby(chave, dropna=False)[
+                atributos].shift(1)
+            mudou = versoes[atributos].ne(anterior).any(axis=1)
+            versoes = versoes[mudou].reset_index(drop=True)
+        seguinte = versoes.groupby(chave, dropna=False)[
+            "vigencia_de"].shift(-1)
+        if vig_ate:
+            versoes["vigencia_ate"] = versoes["_ate_fonte"]
+            invalida = versoes["vigencia_ate"].notna() & (
+                versoes["vigencia_ate"] < versoes["vigencia_de"])
+            if bool(invalida.any()):
+                raise ValueError(
+                    f"dimensão '{nome}': {int(invalida.sum())} "
+                    "versão(ões) com vigencia_ate antes de "
+                    "vigencia_de — corrija a fonte")
+            versoes["vigente"] = versoes["vigencia_ate"].isna()
+            versoes = versoes.drop(columns=["_ate_fonte"])
+        else:
+            versoes["vigencia_ate"] = seguinte - pd.Timedelta(days=1)
+            versoes["vigente"] = seguinte.isna()
+        dim = versoes[chave + atributos
+                      + ["vigencia_de", "vigencia_ate", "vigente"]]
+        conflitos = int((dim.groupby(chave, dropna=False).size()
+                         > 1).sum())
+    else:
+        dim = grupos.size().reset_index()[chave]
+        for a in atributos:
+            if tipo_scd == 1:
+                # sobrescreve pelo mais recente: vigencia_de
+                # declarada manda; sem ela, a última ocorrência
+                ordenada = base.dropna(subset=[a]).copy()
+                if vig_de:
+                    ordenada["_vig"] = pd.to_datetime(
+                        ordenada[vig_de], errors="coerce")
+                    ordenada = ordenada.sort_values(
+                        ["_vig", "_ordem"], na_position="first")
+                else:
+                    ordenada = ordenada.sort_values("_ordem")
+                escolhida = ordenada.drop_duplicates(
+                    chave, keep="last")[chave + [a]]
+            else:
+                # provisório até declarar SCD: mais frequente
+                # (empate: o menor, reproduzível); a rodada reprova
+                contagem = base.dropna(subset=[a]).groupby(
+                    chave + [a]).size().reset_index(name="_n")
+                moda = contagem.sort_values(
+                    chave + ["_n", a],
+                    ascending=[True] * len(chave) + [False, True])
+                escolhida = moda.drop_duplicates(chave)[chave + [a]]
+            dim = dim.merge(escolhida, on=chave, how="left")
+        conflitos = conflitos_atributo
     sk = _nome_sk(nome)
+    dim = dim.reset_index(drop=True)
     dim.insert(0, sk, np.arange(1, len(dim) + 1))
     # membro "Não informado": recebe as linhas do fato cuja chave veio vazia
     # texto recebe "Não informado"; número e data ficam vazios (senão a coluna mistura tipos)
@@ -823,15 +939,26 @@ def construir_dimensao(nome, d, silver):
             mascara_ni &= False
     dim = dim[~mascara_ni]
     tipos = base.dtypes
-    desconhecido = {sk: -1, **{c: (NAO_INFORMADO if tipos[c] == object else None) for c in chave + atributos}}
+    desconhecido = {sk: -1, **{c: (NAO_INFORMADO if tipos[c] == object else None)
+                               for c in chave + atributos}}
+    if tipo_scd == 2:
+        # -1 vigente: filtrar vigente=true não pode apagar a órfã
+        desconhecido.update({"vigencia_de": None,
+                             "vigencia_ate": None, "vigente": True})
     tipos_originais = dim.dtypes
-    dim = pd.concat([pd.DataFrame([desconhecido]), dim], ignore_index=True)
+    dim = pd.concat([pd.DataFrame([desconhecido]), dim],
+                    ignore_index=True)
     for coluna in chave + atributos:
         if tipos_originais[coluna] != object:
             dim[coluna] = dim[coluna].astype(tipos_originais[coluna])
+    if tipo_scd == 2:
+        for coluna in ("vigencia_de", "vigencia_ate"):
+            dim[coluna] = pd.to_datetime(dim[coluna])
+        dim["vigente"] = dim["vigente"].fillna(True).astype(bool)
     dim[sk] = dim[sk].astype("int64")
-    return dim, conflitos
-
+    info = {"conflitos": int(conflitos), "tipo_scd": tipo_scd,
+            "versoes": int(len(dim) - 1)}
+    return dim, info
 
 def enriquecer_dimensao(dim, e, silver):
     """
@@ -881,6 +1008,191 @@ def enriquecer_dimensao(dim, e, silver):
     return base.drop(columns=chaves_ref), relatorio, int(preenchida.sum())
 
 
+def _ligacoes_fato(nome_fato, f, dims_cfg):
+    """Ligações fato→dimensão: comum + papel (role-playing).
+
+    Devolve [(rotulo, dimensao, sk_publicada, mapa)] com mapa
+    {coluna_da_chave_da_dimensao: coluna_no_fato}. Papel gera
+    sk_<dimensao>_<papel> (sk_cidade_origem/sk_cidade_destino):
+    a mesma dimensão entra duas vezes sem erro cru nem sk repetida.
+    Duplicidade e mesma coluna em duas ligações são erro NOMEADO
+    aqui também (defesa se a validação de configuração for pulada).
+    """
+    ligacoes = []
+    declaradas = cfg._lista(f.get("dimensoes"))
+    if len(declaradas) != len(set(map(str, declaradas))):
+        raise ValueError(
+            f"fato '{nome_fato}': dimensão repetida em dimensoes "
+            f"{declaradas!r} — dois papéis da mesma dimensão se "
+            "declaram em papeis_dimensao: [{dimensao, papel, coluna}]")
+    for nd in declaradas:
+        if nd not in dims_cfg:
+            raise ValueError(
+                f"fato '{nome_fato}': dimensão '{nd}' não declarada "
+                "(fato ligado direto em outro fato não é suportado; "
+                "M:N se declara em modelo.pontes)")
+        chave = cfg._lista(dims_cfg[nd]["chave"])
+        ligacoes.append((str(nd), nd, _nome_sk(nd),
+                         {parte: parte for parte in chave}))
+    for entrada in cfg._lista(f.get("papeis_dimensao")):
+        if not isinstance(entrada, dict) \
+                or not entrada.get("dimensao") \
+                or not entrada.get("papel"):
+            raise ValueError(
+                f"fato '{nome_fato}': papeis_dimensao pede "
+                "{dimensao, papel, coluna} por papel")
+        nd, papel = entrada["dimensao"], entrada["papel"]
+        if nd not in dims_cfg:
+            raise ValueError(
+                f"fato '{nome_fato}': papel '{papel}' aponta para "
+                f"dimensão '{nd}' não declarada")
+        chave = cfg._lista(dims_cfg[nd]["chave"])
+        if isinstance(entrada.get("colunas"), dict):
+            mapa = dict(entrada["colunas"])
+            if set(mapa) != set(chave):
+                raise ValueError(
+                    f"fato '{nome_fato}': papel '{papel}' de '{nd}' "
+                    f"precisa mapear toda a chave {chave!r} em "
+                    "colunas")
+        elif entrada.get("coluna"):
+            if len(chave) != 1:
+                raise ValueError(
+                    f"fato '{nome_fato}': papel '{papel}' de '{nd}' "
+                    f"tem chave composta {chave!r}; use colunas: "
+                    "{chave_da_dimensao: coluna_do_fato}")
+            mapa = {chave[0]: entrada["coluna"]}
+        else:
+            raise ValueError(
+                f"fato '{nome_fato}': papel '{papel}' de '{nd}' "
+                "precisa declarar coluna (ou colunas, chave "
+                "composta) do fato")
+        ligacoes.append((f"{nd} (papel {papel})", nd,
+                         f"{_nome_sk(nd)}_{papel}", mapa))
+    coluna_vista, sk_vista = {}, set()
+    for rotulo, _nd, sk, mapa in ligacoes:
+        if sk in sk_vista:
+            raise ValueError(
+                f"fato '{nome_fato}': coluna '{sk}' repetida entre "
+                "ligações; troque o nome do papel")
+        sk_vista.add(sk)
+        for coluna_fato in mapa.values():
+            if coluna_fato in coluna_vista:
+                raise ValueError(
+                    f"fato '{nome_fato}': a coluna '{coluna_fato}' "
+                    f"alimenta duas ligações "
+                    f"({coluna_vista[coluna_fato]} e {rotulo}) — as "
+                    "duas resolveriam do mesmo valor em silêncio; "
+                    "cada papel/dimensão precisa da sua coluna")
+            coluna_vista[coluna_fato] = rotulo
+    return ligacoes
+
+
+def _ligar_dimensao(fato, nome_fato, rotulo, nd, sk_publicada, mapa,
+                    dims_cfg, dims, data_col):
+    """Liga uma dimensão (comum ou papel) e devolve (fato, órfãs).
+
+    SCD tipo 2 liga na versão vigente na data do fato
+    (vigencia_de <= data <= vigencia_ate); fato sem data ou data
+    fora de qualquer versão cai no -1 contado como órfã — nunca na
+    versão atual reatribuindo o histórico calado.
+    """
+    chave = cfg._lista(dims_cfg[nd]["chave"])
+    sk_dim = _nome_sk(nd)
+    scd = dims_cfg[nd].get("scd") \
+        if isinstance(dims_cfg[nd].get("scd"), dict) else {}
+    dim = dims[nd]
+    ref = dim[dim[sk_dim] != -1]
+    colunas_fato = [mapa[parte] for parte in chave]
+    faltando = [c for c in colunas_fato if c not in fato.columns]
+    if faltando:
+        raise ValueError(
+            f"fato '{nome_fato}': ligação {rotulo} pede coluna(s) "
+            f"{faltando} que não está(ão) no fato")
+    if scd.get("tipo") == 2:
+        if not data_col or data_col not in fato.columns:
+            raise ValueError(
+                f"fato '{nome_fato}': '{nd}' é SCD tipo 2 e o fato "
+                "não declara 'data' — sem a data do fato não há "
+                "como escolher a versão vigente")
+        ref = ref[[sk_dim] + chave
+                  + ["vigencia_de", "vigencia_ate"]].rename(
+                      columns={sk_dim: sk_publicada,
+                               **{parte: mapa[parte]
+                                  for parte in chave}})
+        fato = fato.reset_index(drop=True)
+        fato["_linha_fato"] = np.arange(len(fato))
+        junto = fato.merge(ref, on=colunas_fato, how="left")
+        vigente = junto["vigencia_de"].notna() & (
+            junto["vigencia_de"] <= junto[data_col]) & (
+            junto["vigencia_ate"].isna()
+            | (junto[data_col] <= junto["vigencia_ate"]))
+        escolhido = junto[vigente].drop_duplicates("_linha_fato")
+        fato = fato.merge(
+            escolhido[["_linha_fato", sk_publicada]],
+            on="_linha_fato", how="left").drop(
+                columns=["_linha_fato"])
+    else:
+        ref = ref[[sk_dim] + chave].rename(
+            columns={sk_dim: sk_publicada,
+                     **{parte: mapa[parte] for parte in chave}})
+        fato = fato.merge(ref, on=colunas_fato, how="left")
+    tem_chave = fato[colunas_fato].notna().all(axis=1)
+    orfas = int((tem_chave & fato[sk_publicada].isna()).sum())
+    fato[sk_publicada] = fato[sk_publicada].fillna(-1).astype("int64")
+    return fato, orfas
+
+
+def construir_ponte(nome, ponte, fatos_cfg, dims_cfg, dims, silver):
+    """Ponte M:N publicada: grão do fato + sk da dimensão (+peso).
+
+    A tabela da ponte liga cada linha do fato a vários membros da
+    dimensão (pedido × categorias). Duplicidade exata colapsa;
+    membro sem correspondência cai no -1 e é contado (nada some).
+    Devolve (ponte_df, info) com órfãs contadas.
+    """
+    nf, nd = ponte.get("fato"), ponte.get("dimensao")
+    if nf not in fatos_cfg:
+        raise ValueError(
+            f"ponte '{nome}': fato '{nf}' não declarado")
+    if nd not in dims_cfg:
+        raise ValueError(
+            f"ponte '{nome}': dimensão '{nd}' não declarada "
+            "(fato-fato direto não é suportado; a ponte liga fato "
+            "a dimensão)")
+    grao = cfg._lista(fatos_cfg[nf]["grao"])
+    chave = cfg._lista(dims_cfg[nd]["chave"])
+    if isinstance(ponte.get("colunas_dimensao"), dict):
+        mapa = dict(ponte["colunas_dimensao"])
+    elif ponte.get("coluna_dimensao"):
+        mapa = {chave[0]: ponte["coluna_dimensao"]}
+    else:
+        mapa = {parte: parte for parte in chave}
+    peso = ponte.get("peso")
+    tabela = silver[ponte["tabela"]].copy()
+    precisas = grao + [mapa[parte] for parte in chave] \
+        + ([peso] if peso else [])
+    faltando = [c for c in precisas if c not in tabela.columns]
+    if faltando:
+        raise ValueError(
+            f"ponte '{nome}': coluna(s) {faltando} não existe(m) "
+            f"na tabela '{ponte['tabela']}'")
+    base = tabela[precisas].drop_duplicates().reset_index(drop=True)
+    sk = _nome_sk(nd)
+    ref = dims[nd][dims[nd][sk] != -1][[sk] + chave].rename(
+        columns={parte: mapa[parte] for parte in chave})
+    colunas_dim = [mapa[parte] for parte in chave]
+    publicada = base.merge(ref, on=colunas_dim, how="left")
+    tem_chave = publicada[colunas_dim].notna().all(axis=1)
+    orfas = int((tem_chave & publicada[sk].isna()).sum())
+    publicada[sk] = publicada[sk].fillna(-1).astype("int64")
+    publicada = publicada.drop(
+        columns=[c for c in colunas_dim if c not in grao])
+    ordem = grao + [sk] + ([peso] if peso else [])
+    publicada = publicada[ordem].drop_duplicates().reset_index(
+        drop=True)
+    return publicada, {"orfas": orfas, "linhas": int(len(publicada))}
+
+
 def construir_fato(nome, f, silver, dims_cfg, dims):
     tabela = silver[f["tabela"]].copy()
     grao, medidas = cfg._lista(f["grao"]), cfg.normalizar_medidas(f.get("medidas"))
@@ -894,7 +1206,9 @@ def construir_fato(nome, f, silver, dims_cfg, dims):
     for papel in papeis:
         tabela[papel] = pd.to_datetime(tabela[papel], errors="coerce").dt.normalize()
 
-    chaves_dim = [c for nd in cfg._lista(f.get("dimensoes")) for c in cfg._lista(dims_cfg[nd]["chave"])]
+    ligacoes = _ligacoes_fato(nome, f, dims_cfg)
+    chaves_dim = [coluna for _r, _nd, _sk, mapa in ligacoes
+                  for coluna in mapa.values()]
     atributos = list(dict.fromkeys(chaves_dim + cfg._lista(f.get("degeneradas"))
                                    + ([data_col] if data_col else []) + papeis))
     atributos = [a for a in atributos if a not in grao]
@@ -946,16 +1260,13 @@ def construir_fato(nome, f, silver, dims_cfg, dims):
                     "do fato — declare em relatorios.<nome>.medidas")
 
     orfas, chaves_usadas = 0, []
-    for nd in cfg._lista(f.get("dimensoes")):
-        chave = cfg._lista(dims_cfg[nd]["chave"])
-        sk = _nome_sk(nd)
-        ref = dims[nd][dims[nd][sk] != -1][[sk] + chave]
-        fato = fato.merge(ref, on=chave, how="left")
-        tem_chave = fato[chave].notna().all(axis=1)
-        orfas += int((tem_chave & fato[sk].isna()).sum())
-        fato[sk] = fato[sk].fillna(-1).astype("int64")
-        chaves_usadas += chave
-    # a chave natural sai só DEPOIS de ligar todas as dimensões: duas dimensões podem usar a mesma coluna
+    for rotulo, nd, sk_publicada, mapa in ligacoes:
+        fato, orfas_ligacao = _ligar_dimensao(
+            fato, nome, rotulo, nd, sk_publicada, mapa,
+            dims_cfg, dims, data_col)
+        orfas += orfas_ligacao
+        chaves_usadas += list(mapa.values())
+    # a chave natural sai só DEPOIS de ligar todas as dimensões/papéis
     fica = set(grao) | set(cfg._lista(f.get("degeneradas"))) | set(papeis)
     fato = fato.drop(columns=[c for c in dict.fromkeys(chaves_usadas) if c not in fica])
 
@@ -963,7 +1274,7 @@ def construir_fato(nome, f, silver, dims_cfg, dims):
         fato["data"] = fato[data_col]          # a data também faz parte do grão: copia (renomear apagaria o grão)
     elif data_col:
         fato = fato.rename(columns={data_col: "data"})
-    sks = [_nome_sk(nd) for nd in cfg._lista(f.get("dimensoes"))]
+    sks = [sk for _r, _nd, sk, _mapa in ligacoes]
     ordem = list(dict.fromkeys(grao + sks + (["data"] if data_col else []) +
                                [c for c in fato.columns if c not in grao + sks + ["data"]]))
     return fato[ordem], {"conflitos_no_grao": conflitos, "chaves_orfas": orfas, "agregado": agregar,
@@ -1211,6 +1522,23 @@ def construir_relatorio(r, fatos, dims, dims_cfg, fatos_cfg, calendario):
         sk = _nome_sk(nd)
         attrs = dims[nd].set_index(sk)  # a chave natural também é atributo (ex.: o nome da marca)
         largo = largo.merge(attrs.add_prefix(f"{nd}.").reset_index(), on=sk, how="left")
+    # papel (role-playing): atributos entram prefixados pelo papel
+    # (dim_cidade_origem.cidade_origem), senão origem e destino
+    # colidiriam na mesma coluna e o agrupamento quebraria cru
+    for entrada in cfg._lista(fcfg.get("papeis_dimensao")):
+        if not isinstance(entrada, dict):
+            continue
+        nd, papel = entrada.get("dimensao"), entrada.get("papel")
+        if nd not in dims or not papel:
+            continue
+        sk = f"{_nome_sk(nd)}_{papel}"
+        if sk not in largo.columns:
+            continue
+        attrs = dims[nd].set_index(_nome_sk(nd))
+        largo = largo.merge(
+            attrs.add_prefix(f"{nd}_{papel}.").reset_index()
+            .rename(columns={_nome_sk(nd): sk}),
+            on=sk, how="left")
     if "data" in largo and len(calendario):
         largo = largo.merge(calendario.drop(columns=["data"]).add_prefix("calendario.")
                             .assign(data=calendario["data"]), on="data", how="left")
@@ -1965,11 +2293,37 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
     modelo = projeto.get("modelo") or {}
     dims_cfg, fatos_cfg = modelo.get("dimensoes") or {}, modelo.get("fatos") or {}
     dims, fatos, sem_par = {}, {}, {}
+    resultado["conflitos_dimensao"] = {}
     for nd, d in dims_cfg.items():
-        dims[nd], conflitos = construir_dimensao(nd, d, silver)
-        resultado["validacoes"].append((
-            (f"gold: {nd} com atributo divergente para a mesma chave "
-             f"(fica o mais frequente)"), conflitos, True))
+        dims[nd], info_dim = construir_dimensao(nd, d, silver)
+        conflitos = info_dim["conflitos"]
+        resultado["conflitos_dimensao"][nd] = info_dim
+        if info_dim["tipo_scd"] == 2:
+            rotulo_dim = (
+                f"gold: {nd} SCD tipo 2 com {info_dim['versoes']} "
+                "versão(ões) com vigência (fato liga na versão da "
+                "data dele; histórico preservado)")
+            aprovada_dim = True
+        elif info_dim["tipo_scd"] == 1:
+            rotulo_dim = (
+                f"gold: {nd} SCD tipo 1 declarado com atributo "
+                "divergente para a mesma chave (fica o mais "
+                "recente e o histórico é reatribuído de propósito)")
+            aprovada_dim = True
+        else:
+            # sem SCD declarado, atributo que muda NÃO resolve por
+            # moda em silêncio: a publicação reprova até declarar
+            # tipo 1 (reatribui) ou tipo 2 (preserva o histórico)
+            rotulo_dim = (
+                f"gold: {nd} com atributo divergente para a mesma "
+                "chave sem SCD declarado (declare scd {tipo: 1} "
+                "para sobrescrever pelo mais recente ou {tipo: 2, "
+                "vigencia_de: <data>} para guardar cada versão; "
+                "sem declarar, o histórico seria reatribuído ao "
+                "valor mais frequente em silêncio)")
+            aprovada_dim = conflitos == 0
+        resultado["validacoes"].append(
+            (rotulo_dim, conflitos, aprovada_dim))
         if d.get("enriquecer"):
             e = d["enriquecer"]
             dims[nd], sem_par[nd], preenchidas = enriquecer_dimensao(dims[nd], e, silver)
@@ -2042,6 +2396,18 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
         equipes=_equipes_decl(projeto),
         compostas=_compostas_decl(projeto))
 
+    # pontes M:N declaradas (modelo.pontes): publicadas no Gold com
+    # grão do fato + sk da dimensão; órfã cai no -1 contada
+    pontes = {}
+    for np_, ponte_cfg in (modelo.get("pontes") or {}).items():
+        pontes[np_], info_ponte = construir_ponte(
+            np_, ponte_cfg, fatos_cfg, dims_cfg, dims, silver)
+        resultado["validacoes"].append((
+            f"gold: ponte {np_} ({ponte_cfg.get('fato')} × "
+            f"{ponte_cfg.get('dimensao')}) com membro sem "
+            "correspondência na dimensão (cai no -1)",
+            info_ponte["orfas"], info_ponte["orfas"] == 0))
+
     relatorios = {}
     for nr, r in (projeto.get("relatorios") or {}).items():
         relatorios[nr] = construir_relatorio(r, fatos, dims, dims_cfg, fatos_cfg, calendario)
@@ -2049,6 +2415,7 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
     resultado["publicado"] = all(ok for _, _, ok in resultado["validacoes"])
     resultado["dimensoes"] = {nd: len(df) - 1 for nd, df in dims.items()}
     resultado["fatos"] = {nf: len(df) for nf, df in fatos.items()}
+    resultado["pontes"] = {np_: len(df) for np_, df in pontes.items()}
     resultado["relatorios"] = list(relatorios)
 
     tmp = raiz / f".tmp_{nome}_{os.getpid()}_{uuid.uuid4().hex[:8]}"
@@ -2098,7 +2465,9 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
                        tmp / "silver" / f"{nome}_qualidade.xlsx", legivel=True)
         # GOLD: star schema em Parquet (uma tabela por arquivo) + UM Excel com uma aba por tabela
         (tmp / "gold").mkdir(parents=True, exist_ok=True)   # projeto só com tabelas (sem modelo) também tem gold
-        modelo = {**dims_pub, **({"dim_calendario": calendario} if len(calendario) else {}), **fatos_pub}
+        pontes_pub = mascarar_tabelas(pontes, sensiveis)
+        modelo = {**dims_pub, **({"dim_calendario": calendario} if len(calendario) else {}),
+                  **fatos_pub, **pontes_pub}
         from motor_lake.particoes import particoes_declaradas
         particoes_modelo = particoes_declaradas(projeto)
         info_particoes = {}

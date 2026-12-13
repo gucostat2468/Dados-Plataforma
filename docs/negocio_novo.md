@@ -71,6 +71,52 @@ meu_negocio:
       medidas: {total: {soma: valor, formato: moeda}}
 ```
 
+## Atributo que muda (SCD), dimensão em dois papéis e ponte M:N
+
+Chave desconhecida em projeto, modelo, dimensão ou fato **reprova**
+nomeando a chave, o caminho e as chaves conhecidas — declarar no
+lugar errado não some em silêncio. As declarações certas:
+
+```yaml
+modelo:
+  dimensoes:
+    dim_cliente:
+      tabela: vendas
+      chave: cliente
+      atributos: [cidade_cliente]
+      # tipo 2: guarda cada versão com vigência; o fato liga na
+      # versão vigente na data dele (histórico preservado).
+      # tipo 1: sobrescreve pelo mais recente (histórico
+      # reatribuído de propósito). Sem scd, atributo divergente
+      # para a mesma chave reprova a publicação — nada de moda
+      # silenciosa reatribuindo o passado.
+      scd: {tipo: 2, vigencia_de: data}
+    dim_cidade: {tabela: vendas, chave: cidade_origem}
+    dim_categoria: {tabela: pedido_categorias, chave: categoria}
+  fatos:
+    fato_vendas:
+      tabela: vendas
+      grao: [pedido]
+      data: data
+      dimensoes: [dim_cliente]
+      # mesma dimensão em dois papéis: sk_cidade_origem e
+      # sk_cidade_destino, cada um da sua coluna do fato
+      papeis_dimensao:
+        - {dimensao: dim_cidade, papel: origem, coluna: cidade_origem}
+        - {dimensao: dim_cidade, papel: destino, coluna: cidade_destino}
+      medidas: [valor]
+  # muitos-para-muitos fato × dimensão: a ponte publica o grão do
+  # fato + sk da dimensão (+ peso, se declarado). Fato ligado direto
+  # em outro fato reprova nomeado; snowflake (dimensão em dimensão)
+  # não é declaração suportada nesta esteira e também reprova.
+  pontes:
+    ponte_pedido_categoria:
+      tabela: pedido_categorias
+      fato: fato_vendas
+      dimensao: dim_categoria
+      peso: peso
+```
+
 ## Exemplo mínimo de personas e meta
 
 ```yaml
