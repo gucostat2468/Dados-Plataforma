@@ -284,6 +284,14 @@ def salvar_controle_e_manifesto(
         "gold": {
             "tabelas": gold_info["tabelas"],
             "relacionamentos": gold_info["relacionamentos"],
+            "relacionamentos_nao_publicados":
+                gold_info.get("relacionamentos_nao_publicados") or [],
+            "herancas": gold_info.get("herancas") or [],
+            "colunas_nao_publicadas": gold_info.get("colunas_nao_publicadas") or [],
+            "avisos_modelo": gold_info.get("avisos_modelo") or [],
+            "calendario": gold_info.get("calendario") or {},
+            "hierarquias": gold_info.get("hierarquias") or [],
+            "seguranca": gold_info.get("seguranca") or [],
             "arquivos_parquet": mapa_arquivos,
         },
         "reconciliacao": {

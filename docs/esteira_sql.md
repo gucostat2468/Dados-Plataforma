@@ -99,6 +99,26 @@ Como ler tudo em Python para gerar graficos nao escala, estatisticas descritivas
 
 O JSON `governanca_<run_id>.json` e apropriado para auditoria automatizada. O Excel de governanca nao inclui URL completa nem credenciais.
 
+### Fato filho, calendario, hierarquias e seguranca (estrela)
+
+Relacionamento fato->fato declarado (itens/pagamentos via pedidos, procedimentos via atendimentos, notas/mensalidades via matriculas) faz o fato filho **herdar as dimensoes conformadas ativas do pai** (tempo, cliente, paciente, aluno/curso), com `sk_*` e FK reais e a relacao listada no HTML. A chave do pai continua no filho como **chave degenerada** documentada (contar pais distintos com `DISTINCTCOUNT`; nunca ligar fato em fato no Power BI). Se o filho ja tem data propria, o tempo do pai vira relacao inativa nomeada (`sk_tempo_<pai>`). Heranca impossivel (chave do pai duplicada multiplicaria o filho) ou desligada (`herdar_dimensoes: false` na regra da tabela) fica registrada com motivo e instrucao manual no HTML e no manifesto; nada some sem registro.
+
+O calendario tem **teto de data futura**: sem declaracao, hoje + 366 dias (`calendario.max_dias_futuros`); declare `calendario: {teto_data_futura: AAAA-MM-DD}` para teto fixo ou `sem_teto: true` para meta/previsao de longo prazo. Data acima do teto (ou abaixo de `piso_data_passada`, se declarado) nao estica o calendario nem some: a linha cai no membro `-1` e a quantidade fica contada no HTML/manifesto. As **demais datas declaradas do fato** (semantica `data_hora`/uso `temporal`, ou lista explicita `datas_papel` na regra da tabela) ganham `sk_tempo_<papel>` com relacao **inativa** nomeada para `dim_calendario` e instrucao `USERELATIONSHIP` no HTML (calendario role-playing).
+
+**Hierarquias e RLS/OLS** declaram-se no banco, no mesmo vocabulario da esteira de arquivos, e sao conferidos contra as tabelas/colunas publicadas na Gold (referencia quebrada reprova nomeando o erro):
+
+```yaml
+hierarquias:
+  geografia: {tabela: dim_clientes, niveis: [uf, cidade]}
+seguranca:
+  papeis:
+    gerente_sul:
+      filtros: [{tabela: dim_clientes, coluna: uf, valores: [PR, SC, RS]}]
+      objetos_ocultos: [fato_pedidos.custo]
+```
+
+O declarado vira passo no HTML do modelo e artefato `<banco>_hierarquias_seguranca.md` ao lado dele, com a expressao DAX de cada filtro. Sem declaracao, a ausencia e declarada explicitamente no HTML e no artefato. Hierarquia e papel so existem dentro do Power BI publicado; Excel, HTML e Parquet da execucao contem todos os dados. Dimensao so-chave por LGPD (sem descritivo, nao filtra) e medida morando em dimensao (somar repete por linha do fato; marcar "Nao resumir") geram aviso explicito no HTML. Coluna duplicada provada por igualdade (`valor_total_texto` = `valor_total`) sai da Gold com registro, para o Power BI nao somar o mesmo valor duas vezes; divergiu, fica e o registro avisa.
+
 Bronze e uma copia dos dados recebidos e pode conter dados pessoais. O diretorio `00_bronze` precisa de ACL restrita, criptografia de disco/backup e uma politica de retencao aprovada pela organizacao. A esteira nao apaga snapshots Bronze automaticamente; cada captura recebe `_status.json` (capturado, publicado ou falha) e capturas incompletas sao removidas. Silver e quarentena no PostgreSQL podem manter colunas restritas e exigem ACL, criptografia e retencao no destino. Os Parquets Silver e Gold removem colunas reconhecidas/classificadas como pessoais, mas heuristicas por nome nao substituem classificacao completa por metadados. Revise as regras LGPD antes de ampliar a publicacao.
 
 ## Performance e escalabilidade

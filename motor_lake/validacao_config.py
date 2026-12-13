@@ -724,7 +724,8 @@ _CAMPOS = {
               "quarentena_fator_iqr", "pasta_datalake",
               "tratamento_chaves_sem_correspondencia",
               "exigir_metadados_semanticos", "objetivo_analise",
-              "perguntas_negocio", "responsavel", "privacidade"},
+              "perguntas_negocio", "responsavel", "privacidade",
+              "calendario", "hierarquias", "seguranca"},
 }
 _COR_HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _CAMPOS_CALENDARIO = {"data", "ano", "semestre", "bimestre",
