@@ -209,6 +209,719 @@ bancos:
           unidades_vendidas: {soma: quantidade, formato: inteiro}
           itens_registrados: {contagem: "*", formato: inteiro}
 
+  # ------------------------------------------------------------------
+  # Bancos de treino (6 domínios, 33 tabelas, 313.074 linhas) gerados
+  # em bancos-treino-postgres: origem nos schemas treino_* do banco
+  # Dados-Plataforma; destino analítico em OUTRO banco (PG_ANALYTICS_URL),
+  # porque a esteira bloqueia origem e destino no mesmo banco físico.
+  # Sujeira plantada (duplicados, órfãos, datas inválidas, negativos) é
+  # tratada como quarentena/alerta e chaves órfãs como membro
+  # desconhecido, para a rodada de treino não bloquear na primeira sujeira.
+  treino_ecommerce:
+    descricao: "E-commerce de treino: clientes, produtos, pedidos, itens, pagamentos, entregas e devoluções, com sujeira plantada documentada."
+    conexao_origem_env: PG_TREINO_URL
+    conexao_destino_env: PG_ANALYTICS_URL
+    schema_origem: treino_ecommerce
+    schema_silver: dw_silver_ecommerce
+    schema_gold: dw_gold_ecommerce
+    modelo_analitico: auto
+    tratamento_chaves_sem_correspondencia: membro_desconhecido
+    exigir_metadados_semanticos: true
+    objetivo_analise: "Analisar receita, pedidos, itens, pagamentos, entregas e devoluções por mês, canal, produto e cliente, separando a sujeira plantada em quarentena com motivo."
+    perguntas_negocio:
+      - "Como receita e pedidos variam por mês e canal?"
+      - "Quais produtos e categorias mais vendem?"
+      - "Quanto se perde com cancelamento, devolução e atraso de entrega?"
+    responsavel: "Equipe de Dados"
+    tabelas: [clientes, produtos, pedidos, itens_pedido, pagamentos, entregas, devolucoes]
+    tamanho_lote_extracao: 10000
+    limite_amostra_relatorio: 20000
+    regras_tabelas:
+      clientes:
+        papel: DIM
+        descricao: "Tabela de treino clientes do domínio ecommerce."
+        regra_negocio: "Uma linha representa um registro de clientes; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: cliente_id
+        coluna_desempate: data_cadastro
+        obrigatorias: [cliente_id]
+        colunas:
+          cliente_id: {descricao: "Cliente id registrado em clientes.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          nome: {descricao: "Nome registrado em clientes.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          cpf: {descricao: "Cpf registrado em clientes.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          email: {descricao: "Email registrado em clientes.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          telefone: {descricao: "Telefone registrado em clientes.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          cidade: {descricao: "Cidade registrado em clientes.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO}
+          uf: {descricao: "Uf registrado em clientes.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO, normalizacao: maiusculas}
+          data_cadastro: {descricao: "Data cadastro registrado em clientes.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          segmento: {descricao: "Segmento registrado em clientes.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+      produtos:
+        papel: DIM
+        descricao: "Tabela de treino produtos do domínio ecommerce."
+        regra_negocio: "Uma linha representa um registro de produtos; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: produto_id
+        coluna_desempate: produto_id
+        obrigatorias: [produto_id]
+        positivas: [preco, custo, estoque]
+        colunas:
+          produto_id: {descricao: "Produto id registrado em produtos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          nome: {descricao: "Nome registrado em produtos.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          categoria: {descricao: "Categoria registrado em produtos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          preco: {descricao: "Preco registrado em produtos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          custo: {descricao: "Custo registrado em produtos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          estoque: {descricao: "Estoque registrado em produtos.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          ativo: {descricao: "Ativo registrado em produtos.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+      pedidos:
+        papel: FATO
+        descricao: "Tabela de treino pedidos do domínio ecommerce."
+        regra_negocio: "Uma linha representa um registro de pedidos; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de pedidos; pedido_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: pedido_id
+        coluna_data: data_pedido
+        coluna_desempate: data_pedido
+        obrigatorias: [pedido_id, data_pedido]
+        positivas: [subtotal, desconto, frete, valor_total, valor_total_texto]
+        colunas:
+          pedido_id: {descricao: "Pedido id registrado em pedidos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          cliente_id: {descricao: "Cliente id registrado em pedidos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          data_pedido: {descricao: "Data pedido registrado em pedidos.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          canal: {descricao: "Canal registrado em pedidos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          status: {descricao: "Status registrado em pedidos.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+          subtotal: {descricao: "Subtotal registrado em pedidos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          desconto: {descricao: "Desconto registrado em pedidos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          frete: {descricao: "Frete registrado em pedidos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          valor_total: {descricao: "Valor total registrado em pedidos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          valor_total_texto: {descricao: "Valor total texto registrado em pedidos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          black_friday: {descricao: "Black friday registrado em pedidos.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+      itens_pedido:
+        papel: FATO
+        descricao: "Tabela de treino itens pedido do domínio ecommerce."
+        regra_negocio: "Uma linha representa um registro de itens pedido; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de itens pedido; item_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: item_id
+        coluna_desempate: item_id
+        obrigatorias: [item_id]
+        positivas: [quantidade, preco_unitario, valor_item]
+        colunas:
+          item_id: {descricao: "Item id registrado em itens pedido.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          pedido_id: {descricao: "Pedido id registrado em itens pedido.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          produto_id: {descricao: "Produto id registrado em itens pedido.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          quantidade: {descricao: "Quantidade registrado em itens pedido.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          preco_unitario: {descricao: "Preco unitario registrado em itens pedido.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          valor_item: {descricao: "Valor item registrado em itens pedido.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+      pagamentos:
+        papel: FATO
+        descricao: "Tabela de treino pagamentos do domínio ecommerce."
+        regra_negocio: "Uma linha representa um registro de pagamentos; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de pagamentos; pagamento_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: pagamento_id
+        coluna_data: data_pagamento
+        coluna_desempate: data_pagamento
+        obrigatorias: [pagamento_id, data_pagamento]
+        positivas: [parcelas, valor]
+        colunas:
+          pagamento_id: {descricao: "Pagamento id registrado em pagamentos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          pedido_id: {descricao: "Pedido id registrado em pagamentos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          metodo: {descricao: "Metodo registrado em pagamentos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          parcelas: {descricao: "Parcelas registrado em pagamentos.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          valor: {descricao: "Valor registrado em pagamentos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          status_pagamento: {descricao: "Status pagamento registrado em pagamentos.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+          data_pagamento: {descricao: "Data pagamento registrado em pagamentos.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+      entregas:
+        papel: FATO
+        descricao: "Tabela de treino entregas do domínio ecommerce."
+        regra_negocio: "Uma linha representa um registro de entregas; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de entregas; entrega_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: entrega_id
+        coluna_data: data_envio
+        coluna_desempate: data_envio
+        obrigatorias: [entrega_id, data_envio]
+        positivas: [prazo_dias]
+        colunas:
+          entrega_id: {descricao: "Entrega id registrado em entregas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          pedido_id: {descricao: "Pedido id registrado em entregas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          transportadora: {descricao: "Transportadora registrado em entregas.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          data_envio: {descricao: "Data envio registrado em entregas.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          prazo_dias: {descricao: "Prazo dias registrado em entregas.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          data_entrega: {descricao: "Data entrega registrado em entregas.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          cidade_destino: {descricao: "Cidade destino registrado em entregas.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO}
+          uf_destino: {descricao: "Uf destino registrado em entregas.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO, normalizacao: maiusculas}
+      devolucoes:
+        papel: FATO
+        descricao: "Tabela de treino devolucoes do domínio ecommerce."
+        regra_negocio: "Uma linha representa um registro de devolucoes; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de devolucoes; devolucao_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: devolucao_id
+        coluna_data: data_devolucao
+        coluna_desempate: data_devolucao
+        obrigatorias: [devolucao_id, data_devolucao]
+        positivas: [valor_estornado]
+        colunas:
+          devolucao_id: {descricao: "Devolucao id registrado em devolucoes.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          pedido_id: {descricao: "Pedido id registrado em devolucoes.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          motivo: {descricao: "Motivo registrado em devolucoes.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          valor_estornado: {descricao: "Valor estornado registrado em devolucoes.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          data_devolucao: {descricao: "Data devolucao registrado em devolucoes.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+    relacionamentos:
+      - {tabela_origem: pedidos, coluna_origem: cliente_id, tabela_destino: clientes, coluna_destino: cliente_id}
+      - {tabela_origem: itens_pedido, coluna_origem: produto_id, tabela_destino: produtos, coluna_destino: produto_id}
+      - {tabela_origem: itens_pedido, coluna_origem: pedido_id, tabela_destino: pedidos, coluna_destino: pedido_id}
+      - {tabela_origem: pagamentos, coluna_origem: pedido_id, tabela_destino: pedidos, coluna_destino: pedido_id}
+      - {tabela_origem: entregas, coluna_origem: pedido_id, tabela_destino: pedidos, coluna_destino: pedido_id}
+      - {tabela_origem: devolucoes, coluna_origem: pedido_id, tabela_destino: pedidos, coluna_destino: pedido_id}
+  treino_rh:
+    descricao: "RH de treino: departamentos, cargos, funcionários, folha de pagamento, férias e ponto, com sujeira plantada documentada."
+    conexao_origem_env: PG_TREINO_URL
+    conexao_destino_env: PG_ANALYTICS_URL
+    schema_origem: treino_rh
+    schema_silver: dw_silver_rh
+    schema_gold: dw_gold_rh
+    modelo_analitico: auto
+    tratamento_chaves_sem_correspondencia: membro_desconhecido
+    exigir_metadados_semanticos: true
+    objetivo_analise: "Analisar quadro de funcionários, admissões, demissões, folha de pagamento, férias e ponto por departamento e cargo."
+    perguntas_negocio:
+      - "Como o quadro e o turnover evoluem por departamento?"
+      - "Quanto custa a folha por mês e departamento?"
+      - "Onde faltas e férias se concentram?"
+    responsavel: "Equipe de Dados"
+    tabelas: [departamentos, cargos, funcionarios, folha_pagamento, ferias, ponto]
+    tamanho_lote_extracao: 10000
+    limite_amostra_relatorio: 20000
+    regras_tabelas:
+      departamentos:
+        papel: DIM
+        descricao: "Tabela de treino departamentos do domínio rh."
+        regra_negocio: "Uma linha representa um registro de departamentos; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: departamento_id
+        coluna_desempate: departamento_id
+        obrigatorias: [departamento_id]
+        positivas: [centro_custo]
+        colunas:
+          departamento_id: {descricao: "Departamento id registrado em departamentos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          nome: {descricao: "Nome registrado em departamentos.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          centro_custo: {descricao: "Centro custo registrado em departamentos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+      cargos:
+        papel: DIM
+        descricao: "Tabela de treino cargos do domínio rh."
+        regra_negocio: "Uma linha representa um registro de cargos; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: cargo_id
+        coluna_desempate: cargo_id
+        obrigatorias: [cargo_id]
+        positivas: [faixa_min, faixa_max]
+        colunas:
+          cargo_id: {descricao: "Cargo id registrado em cargos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          titulo: {descricao: "Titulo registrado em cargos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          nivel: {descricao: "Nivel registrado em cargos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          faixa_min: {descricao: "Faixa min registrado em cargos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          faixa_max: {descricao: "Faixa max registrado em cargos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+      funcionarios:
+        papel: DIM
+        descricao: "Tabela de treino funcionarios do domínio rh."
+        regra_negocio: "Uma linha representa um registro de funcionarios; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: funcionario_id
+        coluna_desempate: data_admissao
+        obrigatorias: [funcionario_id]
+        positivas: [salario_base]
+        colunas:
+          funcionario_id: {descricao: "Funcionario id registrado em funcionarios.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          nome: {descricao: "Nome registrado em funcionarios.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          cpf: {descricao: "Cpf registrado em funcionarios.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          email: {descricao: "Email registrado em funcionarios.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          telefone: {descricao: "Telefone registrado em funcionarios.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          departamento_id: {descricao: "Departamento id registrado em funcionarios.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          cargo_id: {descricao: "Cargo id registrado em funcionarios.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          cidade: {descricao: "Cidade registrado em funcionarios.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO}
+          uf: {descricao: "Uf registrado em funcionarios.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO, normalizacao: maiusculas}
+          data_admissao: {descricao: "Data admissao registrado em funcionarios.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          data_demissao: {descricao: "Data demissao registrado em funcionarios.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          motivo_demissao: {descricao: "Motivo demissao registrado em funcionarios.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          salario_base: {descricao: "Salario base registrado em funcionarios.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          tipo_contrato: {descricao: "Tipo contrato registrado em funcionarios.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+      folha_pagamento:
+        papel: FATO
+        descricao: "Tabela de treino folha pagamento do domínio rh."
+        regra_negocio: "Uma linha representa um registro de folha pagamento; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de folha pagamento; folha_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: folha_id
+        coluna_desempate: folha_id
+        obrigatorias: [folha_id]
+        positivas: [salario_bruto, beneficios, descontos, salario_liquido, horas_extras]
+        colunas:
+          folha_id: {descricao: "Folha id registrado em folha pagamento.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          funcionario_id: {descricao: "Funcionario id registrado em folha pagamento.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          competencia: {descricao: "Competencia registrado em folha pagamento.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          salario_bruto: {descricao: "Salario bruto registrado em folha pagamento.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          beneficios: {descricao: "Beneficios registrado em folha pagamento.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          descontos: {descricao: "Descontos registrado em folha pagamento.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          salario_liquido: {descricao: "Salario liquido registrado em folha pagamento.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          horas_extras: {descricao: "Horas extras registrado em folha pagamento.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+      ferias:
+        papel: FATO
+        descricao: "Tabela de treino ferias do domínio rh."
+        regra_negocio: "Uma linha representa um registro de ferias; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de ferias; ferias_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: ferias_id
+        coluna_data: data_inicio
+        coluna_desempate: data_inicio
+        obrigatorias: [ferias_id, data_inicio]
+        positivas: [dias]
+        colunas:
+          ferias_id: {descricao: "Ferias id registrado em ferias.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          funcionario_id: {descricao: "Funcionario id registrado em ferias.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          data_inicio: {descricao: "Data inicio registrado em ferias.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          data_fim: {descricao: "Data fim registrado em ferias.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          dias: {descricao: "Dias registrado em ferias.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          abono_pecuniario: {descricao: "Abono pecuniario registrado em ferias.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+      ponto:
+        papel: FATO
+        descricao: "Tabela de treino ponto do domínio rh."
+        regra_negocio: "Uma linha representa um registro de ponto; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de ponto; ponto_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: ponto_id
+        coluna_data: data
+        coluna_desempate: data
+        obrigatorias: [ponto_id, data]
+        positivas: [horas_trabalhadas]
+        colunas:
+          ponto_id: {descricao: "Ponto id registrado em ponto.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          funcionario_id: {descricao: "Funcionario id registrado em ponto.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          data: {descricao: "Data registrado em ponto.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          horas_trabalhadas: {descricao: "Horas trabalhadas registrado em ponto.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          falta: {descricao: "Falta registrado em ponto.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+          atestado: {descricao: "Atestado registrado em ponto.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+    relacionamentos:
+      - {tabela_origem: funcionarios, coluna_origem: departamento_id, tabela_destino: departamentos, coluna_destino: departamento_id}
+      - {tabela_origem: funcionarios, coluna_origem: cargo_id, tabela_destino: cargos, coluna_destino: cargo_id}
+      - {tabela_origem: folha_pagamento, coluna_origem: funcionario_id, tabela_destino: funcionarios, coluna_destino: funcionario_id}
+      - {tabela_origem: ferias, coluna_origem: funcionario_id, tabela_destino: funcionarios, coluna_destino: funcionario_id}
+      - {tabela_origem: ponto, coluna_origem: funcionario_id, tabela_destino: funcionarios, coluna_destino: funcionario_id}
+  treino_nps:
+    descricao: "Pesquisa de mercado/NPS de treino: segmentos, questionários, ondas, respondentes e respostas, com sujeira plantada documentada."
+    conexao_origem_env: PG_TREINO_URL
+    conexao_destino_env: PG_ANALYTICS_URL
+    schema_origem: treino_nps
+    schema_silver: dw_silver_nps
+    schema_gold: dw_gold_nps
+    modelo_analitico: auto
+    tratamento_chaves_sem_correspondencia: membro_desconhecido
+    exigir_metadados_semanticos: true
+    objetivo_analise: "Analisar nota NPS e categorias promotor, neutro e detrator por onda, segmento e canal, com ponderação declarada."
+    perguntas_negocio:
+      - "Como o NPS evolui por onda trimestral?"
+      - "Quais segmentos têm mais detratores?"
+      - "Qual canal traz respostas mais positivas?"
+    responsavel: "Equipe de Dados"
+    tabelas: [segmentos, questionarios, ondas, respondentes, respostas]
+    tamanho_lote_extracao: 10000
+    limite_amostra_relatorio: 20000
+    regras_tabelas:
+      segmentos:
+        papel: DIM
+        descricao: "Tabela de treino segmentos do domínio nps."
+        regra_negocio: "Uma linha representa um registro de segmentos; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: segmento_id
+        coluna_desempate: segmento_id
+        obrigatorias: [segmento_id]
+        positivas: [peso_ponderacao]
+        colunas:
+          segmento_id: {descricao: "Segmento id registrado em segmentos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          nome: {descricao: "Nome registrado em segmentos.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          peso_ponderacao: {descricao: "Peso ponderacao registrado em segmentos.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+      questionarios:
+        papel: DIM
+        descricao: "Tabela de treino questionarios do domínio nps."
+        regra_negocio: "Uma linha representa um registro de questionarios; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: questionario_id
+        coluna_desempate: questionario_id
+        obrigatorias: [questionario_id]
+        colunas:
+          questionario_id: {descricao: "Questionario id registrado em questionarios.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          titulo: {descricao: "Titulo registrado em questionarios.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          canal: {descricao: "Canal registrado em questionarios.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+      ondas:
+        papel: DIM
+        descricao: "Tabela de treino ondas do domínio nps."
+        regra_negocio: "Uma linha representa um registro de ondas; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: onda_id
+        coluna_desempate: onda_id
+        obrigatorias: [onda_id]
+        positivas: [meta_respostas]
+        colunas:
+          onda_id: {descricao: "Onda id registrado em ondas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          ano: {descricao: "Ano registrado em ondas.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          trimestre: {descricao: "Trimestre registrado em ondas.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          rotulo: {descricao: "Rotulo registrado em ondas.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          meta_respostas: {descricao: "Meta respostas registrado em ondas.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+      respondentes:
+        papel: DIM
+        descricao: "Tabela de treino respondentes do domínio nps."
+        regra_negocio: "Uma linha representa um registro de respondentes; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: respondente_id
+        coluna_desempate: respondente_id
+        obrigatorias: [respondente_id]
+        colunas:
+          respondente_id: {descricao: "Respondente id registrado em respondentes.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          nome: {descricao: "Nome registrado em respondentes.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          cpf: {descricao: "Cpf registrado em respondentes.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          email: {descricao: "Email registrado em respondentes.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          telefone: {descricao: "Telefone registrado em respondentes.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          cidade: {descricao: "Cidade registrado em respondentes.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO}
+          uf: {descricao: "Uf registrado em respondentes.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO, normalizacao: maiusculas}
+          idade: {descricao: "Idade registrado em respondentes.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          segmento: {descricao: "Segmento registrado em respondentes.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+      respostas:
+        papel: FATO
+        descricao: "Tabela de treino respostas do domínio nps."
+        regra_negocio: "Uma linha representa um registro de respostas; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de respostas; resposta_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: resposta_id
+        coluna_data: data_resposta
+        coluna_desempate: data_resposta
+        obrigatorias: [resposta_id, data_resposta]
+        positivas: [peso]
+        colunas:
+          resposta_id: {descricao: "Resposta id registrado em respostas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          respondente_id: {descricao: "Respondente id registrado em respostas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          questionario_id: {descricao: "Questionario id registrado em respostas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          onda_id: {descricao: "Onda id registrado em respostas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          data_resposta: {descricao: "Data resposta registrado em respostas.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          nota_nps: {descricao: "Nota nps registrado em respostas.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          categoria_nps: {descricao: "Categoria nps registrado em respostas.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+          segmento: {descricao: "Segmento registrado em respostas.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          canal: {descricao: "Canal registrado em respostas.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          peso: {descricao: "Peso registrado em respostas.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          comentario: {descricao: "Comentario registrado em respostas.", semantica: texto, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+    relacionamentos:
+      - {tabela_origem: respostas, coluna_origem: respondente_id, tabela_destino: respondentes, coluna_destino: respondente_id}
+      - {tabela_origem: respostas, coluna_origem: questionario_id, tabela_destino: questionarios, coluna_destino: questionario_id}
+      - {tabela_origem: respostas, coluna_origem: onda_id, tabela_destino: ondas, coluna_destino: onda_id}
+  treino_hospital:
+    descricao: "Hospital de treino: convênios, pacientes, atendimentos, procedimentos e internações, com sujeira plantada documentada."
+    conexao_origem_env: PG_TREINO_URL
+    conexao_destino_env: PG_ANALYTICS_URL
+    schema_origem: treino_hospital
+    schema_silver: dw_silver_hospital
+    schema_gold: dw_gold_hospital
+    modelo_analitico: auto
+    tratamento_chaves_sem_correspondencia: membro_desconhecido
+    exigir_metadados_semanticos: true
+    objetivo_analise: "Analisar atendimentos, tempo de espera, procedimentos, internações e glosas por convênio, especialidade e tipo de atendimento."
+    perguntas_negocio:
+      - "Onde o tempo de espera é maior?"
+      - "Quanto se perde com glosa por convênio?"
+      - "Como internações e dias internado evoluem?"
+    responsavel: "Equipe de Dados"
+    tabelas: [convenios, pacientes, atendimentos, procedimentos, internacoes]
+    tamanho_lote_extracao: 10000
+    limite_amostra_relatorio: 20000
+    regras_tabelas:
+      convenios:
+        papel: DIM
+        descricao: "Tabela de treino convenios do domínio hospital."
+        regra_negocio: "Uma linha representa um registro de convenios; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: convenio_id
+        coluna_desempate: convenio_id
+        obrigatorias: [convenio_id]
+        colunas:
+          convenio_id: {descricao: "Convenio id registrado em convenios.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          nome: {descricao: "Nome registrado em convenios.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          tipo: {descricao: "Tipo registrado em convenios.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+      pacientes:
+        papel: DIM
+        descricao: "Tabela de treino pacientes do domínio hospital."
+        regra_negocio: "Uma linha representa um registro de pacientes; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: paciente_id
+        coluna_desempate: data_nascimento
+        obrigatorias: [paciente_id]
+        colunas:
+          paciente_id: {descricao: "Paciente id registrado em pacientes.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          nome: {descricao: "Nome registrado em pacientes.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          cpf: {descricao: "Cpf registrado em pacientes.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          email: {descricao: "Email registrado em pacientes.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          telefone: {descricao: "Telefone registrado em pacientes.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          cidade: {descricao: "Cidade registrado em pacientes.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO}
+          uf: {descricao: "Uf registrado em pacientes.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO, normalizacao: maiusculas}
+          data_nascimento: {descricao: "Data nascimento registrado em pacientes.", semantica: data_hora, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          sexo: {descricao: "Sexo registrado em pacientes.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          convenio_id: {descricao: "Convenio id registrado em pacientes.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+      atendimentos:
+        papel: FATO
+        descricao: "Tabela de treino atendimentos do domínio hospital."
+        regra_negocio: "Uma linha representa um registro de atendimentos; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de atendimentos; atendimento_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: atendimento_id
+        coluna_data: data_atendimento
+        coluna_desempate: data_atendimento
+        obrigatorias: [atendimento_id, data_atendimento]
+        positivas: [tempo_espera_min, valor, valor_glosa]
+        colunas:
+          atendimento_id: {descricao: "Atendimento id registrado em atendimentos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          paciente_id: {descricao: "Paciente id registrado em atendimentos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          convenio_id: {descricao: "Convenio id registrado em atendimentos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          data_atendimento: {descricao: "Data atendimento registrado em atendimentos.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          tipo: {descricao: "Tipo registrado em atendimentos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          especialidade: {descricao: "Especialidade registrado em atendimentos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          tempo_espera_min: {descricao: "Tempo espera min registrado em atendimentos.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          valor: {descricao: "Valor registrado em atendimentos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          valor_glosa: {descricao: "Valor glosa registrado em atendimentos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          status: {descricao: "Status registrado em atendimentos.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+      procedimentos:
+        papel: FATO
+        descricao: "Tabela de treino procedimentos do domínio hospital."
+        regra_negocio: "Uma linha representa um registro de procedimentos; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de procedimentos; procedimento_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: procedimento_id
+        coluna_desempate: procedimento_id
+        obrigatorias: [procedimento_id]
+        positivas: [quantidade, valor_unitario]
+        colunas:
+          procedimento_id: {descricao: "Procedimento id registrado em procedimentos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          atendimento_id: {descricao: "Atendimento id registrado em procedimentos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          codigo: {descricao: "Codigo registrado em procedimentos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          descricao: {descricao: "Descricao registrado em procedimentos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          quantidade: {descricao: "Quantidade registrado em procedimentos.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          valor_unitario: {descricao: "Valor unitario registrado em procedimentos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+      internacoes:
+        papel: FATO
+        descricao: "Tabela de treino internacoes do domínio hospital."
+        regra_negocio: "Uma linha representa um registro de internacoes; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de internacoes; internacao_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: internacao_id
+        coluna_data: data_entrada
+        coluna_desempate: data_entrada
+        obrigatorias: [internacao_id, data_entrada]
+        positivas: [dias_internado, valor_total]
+        colunas:
+          internacao_id: {descricao: "Internacao id registrado em internacoes.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          paciente_id: {descricao: "Paciente id registrado em internacoes.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          atendimento_id: {descricao: "Atendimento id registrado em internacoes.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          data_entrada: {descricao: "Data entrada registrado em internacoes.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          data_alta: {descricao: "Data alta registrado em internacoes.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          dias_internado: {descricao: "Dias internado registrado em internacoes.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          leito: {descricao: "Leito registrado em internacoes.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          valor_total: {descricao: "Valor total registrado em internacoes.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+    relacionamentos:
+      - {tabela_origem: pacientes, coluna_origem: convenio_id, tabela_destino: convenios, coluna_destino: convenio_id}
+      - {tabela_origem: atendimentos, coluna_origem: paciente_id, tabela_destino: pacientes, coluna_destino: paciente_id}
+      - {tabela_origem: atendimentos, coluna_origem: convenio_id, tabela_destino: convenios, coluna_destino: convenio_id}
+      - {tabela_origem: procedimentos, coluna_origem: atendimento_id, tabela_destino: atendimentos, coluna_destino: atendimento_id}
+      - {tabela_origem: internacoes, coluna_origem: paciente_id, tabela_destino: pacientes, coluna_destino: paciente_id}
+      - {tabela_origem: internacoes, coluna_origem: atendimento_id, tabela_destino: atendimentos, coluna_destino: atendimento_id}
+  treino_logistica:
+    descricao: "Logística de treino: centros de distribuição, motoristas, rotas, entregas e ocorrências, com sujeira plantada documentada."
+    conexao_origem_env: PG_TREINO_URL
+    conexao_destino_env: PG_ANALYTICS_URL
+    schema_origem: treino_logistica
+    schema_silver: dw_silver_logistica
+    schema_gold: dw_gold_logistica
+    modelo_analitico: auto
+    tratamento_chaves_sem_correspondencia: membro_desconhecido
+    exigir_metadados_semanticos: true
+    objetivo_analise: "Analisar entregas, cumprimento de SLA, custo, peso e ocorrências por rota, centro de distribuição e motorista."
+    perguntas_negocio:
+      - "Quais rotas mais atrasam e quebram o SLA?"
+      - "Quanto custa cada entrega por rota?"
+      - "Quais ocorrências mais geram custo extra?"
+    responsavel: "Equipe de Dados"
+    tabelas: [centros_distribuicao, motoristas, rotas, entregas, ocorrencias]
+    tamanho_lote_extracao: 10000
+    limite_amostra_relatorio: 20000
+    regras_tabelas:
+      centros_distribuicao:
+        papel: DIM
+        descricao: "Tabela de treino centros distribuicao do domínio logistica."
+        regra_negocio: "Uma linha representa um registro de centros distribuicao; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: cd_id
+        coluna_desempate: cd_id
+        obrigatorias: [cd_id]
+        positivas: [capacidade_diaria]
+        colunas:
+          cd_id: {descricao: "Cd id registrado em centros distribuicao.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          nome: {descricao: "Nome registrado em centros distribuicao.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          cidade: {descricao: "Cidade registrado em centros distribuicao.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO}
+          uf: {descricao: "Uf registrado em centros distribuicao.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO, normalizacao: maiusculas}
+          capacidade_diaria: {descricao: "Capacidade diaria registrado em centros distribuicao.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+      motoristas:
+        papel: DIM
+        descricao: "Tabela de treino motoristas do domínio logistica."
+        regra_negocio: "Uma linha representa um registro de motoristas; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: motorista_id
+        coluna_desempate: motorista_id
+        obrigatorias: [motorista_id]
+        colunas:
+          motorista_id: {descricao: "Motorista id registrado em motoristas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          nome: {descricao: "Nome registrado em motoristas.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          cpf: {descricao: "Cpf registrado em motoristas.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          telefone: {descricao: "Telefone registrado em motoristas.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          email: {descricao: "Email registrado em motoristas.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          categoria_cnh: {descricao: "Categoria cnh registrado em motoristas.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+      rotas:
+        papel: DIM
+        descricao: "Tabela de treino rotas do domínio logistica."
+        regra_negocio: "Uma linha representa um registro de rotas; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: rota_id
+        coluna_desempate: rota_id
+        obrigatorias: [rota_id]
+        positivas: [distancia_km, prazo_dias]
+        colunas:
+          rota_id: {descricao: "Rota id registrado em rotas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          cd_id: {descricao: "Cd id registrado em rotas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          cidade_origem: {descricao: "Cidade origem registrado em rotas.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO}
+          uf_origem: {descricao: "Uf origem registrado em rotas.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO, normalizacao: maiusculas}
+          cidade_destino: {descricao: "Cidade destino registrado em rotas.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO}
+          uf_destino: {descricao: "Uf destino registrado em rotas.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO, normalizacao: maiusculas}
+          distancia_km: {descricao: "Distancia km registrado em rotas.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          prazo_dias: {descricao: "Prazo dias registrado em rotas.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+      entregas:
+        papel: FATO
+        descricao: "Tabela de treino entregas do domínio logistica."
+        regra_negocio: "Uma linha representa um registro de entregas; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de entregas; entrega_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: entrega_id
+        coluna_data: data_coleta
+        coluna_desempate: data_coleta
+        obrigatorias: [entrega_id, data_coleta]
+        positivas: [prazo_dias, peso_kg, custo_entrega]
+        colunas:
+          entrega_id: {descricao: "Entrega id registrado em entregas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          rota_id: {descricao: "Rota id registrado em entregas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          motorista_id: {descricao: "Motorista id registrado em entregas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          data_coleta: {descricao: "Data coleta registrado em entregas.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          prazo_dias: {descricao: "Prazo dias registrado em entregas.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          data_entrega: {descricao: "Data entrega registrado em entregas.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          status: {descricao: "Status registrado em entregas.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+          peso_kg: {descricao: "Peso kg registrado em entregas.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          custo_entrega: {descricao: "Custo entrega registrado em entregas.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          sla_cumprido: {descricao: "Sla cumprido registrado em entregas.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+      ocorrencias:
+        papel: FATO
+        descricao: "Tabela de treino ocorrencias do domínio logistica."
+        regra_negocio: "Uma linha representa um registro de ocorrencias; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de ocorrencias; ocorrencia_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: ocorrencia_id
+        coluna_data: data_ocorrencia
+        coluna_desempate: data_ocorrencia
+        obrigatorias: [ocorrencia_id, data_ocorrencia]
+        positivas: [custo_extra]
+        colunas:
+          ocorrencia_id: {descricao: "Ocorrencia id registrado em ocorrencias.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          entrega_id: {descricao: "Entrega id registrado em ocorrencias.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          tipo: {descricao: "Tipo registrado em ocorrencias.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          data_ocorrencia: {descricao: "Data ocorrencia registrado em ocorrencias.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          custo_extra: {descricao: "Custo extra registrado em ocorrencias.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+    relacionamentos:
+      - {tabela_origem: rotas, coluna_origem: cd_id, tabela_destino: centros_distribuicao, coluna_destino: cd_id}
+      - {tabela_origem: entregas, coluna_origem: rota_id, tabela_destino: rotas, coluna_destino: rota_id}
+      - {tabela_origem: entregas, coluna_origem: motorista_id, tabela_destino: motoristas, coluna_destino: motorista_id}
+      - {tabela_origem: ocorrencias, coluna_origem: entrega_id, tabela_destino: entregas, coluna_destino: entrega_id}
+  treino_educacao:
+    descricao: "Educação de treino: cursos, alunos, matrículas, notas e mensalidades, com sujeira plantada documentada."
+    conexao_origem_env: PG_TREINO_URL
+    conexao_destino_env: PG_ANALYTICS_URL
+    schema_origem: treino_educacao
+    schema_silver: dw_silver_educacao
+    schema_gold: dw_gold_educacao
+    modelo_analitico: auto
+    tratamento_chaves_sem_correspondencia: membro_desconhecido
+    exigir_metadados_semanticos: true
+    objetivo_analise: "Analisar matrículas, aprovação, frequência, evasão e inadimplência de mensalidades por curso e modalidade."
+    perguntas_negocio:
+      - "Quais cursos mais aprovam e quais mais evadem?"
+      - "Como a inadimplência evolui por mês?"
+      - "Bolsa está associada a melhor desempenho?"
+    responsavel: "Equipe de Dados"
+    tabelas: [cursos, alunos, matriculas, notas, mensalidades]
+    tamanho_lote_extracao: 10000
+    limite_amostra_relatorio: 20000
+    regras_tabelas:
+      cursos:
+        papel: DIM
+        descricao: "Tabela de treino cursos do domínio educacao."
+        regra_negocio: "Uma linha representa um registro de cursos; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: curso_id
+        coluna_desempate: curso_id
+        obrigatorias: [curso_id]
+        positivas: [mensalidade, duracao_meses]
+        colunas:
+          curso_id: {descricao: "Curso id registrado em cursos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          nome: {descricao: "Nome registrado em cursos.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          area: {descricao: "Area registrado em cursos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          modalidade: {descricao: "Modalidade registrado em cursos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          mensalidade: {descricao: "Mensalidade registrado em cursos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          duracao_meses: {descricao: "Duracao meses registrado em cursos.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+      alunos:
+        papel: DIM
+        descricao: "Tabela de treino alunos do domínio educacao."
+        regra_negocio: "Uma linha representa um registro de alunos; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        chave: aluno_id
+        coluna_desempate: aluno_id
+        obrigatorias: [aluno_id]
+        colunas:
+          aluno_id: {descricao: "Aluno id registrado em alunos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          nome: {descricao: "Nome registrado em alunos.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          cpf: {descricao: "Cpf registrado em alunos.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          email: {descricao: "Email registrado em alunos.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          telefone: {descricao: "Telefone registrado em alunos.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          cidade: {descricao: "Cidade registrado em alunos.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO}
+          uf: {descricao: "Uf registrado em alunos.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO, normalizacao: maiusculas}
+          idade: {descricao: "Idade registrado em alunos.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+      matriculas:
+        papel: FATO
+        descricao: "Tabela de treino matriculas do domínio educacao."
+        regra_negocio: "Uma linha representa um registro de matriculas; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de matriculas; matricula_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: matricula_id
+        coluna_data: data_matricula
+        coluna_desempate: data_matricula
+        obrigatorias: [matricula_id, data_matricula]
+        positivas: [bolsa_pct]
+        colunas:
+          matricula_id: {descricao: "Matricula id registrado em matriculas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          aluno_id: {descricao: "Aluno id registrado em matriculas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          curso_id: {descricao: "Curso id registrado em matriculas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          data_matricula: {descricao: "Data matricula registrado em matriculas.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          situacao: {descricao: "Situacao registrado em matriculas.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+          bolsa_pct: {descricao: "Bolsa pct registrado em matriculas.", semantica: percentual, uso_analitico: medida, classificacao: INTERNO}
+      notas:
+        papel: FATO
+        descricao: "Tabela de treino notas do domínio educacao."
+        regra_negocio: "Uma linha representa um registro de notas; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de notas; nota_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: nota_id
+        coluna_desempate: nota_id
+        obrigatorias: [nota_id]
+        positivas: [frequencia_pct]
+        colunas:
+          nota_id: {descricao: "Nota id registrado em notas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          matricula_id: {descricao: "Matricula id registrado em notas.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          disciplina: {descricao: "Disciplina registrado em notas.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
+          nota: {descricao: "Nota registrado em notas.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
+          frequencia_pct: {descricao: "Frequencia pct registrado em notas.", semantica: percentual, uso_analitico: medida, classificacao: INTERNO}
+          resultado: {descricao: "Resultado registrado em notas.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+      mensalidades:
+        papel: FATO
+        descricao: "Tabela de treino mensalidades do domínio educacao."
+        regra_negocio: "Uma linha representa um registro de mensalidades; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
+        grao: "Uma linha por registro de mensalidades; mensalidade_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
+        chave: mensalidade_id
+        coluna_data: data_vencimento
+        coluna_desempate: data_vencimento
+        obrigatorias: [mensalidade_id, data_vencimento]
+        positivas: [valor]
+        colunas:
+          mensalidade_id: {descricao: "Mensalidade id registrado em mensalidades.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          matricula_id: {descricao: "Matricula id registrado em mensalidades.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
+          competencia: {descricao: "Competencia registrado em mensalidades.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          valor: {descricao: "Valor registrado em mensalidades.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
+          data_vencimento: {descricao: "Data vencimento registrado em mensalidades.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          data_pagamento: {descricao: "Data pagamento registrado em mensalidades.", semantica: data_hora, uso_analitico: temporal, classificacao: INTERNO}
+          status: {descricao: "Status registrado em mensalidades.", semantica: status, uso_analitico: filtro, classificacao: INTERNO}
+    relacionamentos:
+      - {tabela_origem: matriculas, coluna_origem: aluno_id, tabela_destino: alunos, coluna_destino: aluno_id}
+      - {tabela_origem: matriculas, coluna_origem: curso_id, tabela_destino: cursos, coluna_destino: curso_id}
+      - {tabela_origem: notas, coluna_origem: matricula_id, tabela_destino: matriculas, coluna_destino: matricula_id}
+      - {tabela_origem: mensalidades, coluna_origem: matricula_id, tabela_destino: matriculas, coluna_destino: matricula_id}
+
   # Exemplo de segundo banco selecionando apenas 3 tabelas específicas:
   # meu_erp:
   #   descricao: "ERP Produção (somente leitura na origem)"
