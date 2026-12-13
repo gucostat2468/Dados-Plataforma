@@ -71,7 +71,10 @@ def test_construir_select_silver_moeda_e_data():
         "estado": {"normalizacao": "maiusculas"},
     }})
     assert any("numeric(18,2)" in e for e in exprs)
-    assert any("TO_DATE" in e for e in exprs)
+    # data so converte depois de validar o calendario (make_date);
+    # cast/TO_DATE direto derrubava a rodada com 2026-02-30
+    assert any("make_date" in e for e in exprs)
+    assert not any("TO_DATE" in e for e in exprs)
     assert any("UPPER(" in e for e in exprs)
 
 

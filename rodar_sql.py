@@ -242,8 +242,11 @@ def main() -> None:
         for info in infos:
             res = executar_silver_tabela(destino, args.banco, info, cfg_exec, Path("sql"), incremental=False)
             resumos_silver.append(res)
+            detalhe_data = (f"; {res['linhas_data_invalida']:,} com data invalida"
+                            if res.get("linhas_data_invalida") else "")
             print(f"  Silver [{res['tabela']}]: {res['linhas_origem']:,} -> {res['linhas_silver']:,}; "
-                  f"{res['linhas_duplicadas']:,} duplicadas; {res['linhas_quarentena']:,} separadas para revisao".replace(",", "."))
+                  f"{res['linhas_duplicadas']:,} duplicadas; {res['linhas_quarentena']:,} separadas para revisao"
+                  f"{detalhe_data}".replace(",", "."))
 
         gold_info = construir_gold_staging(destino, infos, cfg_exec)
         reconciliacao = auditar_sql_silver_vs_gold(destino, schema_silver_stg, gold_info["schema_staging"], gold_info)
