@@ -264,7 +264,7 @@ bancos:
         positivas: [preco, custo, estoque]
         colunas:
           produto_id: {descricao: "Produto id registrado em produtos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
-          nome: {descricao: "Nome registrado em produtos.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          nome: {descricao: "Nome registrado em produtos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
           categoria: {descricao: "Categoria registrado em produtos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
           preco: {descricao: "Preco registrado em produtos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
           custo: {descricao: "Custo registrado em produtos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
@@ -398,7 +398,7 @@ bancos:
         positivas: [centro_custo]
         colunas:
           departamento_id: {descricao: "Departamento id registrado em departamentos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
-          nome: {descricao: "Nome registrado em departamentos.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          nome: {descricao: "Nome registrado em departamentos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
           centro_custo: {descricao: "Centro custo registrado em departamentos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}
       cargos:
         papel: DIM
@@ -443,6 +443,7 @@ bancos:
         regra_negocio: "Uma linha representa um registro de folha pagamento; regras e sujeiras plantadas estão documentadas no LEIA-ME dos bancos de treino."
         grao: "Uma linha por registro de folha pagamento; folha_id identifica a linha (sem PK na origem, duplicados plantados vão para quarentena)."
         chave: folha_id
+        coluna_data: competencia
         coluna_desempate: folha_id
         obrigatorias: [folha_id]
         positivas: [salario_bruto, beneficios, descontos, salario_liquido, horas_extras]
@@ -525,7 +526,7 @@ bancos:
         positivas: [peso_ponderacao]
         colunas:
           segmento_id: {descricao: "Segmento id registrado em segmentos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
-          nome: {descricao: "Nome registrado em segmentos.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          nome: {descricao: "Nome registrado em segmentos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
           peso_ponderacao: {descricao: "Peso ponderacao registrado em segmentos.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
       questionarios:
         papel: DIM
@@ -624,7 +625,7 @@ bancos:
         obrigatorias: [convenio_id]
         colunas:
           convenio_id: {descricao: "Convenio id registrado em convenios.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
-          nome: {descricao: "Nome registrado em convenios.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          nome: {descricao: "Nome registrado em convenios.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
           tipo: {descricao: "Tipo registrado em convenios.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
       pacientes:
         papel: DIM
@@ -737,7 +738,7 @@ bancos:
         positivas: [capacidade_diaria]
         colunas:
           cd_id: {descricao: "Cd id registrado em centros distribuicao.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
-          nome: {descricao: "Nome registrado em centros distribuicao.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          nome: {descricao: "Nome registrado em centros distribuicao.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
           cidade: {descricao: "Cidade registrado em centros distribuicao.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO}
           uf: {descricao: "Uf registrado em centros distribuicao.", semantica: geografico, uso_analitico: dimensao, classificacao: INTERNO, normalizacao: maiusculas}
           capacidade_diaria: {descricao: "Capacidade diaria registrado em centros distribuicao.", semantica: quantidade, uso_analitico: medida, classificacao: INTERNO}
@@ -844,7 +845,7 @@ bancos:
         positivas: [mensalidade, duracao_meses]
         colunas:
           curso_id: {descricao: "Curso id registrado em cursos.", semantica: identificador, uso_analitico: chave, classificacao: INTERNO}
-          nome: {descricao: "Nome registrado em cursos.", semantica: pessoa, uso_analitico: sensivel, classificacao: DADO_PESSOAL}
+          nome: {descricao: "Nome registrado em cursos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
           area: {descricao: "Area registrado em cursos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
           modalidade: {descricao: "Modalidade registrado em cursos.", semantica: categoria, uso_analitico: dimensao, classificacao: INTERNO}
           mensalidade: {descricao: "Mensalidade registrado em cursos.", semantica: valor_monetario, uso_analitico: medida, classificacao: INTERNO}

@@ -22,7 +22,15 @@ def _colunas_silver(conn, schema_silver: str, tabela: str) -> list[dict]:
 
 def _coluna_excluida_da_gold(nome: str, metadados: dict[str, dict]) -> bool:
     classificacao = str(metadados.get(normalizar_nome(nome), {}).get("classificacao", "")).upper()
-    return eh_coluna_lgpd(nome) or classificacao in {"CONFIDENCIAL", "DADO_PESSOAL", "DADO_SENSIVEL"}
+    if classificacao in {"CONFIDENCIAL", "DADO_PESSOAL", "DADO_SENSIVEL"}:
+        return True
+    # Classificacao explicita de quem conhece o negocio vence a heuristica
+    # por nome: salario_bruto declarado INTERNO e medida da folha, nao pode
+    # sumir da Gold porque o nome contem "salario"; nome de produto/curso
+    # declarado INTERNO idem. Sem declaracao, a heuristica LGPD protege.
+    if classificacao in {"INTERNO", "PUBLICO", "PÚBLICO"}:
+        return False
+    return eh_coluna_lgpd(nome)
 
 
 def _metadados_tabela(regra: dict, colunas_gold: list[str]) -> dict:
@@ -107,6 +115,54 @@ def construir_gold_staging(
 
     tabelas_criadas: dict[str, dict] = {}
     relacionamentos: list[dict] = []
+    relacionamentos_nao_publicados: list[dict] = []
+
+    # Relacoes declaradas (config) + FKs reais da origem. So elas ligam
+    # tabelas: nome de coluna igual, sozinho, nao prova relacionamento
+    # (cliente_id em duas tabelas pode ser outra coisa) e ligar por
+    # coincidencia de nome publica numero errado em silencio.
+    relacoes_todas = list(relacoes_configuradas) + [
+        {"tabela_origem": i.nome, **fk} for i in infos for fk in i.fks
+    ]
+    nomes_dim = {normalizar_nome(i.nome) for i in dims_info}
+    nomes_fato = {normalizar_nome(i.nome) for i in fatos_info}
+
+    def _rels(origem_norm: str, destinos: set[str]) -> list[dict]:
+        vistas, saida = set(), []
+        for rel in relacoes_todas:
+            if normalizar_nome(rel.get("tabela_origem", "")) != origem_norm:
+                continue
+            destino = normalizar_nome(rel.get("tabela_destino", ""))
+            if destino not in destinos:
+                continue
+            chave = (normalizar_nome(rel.get("coluna_origem", "")), destino,
+                     normalizar_nome(rel.get("coluna_destino", "")))
+            if chave in vistas or not chave[0] or not chave[2]:
+                continue
+            vistas.add(chave)
+            saida.append({"coluna_origem": chave[0], "tabela_destino": destino,
+                          "coluna_destino": chave[2]})
+        return saida
+
+    # Dimensao que aponta para outra dimensao (snowflake declarado, ex.:
+    # funcionarios -> departamentos/cargos) precisa nascer depois da
+    # dimensao destino, para a FK sk_* ser real e o Power BI filtrar
+    # fato por cargo/departamento. Antes a coluna natural ficava solta
+    # na dimensao e a dimensao destino nascia desconectada do modelo.
+    dims_ordenadas: list = []
+    pendentes = list(dims_info)
+    while pendentes:
+        prontas = [i for i in pendentes
+                   if all(r["tabela_destino"] in {normalizar_nome(x.nome) for x in dims_ordenadas}
+                          or r["tabela_destino"] == normalizar_nome(i.nome)
+                          for r in _rels(normalizar_nome(i.nome), nomes_dim))]
+        if not prontas:
+            raise ValueError(
+                "Relacionamentos entre dimensoes formam ciclo: "
+                + ", ".join(i.nome for i in pendentes)
+                + ". Revise os relacionamentos declarados.")
+        dims_ordenadas.extend(prontas)
+        pendentes = [i for i in pendentes if i not in prontas]
 
     with engine.begin() as conn:
         conn.execute(text(f"DROP SCHEMA IF EXISTS {quote_ident(schema_stg)} CASCADE"))
@@ -114,7 +170,7 @@ def construir_gold_staging(
 
         # 1. Criar Dimensões (DIM_*)
         mapa_dim_pk: dict[str, dict] = {}  # chave_negocio -> {dim_nome, sk_col, tipo_pk}
-        for info in dims_info:
+        for info in dims_ordenadas:
             t_norm = normalizar_nome(info.nome)
             dim_nome = f"dim_{t_norm}"
             sk_col = f"sk_{t_norm}"
@@ -163,24 +219,62 @@ def construir_gold_staging(
             dim_fqn = f"{quote_ident(schema_stg)}.{quote_ident(dim_nome)}"
             sil_fqn = f"{quote_ident(schema_sil)}.{quote_ident(t_norm)}"
 
+            # Snowflake declarado: coluna que aponta para outra dimensao
+            # vira sk_<destino> com FK real (role-playing ganha sufixo da
+            # coluna de origem para nao colidir).
+            snow_rels = [r for r in _rels(t_norm, nomes_dim)
+                         if r["tabela_destino"] != t_norm
+                         and f"dim_{r['tabela_destino']}" in tabelas_criadas
+                         and r["coluna_origem"] in {c["column_name"] for c in cols_gold}]
+            contagem_destino: dict[str, int] = {}
+            for r in snow_rels:
+                contagem_destino[r["tabela_destino"]] = contagem_destino.get(r["tabela_destino"], 0) + 1
+            snow_por_coluna: dict[str, dict] = {}
+            for r in snow_rels:
+                destino = r["tabela_destino"]
+                sk_destino = (f"sk_{destino}" if contagem_destino[destino] == 1
+                              else f"sk_{destino}_{r['coluna_origem']}")
+                snow_por_coluna[r["coluna_origem"]] = {**r, "sk_destino": sk_destino,
+                                                       "dim_destino": f"dim_{destino}"}
+            select_dim = [f"ROW_NUMBER() OVER (ORDER BY sub.{quote_ident(pk_neg)})::bigint AS {quote_ident(sk_col)}"]
+            joins_dim: list[str] = []
+            cols_saida: list[str] = []
+            for idx_c, c in enumerate(cols_gold):
+                cn = c["column_name"]
+                if cn in snow_por_coluna:
+                    snow = snow_por_coluna[cn]
+                    alias = f"sd{idx_c}"
+                    destino_fqn = f"{quote_ident(schema_stg)}.{quote_ident(snow['dim_destino'])}"
+                    joins_dim.append(
+                        f"LEFT JOIN {destino_fqn} {alias} "
+                        f"ON {alias}.{quote_ident(snow['coluna_destino'])}::text = sub.{quote_ident(cn)}::text")
+                    select_dim.append(
+                        f"COALESCE({alias}.{quote_ident(f'sk_{snow['tabela_destino']}')}, -1)::bigint "
+                        f"AS {quote_ident(snow['sk_destino'])}")
+                    cols_saida.append(snow["sk_destino"])
+                else:
+                    select_dim.append(f"sub.{quote_ident(cn)}")
+                    cols_saida.append(cn)
+
             conn.execute(text(f"""
                 CREATE TABLE {dim_fqn} AS
-                SELECT
-                    ROW_NUMBER() OVER (ORDER BY {quote_ident(pk_neg)})::bigint AS {quote_ident(sk_col)},
-                    {col_defs}
+                SELECT {', '.join(select_dim)}
                 FROM (
                     SELECT DISTINCT ON ({quote_ident(pk_neg)}) {col_defs}
                     FROM {sil_fqn}
                     WHERE {quote_ident(pk_neg)} IS NOT NULL
                     ORDER BY {quote_ident(pk_neg)}
                 ) sub
+                {' '.join(joins_dim)}
             """))
 
             # Inserir membro desconhecido -1 (padrão Kimball) para garantir 0 órfãos
             vals_unknown = ["-1::bigint"]
             for c in cols_gold:
                 cn, dt = c["column_name"], c["data_type"].lower()
-                if cn == pk_neg:
+                if cn in snow_por_coluna:
+                    vals_unknown.append("-1::bigint")
+                elif cn == pk_neg:
                     if dt in ("integer", "bigint", "smallint", "numeric"):
                         vals_unknown.append("-1")
                     else:
@@ -190,11 +284,49 @@ def construir_gold_staging(
                 else:
                     vals_unknown.append("NULL")
 
+            cols_saida_sql = ", ".join(quote_ident(c) for c in cols_saida)
             conn.execute(text(
-                f"INSERT INTO {dim_fqn} ({quote_ident(sk_col)}, {col_defs}) VALUES ({', '.join(vals_unknown)})"
+                f"INSERT INTO {dim_fqn} ({quote_ident(sk_col)}, {cols_saida_sql}) VALUES ({', '.join(vals_unknown)})"
             ))
             conn.execute(text(f"ALTER TABLE {dim_fqn} ADD PRIMARY KEY ({quote_ident(sk_col)})"))
             conn.execute(text(f"CREATE INDEX {quote_ident(f'idx_{dim_nome}_{pk_neg}')} ON {dim_fqn} ({quote_ident(pk_neg)})"))
+            for cn, snow in snow_por_coluna.items():
+                destino_fqn = f"{quote_ident(schema_stg)}.{quote_ident(snow['dim_destino'])}"
+                nao_correspondidas = int(conn.execute(text(f"""
+                    SELECT COUNT(*) FROM {sil_fqn} s
+                    LEFT JOIN {destino_fqn} d
+                      ON d.{quote_ident(snow['coluna_destino'])}::text = s.{quote_ident(cn)}::text
+                    WHERE s.{quote_ident(cn)} IS NOT NULL
+                      AND d.{quote_ident(snow['coluna_destino'])} IS NULL
+                """)).scalar() or 0)
+                nulas_origem = int(conn.execute(text(
+                    f"SELECT COUNT(*) FROM {sil_fqn} WHERE {quote_ident(cn)} IS NULL"
+                )).scalar() or 0)
+                if nao_correspondidas and cfg_banco.get(
+                    "tratamento_chaves_sem_correspondencia", "bloquear"
+                ) == "bloquear":
+                    raise ValueError(
+                        f"{nao_correspondidas} chave(s) de {info.nome}.{cn} nao possuem dimensao correspondente; "
+                        "revise relacionamentos ou declare explicitamente tratamento_chaves_sem_correspondencia: membro_desconhecido."
+                    )
+                fk_name = f"fk_{dim_nome}_{snow['sk_destino']}"[:60]
+                idx_name = f"idx_{dim_nome}_{snow['sk_destino']}"[:60]
+                conn.execute(text(
+                    f"ALTER TABLE {dim_fqn} ADD CONSTRAINT {quote_ident(fk_name)} "
+                    f"FOREIGN KEY ({quote_ident(snow['sk_destino'])}) "
+                    f"REFERENCES {destino_fqn} ({quote_ident(f'sk_{snow['tabela_destino']}')})"
+                ))
+                conn.execute(text(
+                    f"CREATE INDEX {quote_ident(idx_name)} ON {dim_fqn} ({quote_ident(snow['sk_destino'])})"))
+                relacionamentos.append({
+                    "fato": dim_nome, "coluna_fato": snow["sk_destino"],
+                    "dim": snow["dim_destino"],
+                    "coluna_dim": f"sk_{snow['tabela_destino']}",
+                    "orfaos": 0, "coluna_origem": cn,
+                    "chave_dimensao": snow["coluna_destino"],
+                    "chaves_sem_correspondencia": nao_correspondidas,
+                    "chaves_nulas": nulas_origem, "tipo_relacao": "dimensao_dimensao",
+                })
 
             # Dicionário de dados vivo no PostgreSQL
             desc_dim = str(regra.get("descricao", "")).strip().replace("'", "''")
@@ -203,43 +335,27 @@ def construir_gold_staging(
             conn.execute(text(
                 f"COMMENT ON COLUMN {dim_fqn}.{quote_ident(sk_col)} IS 'Chave substituta (Surrogate Key) — PK da dimensão para relacionamento 1:N no Power BI.'"
             ))
-            for c in cols_gold:
+            for c, cn_saida in zip(cols_gold, cols_saida):
                 desc_c = str(metadados_col.get(normalizar_nome(c["column_name"]), {}).get("descricao", "")).strip()
+                if c["column_name"] in snow_por_coluna:
+                    desc_c = (f"Chave substituta para {snow_por_coluna[c['column_name']]['dim_destino']} "
+                              f"(origem: {c['column_name']}). {desc_c}").strip()
                 if not desc_c:
                     desc_c = "Chave natural de negocio vinda do sistema de origem." if c["column_name"] == pk_neg else f"Atributo descritivo da dimensao {dim_nome}."
                 desc_c = desc_c.replace("'", "''")
-                conn.execute(text(f"COMMENT ON COLUMN {dim_fqn}.{quote_ident(c['column_name'])} IS '{desc_c}'"))
+                conn.execute(text(f"COMMENT ON COLUMN {dim_fqn}.{quote_ident(cn_saida)} IS '{desc_c}'"))
 
             linhas_dim = int(conn.execute(text(f"SELECT COUNT(*) FROM {dim_fqn}")).scalar() or 0)
             mapa_dim_pk[pk_neg] = {"dim_nome": dim_nome, "sk_col": sk_col, "pk_neg": pk_neg}
             tabelas_criadas[dim_nome] = {
+                **_metadados_tabela(regra, cols_saida),
                 "tipo": "DIM",
                 "linhas": linhas_dim,
                 "pk": sk_col,
                 "chave_negocio": [pk_neg],
-                "colunas": [sk_col] + [c["column_name"] for c in cols_gold],
+                "colunas": [sk_col] + cols_saida,
                 "origem": f"{schema_sil}.{t_norm}",
-                **_metadados_tabela(regra, [c["column_name"] for c in cols_gold]),
             }
-
-        # Relações declaradas no projeto completam constraints ausentes na origem e
-        # permitem que chaves com nomes diferentes sejam ligadas sem inferência.
-        relacoes_modelo = list(relacoes_configuradas)
-        relacoes_modelo.extend(
-            {"tabela_origem": i.nome, **fk} for i in infos for fk in i.fks
-        )
-        for rel in relacoes_modelo:
-            destino = normalizar_nome(rel.get("tabela_destino", ""))
-            coluna_origem = normalizar_nome(rel.get("coluna_origem", ""))
-            coluna_destino = normalizar_nome(rel.get("coluna_destino", ""))
-            dim_nome = f"dim_{destino}"
-            if dim_nome not in tabelas_criadas or not coluna_origem or not coluna_destino:
-                continue
-            dim_meta = next((m for m in mapa_dim_pk.values() if m["dim_nome"] == dim_nome), None)
-            if dim_meta:
-                mapa_dim_pk[coluna_origem] = {
-                    **dim_meta, "pk_neg": coluna_destino,
-                }
 
         # 2. Detectar intervalo de datas dos FATOs e criar dim_calendario
         min_data, max_data = None, None
@@ -263,42 +379,62 @@ def construir_gold_staging(
         if tem_calendario:
             cal_fqn = f"{quote_ident(schema_stg)}.{quote_ident('dim_calendario')}"
             if min_data and max_data:
+                # Mesmas colunas de leitura do calendario da esteira de
+                # arquivos (nome_mes, nome_dia_semana, semestre...), para o
+                # guia do Power BI valer igual em qualquer esteira.
                 sql_calendario = f"""
                 CREATE TABLE {cal_fqn} AS
                 SELECT
                     TO_CHAR(d, 'YYYYMMDD')::integer AS sk_tempo,
                     d::date AS data,
                     EXTRACT(YEAR FROM d)::integer AS ano,
+                    ((EXTRACT(MONTH FROM d)::integer - 1) / 6 + 1) AS semestre,
                     EXTRACT(QUARTER FROM d)::integer AS trimestre,
                     EXTRACT(MONTH FROM d)::integer AS mes,
+                    (ARRAY['janeiro','fevereiro','março','abril','maio','junho','julho',
+                           'agosto','setembro','outubro','novembro','dezembro'])
+                        [EXTRACT(MONTH FROM d)::integer] AS nome_mes,
                     TO_CHAR(d, 'YYYY-MM') AS ano_mes,
+                    (EXTRACT(YEAR FROM d)::integer * 100 + EXTRACT(MONTH FROM d)::integer) AS ano_mes_numero,
                     EXTRACT(DAY FROM d)::integer AS dia,
                     EXTRACT(ISODOW FROM d)::integer AS dia_semana_num,
+                    EXTRACT(ISODOW FROM d)::integer AS dia_semana_numero,
+                    (ARRAY['segunda-feira','terça-feira','quarta-feira','quinta-feira',
+                           'sexta-feira','sábado','domingo'])
+                        [EXTRACT(ISODOW FROM d)::integer] AS nome_dia_semana,
+                    (EXTRACT(ISODOW FROM d)::integer >= 6) AS fim_de_semana,
                     'Valida'::text AS status_data
                 FROM GENERATE_SERIES(CAST(:dmin AS date), CAST(:dmax AS date), INTERVAL '1 day') AS d
                 UNION ALL
-                SELECT -1, NULL::date, 0, 0, 0, 'Nao informado', 0, 0, 'Data nao informada'
+                SELECT -1, NULL::date, 0, 0, 0, 0, 'Não informado', 'Nao informado', 0, 0, 0, 0,
+                    'Não informado', FALSE, 'Data nao informada'
                 """
                 params_calendario = {"dmin": min_data, "dmax": max_data}
             else:
                 sql_calendario = f"""
                 CREATE TABLE {cal_fqn} AS
                 SELECT -1::integer AS sk_tempo, NULL::date AS data, 0::integer AS ano,
-                    0::integer AS trimestre, 0::integer AS mes, 'Nao informado'::text AS ano_mes,
-                    0::integer AS dia, 0::integer AS dia_semana_num, 'Data nao informada'::text AS status_data
+                    0::integer AS semestre, 0::integer AS trimestre, 0::integer AS mes,
+                    'Não informado'::text AS nome_mes, 'Nao informado'::text AS ano_mes,
+                    0::integer AS ano_mes_numero, 0::integer AS dia,
+                    0::integer AS dia_semana_num, 0::integer AS dia_semana_numero,
+                    'Não informado'::text AS nome_dia_semana, FALSE AS fim_de_semana,
+                    'Data nao informada'::text AS status_data
                 """
                 params_calendario = {}
             conn.execute(text(sql_calendario), params_calendario)
             conn.execute(text(f"ALTER TABLE {cal_fqn} ADD PRIMARY KEY (sk_tempo)"))
             conn.execute(text(
-                f"COMMENT ON TABLE {cal_fqn} IS 'Dimensão calendário contínua ({min_data} a {max_data}) + linha -1 (Data não informada). Marcar como Tabela de Datas no Power BI.'"
+                f"COMMENT ON TABLE {cal_fqn} IS 'Dimensão calendário contínua ({min_data} a {max_data}) + linha -1 (Data não informada, data NULL). Nao marcar como Tabela de Datas no Power BI enquanto a linha -1 existir: a validacao exige datas unicas, continuas e sem nulo. Filtre status_data = Valida nas analises temporais.'"
             ))
             linhas_cal = int(conn.execute(text(f"SELECT COUNT(*) FROM {cal_fqn}")).scalar() or 0)
             tabelas_criadas["dim_calendario"] = {
                 "tipo": "DIM",
                 "linhas": linhas_cal,
                 "pk": "sk_tempo",
-                "colunas": ["sk_tempo", "data", "ano", "trimestre", "mes", "ano_mes", "dia", "dia_semana_num", "status_data"],
+                "colunas": ["sk_tempo", "data", "ano", "semestre", "trimestre", "mes", "nome_mes",
+                            "ano_mes", "ano_mes_numero", "dia", "dia_semana_num",
+                            "dia_semana_numero", "nome_dia_semana", "fim_de_semana", "status_data"],
                 "origem": "gerada_automaticamente",
                 "descricao": "Calendario continuo gerado para analise temporal; a data -1 representa data nao informada.",
                 "regra_negocio": "Uma linha por dia entre as datas observadas nos fatos.",
@@ -333,20 +469,40 @@ def construir_gold_staging(
                 select_parts.append(f"COALESCE(TO_CHAR(f.{quote_ident(dcol)}::date, 'YYYYMMDD')::integer, -1) AS sk_tempo")
                 fks_criadas.append(("sk_tempo", "dim_calendario", "sk_tempo", None, None))
 
+            # Ligacao fato->dimensao so por relacionamento declarado ou FK
+            # real da origem. Coluna com nome igual a chave de uma dimensao,
+            # sem relacao declarada, fica como chave degenerada no fato e
+            # entra em relacionamentos_nao_publicados para revisao humana.
+            fato_rels = [r for r in _rels(t_norm, nomes_dim)
+                         if f"dim_{r['tabela_destino']}" in tabelas_criadas
+                         and r["coluna_origem"] in {c["column_name"] for c in cols_gold}]
+            contagem_destino_f: dict[str, int] = {}
+            for r in fato_rels:
+                contagem_destino_f[r["tabela_destino"]] = contagem_destino_f.get(r["tabela_destino"], 0) + 1
+            rel_por_coluna: dict[str, dict] = {}
+            for r in fato_rels:
+                destino = r["tabela_destino"]
+                sk_destino = (f"sk_{destino}" if contagem_destino_f[destino] == 1
+                              else f"sk_{destino}_{r['coluna_origem']}")
+                rel_por_coluna[r["coluna_origem"]] = {
+                    **r, "sk_destino": sk_destino, "dim_destino": f"dim_{destino}"}
             for idx_c, c in enumerate(cols_gold):
                 cn = c["column_name"]
-                if cn in mapa_dim_pk:
+                if cn in rel_por_coluna:
                     if cn in chaves_negocio:
                         select_parts.append(f"f.{quote_ident(cn)} AS {quote_ident(f'negocio_{cn}')}")
-                    dmeta = mapa_dim_pk[cn]
+                    rel_f = rel_por_coluna[cn]
                     alias_d = f"d{idx_c}"
-                    dim_fqn = f"{quote_ident(schema_stg)}.{quote_ident(dmeta['dim_nome'])}"
+                    dim_fqn = f"{quote_ident(schema_stg)}.{quote_ident(rel_f['dim_destino'])}"
                     joins.append(
-                        f"LEFT JOIN {dim_fqn} {alias_d} ON {alias_d}.{quote_ident(dmeta['pk_neg'])}::text = f.{quote_ident(cn)}::text"
+                        f"LEFT JOIN {dim_fqn} {alias_d} ON {alias_d}.{quote_ident(rel_f['coluna_destino'])}::text = f.{quote_ident(cn)}::text"
                     )
-                    select_parts.append(f"COALESCE({alias_d}.{quote_ident(dmeta['sk_col'])}, -1)::bigint AS {quote_ident(dmeta['sk_col'])}")
+                    select_parts.append(
+                        f"COALESCE({alias_d}.{quote_ident(f'sk_{rel_f['tabela_destino']}')}, -1)::bigint "
+                        f"AS {quote_ident(rel_f['sk_destino'])}")
                     fks_criadas.append((
-                        dmeta["sk_col"], dmeta["dim_nome"], dmeta["sk_col"], cn, dmeta["pk_neg"],
+                        rel_f["sk_destino"], rel_f["dim_destino"],
+                        f"sk_{rel_f['tabela_destino']}", cn, rel_f["coluna_destino"],
                     ))
                 else:
                     select_parts.append(f"f.{quote_ident(cn)}")
@@ -416,15 +572,15 @@ def construir_gold_staging(
             cols_fato = {r["column_name"] for r in _colunas_silver(conn, schema_stg, fato_nome)}
             for c in cols_gold:
                 cn = c["column_name"]
-                if cn in mapa_dim_pk:
-                    alvo = mapa_dim_pk[cn]["sk_col"]
+                if cn in rel_por_coluna:
+                    alvo = rel_por_coluna[cn]["sk_destino"]
                 else:
                     alvo = cn
                 if alvo not in cols_fato:
                     continue
                 desc_c = str(metadados_col.get(normalizar_nome(cn), {}).get("descricao", "")).strip()
-                if cn in mapa_dim_pk:
-                    desc_c = (f"Chave substituta para {mapa_dim_pk[cn]['dim_nome']} "
+                if cn in rel_por_coluna:
+                    desc_c = (f"Chave substituta para {rel_por_coluna[cn]['dim_destino']} "
                               f"(origem: {cn}). {desc_c}").strip()
                 if not desc_c:
                     continue
@@ -436,16 +592,38 @@ def construir_gold_staging(
             cols_f_atu = [r["column_name"] for r in _colunas_silver(conn, schema_stg, fato_nome)]
             linhas_f = int(conn.execute(text(f"SELECT COUNT(*) FROM {fato_fqn}")).scalar() or 0)
             tabelas_criadas[fato_nome] = {
+                **_metadados_tabela(regra, cols_f_atu),
                 "tipo": "FATO",
                 "linhas": linhas_f,
                 "pk": "sk_id",
                 "colunas": cols_f_atu,
                 "coluna_data": dcol,
                 "origem": f"{schema_sil}.{t_norm}",
-                "chave_negocio": [f"negocio_{normalizar_nome(x)}" if normalizar_nome(x) in mapa_dim_pk else normalizar_nome(x)
+                # Nome publicado da chave: negocio_* quando a coluna virou
+                # sk_*; o unpack de metadados nao pode sobrescrever isto
+                # (a auditoria procurava a chave com o nome da origem).
+                "chave_negocio": [f"negocio_{normalizar_nome(x)}" if normalizar_nome(x) in rel_por_coluna else normalizar_nome(x)
                                    for x in chaves_negocio],
-                **_metadados_tabela(regra, cols_f_atu),
             }
+            # Fato->fato declarado nao vira relacao no Power BI (ligar fato
+            # em fato gera total ambiguo): a chave fica degenerada no fato
+            # filho e a relacao fica registrada para decisao de modelagem
+            # (herdar dimensoes conformadas do fato pai ou ponte).
+            for r in _rels(t_norm, nomes_fato):
+                relacionamentos_nao_publicados.append({
+                    "fato": fato_nome, "coluna_fato": r["coluna_origem"],
+                    "dim": f"fato_{r['tabela_destino']}",
+                    "coluna_dim": r["coluna_destino"],
+                    "motivo": "fato_fato: chave degenerada no fato filho; nao ligar fato em fato no Power BI",
+                })
+            for c in cols_gold:
+                cn = c["column_name"]
+                if cn not in rel_por_coluna and cn in mapa_dim_pk:
+                    relacionamentos_nao_publicados.append({
+                        "fato": fato_nome, "coluna_fato": cn,
+                        "dim": mapa_dim_pk[cn]["dim_nome"], "coluna_dim": cn,
+                        "motivo": "nome igual a chave de dimensao sem relacionamento declarado; nao ligado por coincidencia de nome",
+                    })
 
     return {
         "modelo_analitico": "estrela",
@@ -454,6 +632,7 @@ def construir_gold_staging(
         "schema_gold": schema_gold,
         "tabelas": tabelas_criadas,
         "relacionamentos": relacionamentos,
+        "relacionamentos_nao_publicados": relacionamentos_nao_publicados,
     }
 
 
