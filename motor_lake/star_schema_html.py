@@ -56,8 +56,73 @@ def _situacao(sem_par, linhas):
     return ("aviso" if pct < 0.05 else "erro"), pct
 
 
+def _montar_modelo_gold(contexto):
+    """Modelo a partir do Gold PUBLICADO (esteira SQL), nao da amostra.
+
+    A amostra do relatorio tem teto de linhas: usar len(amostra) fazia o
+    HTML anunciar 20.000 linhas para fato de 27.262 e sem_par de amostra
+    (0 onde o publicado tinha 89). Quem replica no Power BI a partir do
+    HTML precisa do numero publicado, do grao declarado e das relacoes
+    reais, incluindo snowflake dimensao->dimensao.
+    """
+    gold = contexto.get("_gold_info") or {}
+    tabelas_gold = gold.get("tabelas") or {}
+    if not tabelas_gold:
+        return None
+    projeto = contexto["projeto"]
+    amostras = {**contexto.get("fatos", {}), **contexto.get("dims", {})}
+    tabelas = []
+    for nome, meta in tabelas_gold.items():
+        tipo = {"FATO": "fato", "DIM": "dimensao"}.get(meta.get("tipo"), "dimensao")
+        if nome == "dim_calendario":
+            tipo = "calendario"
+        metadados = meta.get("metadados_colunas") or {}
+        medidas = [c for c in meta.get("colunas", [])
+                   if str((metadados.get(c) or {}).get("uso_analitico", "")).lower() == "medida"]
+        amostra = amostras.get(nome)
+        colunas = []
+        for c in meta.get("colunas", []):
+            if c == meta.get("pk") or c in (meta.get("chave_negocio") or []):
+                papel = "chave"
+            elif str(c).startswith("sk_"):
+                papel = "liga"
+            elif c in medidas:
+                papel = "medida"
+            elif _pessoal(c):
+                papel = "pessoal"
+            else:
+                papel = "atributo"
+            icone = _icone(amostra[c]) if amostra is not None and c in amostra else "ABC"
+            colunas.append({"nome": str(c), "icone": icone, "papel": papel})
+        linhas = int(meta.get("linhas") or 0)
+        if tipo == "dimensao":
+            linhas = max(linhas - 1, 0)  # sem a linha -1 "Não informado"
+        grao = str(meta.get("grao") or "").strip() or " + ".join(meta.get("chave_negocio") or []) or "–"
+        tabelas.append({"nome": nome, "tipo": tipo, "linhas": linhas,
+                        "colunas": colunas, "grao": grao, "medidas": medidas})
+    relacoes = []
+    for r in gold.get("relacionamentos") or []:
+        sem_par = int(r.get("chaves_sem_correspondencia") or 0) + int(r.get("chaves_nulas") or 0)
+        fato_meta = tabelas_gold.get(r.get("fato"), {})
+        situacao, pct = _situacao(sem_par, int(fato_meta.get("linhas") or 0))
+        relacoes.append({"fato": r["fato"], "dim": r["dim"],
+                         "col_fato": r["coluna_fato"], "col_dim": r["coluna_dim"],
+                         "sem_par": sem_par, "pct": pct, "situacao": situacao})
+    from motor_lake.dicionario_dax import montar_catalogo
+    dims, fatos = contexto["dims"], contexto["fatos"]
+    calendario = contexto.get("calendario")
+    catalogo = montar_catalogo(contexto.get("nome", ""), projeto, dims, fatos,
+                               calendario if calendario is not None and len(calendario) else None,
+                               silver=contexto.get("silver"))
+    return {"tabelas": tabelas, "relacoes": relacoes, "dax": catalogo,
+            "relacoes_nao_publicadas": gold.get("relacionamentos_nao_publicados") or []}
+
+
 def montar_modelo(contexto):
     """Tabelas, colunas (com o papel de cada uma) e relações, a partir do gold desta esteira."""
+    modelo_gold = _montar_modelo_gold(contexto)
+    if modelo_gold is not None:
+        return modelo_gold
     projeto = contexto["projeto"]
     modelo = projeto.get("modelo") or {}
     fatos_cfg = modelo.get("fatos") or {}
@@ -387,8 +452,16 @@ sel.innerHTML = (fatos.length > 1 ? `<option value="">Todas as estrelas (constel
 function organizar() {
   const escolhido = sel.value;
   const fs = escolhido ? fatos.filter(f => f.nome === escolhido) : fatos;
-  const rels = D.relacoes.filter(r => fs.some(f => f.nome === r.fato));
-  const dimsUsadas = [...new Set(rels.map(r => r.dim))];
+  // Snowflake: dimensao ligada em outra dimensao (ex.: departamentos ->
+  // funcionarios -> fato) entra na estrela pelo fechamento das relacoes.
+  let rels = D.relacoes.filter(r => fs.some(f => f.nome === r.fato));
+  let dimsUsadas = [...new Set(rels.map(r => r.dim))];
+  for (let mudou = true; mudou;) {
+    const novas = D.relacoes.filter(r => dimsUsadas.includes(r.fato) && !rels.includes(r));
+    mudou = novas.length > 0;
+    rels = [...rels, ...novas];
+    dimsUsadas = [...new Set(rels.map(r => r.dim))];
+  }
   const soltas = escolhido ? [] : D.tabelas.filter(t => t.tipo !== "fato" && !dimsUsadas.includes(t.nome)).map(t => t.nome);
   visiveis = [...fs.map(f => f.nome), ...dimsUsadas, ...soltas];
   pos = {};
@@ -398,7 +471,7 @@ function organizar() {
   fs.forEach(f => { pos[f.nome] = {x: XC, y}; y += altura(f) + GAP_F; });
   // 2) cada dimensão perto da altura média dos fatos que ela filtra (menos cruzamento de linhas)
   const alvo = d => {
-    const ys = rels.filter(r => r.dim === d).map(r => pos[r.fato].y + altura(porNome[r.fato]) / 2);
+    const ys = rels.filter(r => r.dim === d && pos[r.fato]).map(r => pos[r.fato].y + altura(porNome[r.fato]) / 2);
     return ys.length ? ys.reduce((a, b) => a + b, 0) / ys.length : y;
   };
   const ordem = [...dimsUsadas, ...soltas].map(n => ({n, alvo: alvo(n), h: altura(porNome[n])})).sort((a, b) => a.alvo - b.alvo);
@@ -605,6 +678,8 @@ const eMedia = m => /(^|_)(nota|nps|csat|ces|satisfacao|media|tempo|horas|minuto
 const dax = fatos.flatMap(f => { const n = f.nome.replace(/^fato_/, ""); return [`Linhas ${n} = COUNTROWS(${f.nome})`,
   ...f.medidas.map(m => eMedia(m) ? `Média ${m} (${n}) = AVERAGE(${f.nome}[${m}])` : `Total ${m} (${n}) = SUM(${f.nome}[${m}])`)]; });
 const calendario = D.tabelas.some(t => t.tipo === "calendario");
+const calCols = (D.tabelas.find(t => t.tipo === "calendario") || {colunas: []}).colunas.map(c => c.nome);
+const calTemDesconhecido = calCols.includes("status_data");
 const pessoais = D.tabelas.flatMap(t => t.colunas.filter(c => c.papel === "pessoal").map(c => `${t.nome}[${c.nome}]`));
 
 const passos = [
@@ -635,10 +710,11 @@ const passos = [
     <ol class="cliques"><li>Na <span class="botao-pbi">Exibição de modelo</span>, arraste ${fatos.length > 1 ? "os fatos" : "o fato"} para o <b>centro</b> e as dimensões em volta (como na aba <b>Desenho</b>).</li>
     ${fatos.length > 1 ? `<li><b>Com ${fatos.length} fatos, crie uma página de layout por estrela:</b> embaixo da tela, clique no <span class="botao-pbi">+</span> (ao lado de "Todas as tabelas") → arraste o fato para a página nova → botão direito no fato → <span class="botao-pbi">Adicionar tabelas relacionadas</span>. Renomeie a página com o nome do fato.</li>` : ""}
     <li><b>O que esperar:</b> ${fatos.length > 1 ? "uma página por fato, cada uma com uma estrela limpa; a página \"Todas as tabelas\" continua com a constelação inteira." : "o fato no meio, as linhas saindo como raios."}</li></ol>`],
-  ...(calendario ? [["Marcar o calendário como tabela de datas", `
-    <ol class="cliques"><li>No painel <b>Dados</b>, clique em <b>dim_calendario</b> → aba <span class="botao-pbi">Ferramentas de tabela</span> → <span class="botao-pbi">Marcar como tabela de datas</span> → escolha a coluna <b>data</b> → <span class="botao-pbi">OK</span>.</li>
-    <li>Clique na coluna <b>nome_mes</b> → <span class="botao-pbi">Ferramentas de coluna</span> → <span class="botao-pbi">Classificar por coluna</span> → <b>mes</b>. Faça o mesmo com <b>nome_dia_semana</b> → <b>dia_semana_numero</b>.</li>
-    <li><b>Por quê:</b> sem isso, os meses aparecem em ordem alfabética (abril, agosto, dezembro...) e as funções de tempo do DAX (acumulado no ano, mês anterior) não funcionam.</li></ol>`]] : []),
+  ...(calendario ? [[calTemDesconhecido ? "Calendário: ordenar os meses (não marcar como tabela de datas)" : "Marcar o calendário como tabela de datas", `
+    ${calTemDesconhecido ? `<div class="dica"><b>Não</b> marque esta dim_calendario como tabela de datas: ela tem a linha <b>-1 "Não informado"</b> com <b>data vazia</b>, e a validação do Power BI exige datas únicas, contínuas e sem vazio — vai recusar. A relação por <b>sk_tempo</b> já filtra o fato; nas análises temporais, filtre <b>status_data = Valida</b> para a linha -1 não entrar.</div>` : `<ol class="cliques"><li>No painel <b>Dados</b>, clique em <b>dim_calendario</b> → aba <span class="botao-pbi">Ferramentas de tabela</span> → <span class="botao-pbi">Marcar como tabela de datas</span> → escolha a coluna <b>data</b> → <span class="botao-pbi">OK</span>.</li></ol>`}
+    <ol class="cliques">
+    ${calCols.includes("nome_mes") ? `<li>Clique na coluna <b>nome_mes</b> → <span class="botao-pbi">Ferramentas de coluna</span> → <span class="botao-pbi">Classificar por coluna</span> → <b>mes</b>.${calCols.includes("nome_dia_semana") ? ` Faça o mesmo com <b>nome_dia_semana</b> → <b>${calCols.includes("dia_semana_numero") ? "dia_semana_numero" : "dia_semana_num"}</b>.` : ""}</li>` : ""}
+    <li><b>Por quê:</b> sem isso, os meses aparecem em ordem alfabética (abril, agosto, dezembro...)${calTemDesconhecido ? "." : " e as funções de tempo do DAX (acumulado no ano, mês anterior) não funcionam."}</li></ol>`]] : []),
   ["Esconder o que o leitor não precisa ver", `
     <ol class="cliques"><li>Em cada fato, botão direito nas colunas <b>sk_...</b>${calendario ? " e <b>data</b>" : ""} → <span class="botao-pbi">Ocultar na exibição de relatório</span>. Quem monta o gráfico usa as colunas da <b>dimensão</b> (ex.: o nome da categoria), nunca o número da chave.</li>
     ${pessoais.length ? `<li>🔒 Dados pessoais, oculte também: <b>${pessoais.map(esc).join(", ")}</b>.</li>` : ""}
