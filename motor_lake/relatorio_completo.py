@@ -1190,7 +1190,7 @@ def _star_schema(lv, c):
         return []
     ws = lv.aba("7. Star Schema", "STAR SCHEMA (ESQUEMA ESTRELA)",
                 f"{len(c['fatos'])} fato(s) e {len(c['dims'])} dimensão(ões){' + calendário' if len(c['calendario']) else ''}: "
-                "o que o Power BI lê (pasta 3_gold/<projeto>/modelo, arquivos .parquet).", 7, [30, 14, 34, 14, 30, 22, 22])
+                f"o que o Power BI lê (pasta {c.get('_pasta_modelo') or '3_gold/<projeto>/modelo'}, arquivos .parquet).", 7, [30, 14, 34, 14, 30, 22, 22])
     lv.faixa(ws, 3, "A — O DESENHO (FATO NO CENTRO, DIMENSÕES EM VOLTA)", 7)
     if c.get("_star_html"):
         ws.merge_range(4, 0, 4, 6, "", lv.link)
