@@ -260,7 +260,7 @@ def _escrever_resumo(ws, e, df, formatos):
 # modelo.xlsx
 # =========================================================================
 
-def escrever_livro_modelo(dims, fatos, calendario, projeto, caminho):
+def escrever_livro_modelo(dims, fatos, calendario, projeto, caminho, pontes=None):
     modelo_cfg = projeto.get("modelo") or {}
     dims_cfg, fatos_cfg = modelo_cfg.get("dimensoes") or {}, modelo_cfg.get("fatos") or {}
     sk_para_dim = {f"sk_{nd.removeprefix('dim_')}": nd for nd in dims}
@@ -283,6 +283,18 @@ def escrever_livro_modelo(dims, fatos, calendario, projeto, caminho):
         usam = [nf for nf, dff in fatos.items() if "data" in dff.columns]
         tabelas.append(("dim_calendario", "Dimensão de tempo", "uma por dia",
                         "data → " + ", ".join(usam), calendario))
+    pontes = pontes or {}
+    pontes_cfg = modelo_cfg.get("pontes") or {}
+    for np_, df in pontes.items():
+        pcfg = pontes_cfg.get(np_) or {}
+        grao_p = cfg._lista((fatos_cfg.get(pcfg.get("fato")) or {}).get("grao"))
+        tabelas.append((
+            np_, "Ponte M:N (liga fato a dimensão muitos-para-muitos)",
+            "uma por " + " + ".join(grao_p + [c for c in df.columns
+                                              if c.startswith("sk_")]),
+            f"{pcfg.get('fato')} → {np_} → {pcfg.get('dimensao')}"
+            + (f"; peso {pcfg['peso']}" if pcfg.get("peso") else ""),
+            df))
 
     # nome de tabela longo/proibido não pode quebrar a escrita nem
     # colidir com as abas fixas (o Parquet guarda o nome inteiro)
@@ -329,7 +341,7 @@ def escrever_livro_modelo(dims, fatos, calendario, projeto, caminho):
         # aba do dicionário DAX completo (mesmo catálogo do .md/.dax e do HTML)
         from motor_lake.dicionario_dax import montar_catalogo
         nome_projeto = Path(caminho).stem.removesuffix("_modelo")
-        catalogo = montar_catalogo(nome_projeto, projeto, dims, fatos, calendario)
+        catalogo = montar_catalogo(nome_projeto, projeto, dims, fatos, calendario, pontes=pontes)
         ws_dax = livro.add_worksheet("Dicionário DAX")
         _pagina(ws_dax, "Dicionário DAX", repetir=(0, 3))
         ws_dax.set_tab_color(NAVY)

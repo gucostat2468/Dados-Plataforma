@@ -261,6 +261,79 @@ def auditar_catalogo_dax(catalogo, modelo, relacoes=None,
     return problemas
 
 
+def conferir_ponte_papeis(catalogo, projeto, modelo):
+    """Ponte M:N e papel de dimensão declarados no DAX oficial.
+
+    Declarar ponte/papel e o catálogo sair sem a medida oficial
+    (ponderada/TREATAS da ponte, USERELATIONSHIP do papel inativo)
+    é entrega errada em silêncio: quem monta pelo dicionário soma
+    o fato direto e duplica, ou cria duas relações ativas e cai
+    no erro de ambiguidade. Reprova nomeando o que falta.
+    """
+    problemas = []
+    modelo_cfg = (projeto or {}).get("modelo") or {}
+    oficiais = [m for m in catalogo.get("medidas") or []
+                if m.get("status") == "oficial"]
+    textos = [str(m.get("dax") or "") for m in oficiais]
+    for np_, pcfg in (modelo_cfg.get("pontes") or {}).items():
+        pcfg = pcfg if isinstance(pcfg, dict) else {}
+        if np_ not in modelo:
+            problemas.append(
+                f"ponte M:N {np_!r} declarada mas não publicada: "
+                "sem tabela da ponte não há recorte M:N oficial")
+            continue
+        if not any(np_ in t for t in textos):
+            problemas.append(
+                f"dicionário DAX: ponte M:N {np_!r} publicada sem "
+                "nenhuma medida oficial da ponte (linhas/membros/"
+                "recorte) — somar o fato direto duplicaria")
+        peso = pcfg.get("peso")
+        if peso and not any(peso in t and np_ in t for t in textos):
+            problemas.append(
+                f"dicionário DAX: ponte {np_!r} tem peso "
+                f"{peso!r} declarado mas nenhuma medida oficial "
+                "ponderada usa o peso — a repartição sumiu do "
+                "catálogo")
+    for nf, fcfg in (modelo_cfg.get("fatos") or {}).items():
+        fcfg = fcfg if isinstance(fcfg, dict) else {}
+        dimensoes = fcfg.get("dimensoes") or []
+        dimensoes = [dimensoes] if isinstance(dimensoes, str) \
+            else list(dimensoes)
+        ja_ligadas = set(dimensoes)
+        for entrada in fcfg.get("papeis_dimensao") or []:
+            if not isinstance(entrada, dict):
+                continue
+            nd, papel = entrada.get("dimensao"), entrada.get("papel")
+            if not nd or not papel:
+                continue
+            cols_dim = modelo.get(nd) or []
+            sk_papel = f"{cols_dim[0]}_{papel}" if cols_dim else None
+            if not sk_papel or sk_papel not in (modelo.get(nf)
+                                                or []):
+                problemas.append(
+                    f"papel de dimensão {papel!r} de {nd!r} em "
+                    f"{nf!r} declarado mas a coluna do papel não "
+                    "está publicada no fato")
+                continue
+            inativo = nd in ja_ligadas
+            ja_ligadas.add(nd)
+            if inativo and not any(
+                    "USERELATIONSHIP" in t and sk_papel in t
+                    for t in textos):
+                problemas.append(
+                    f"dicionário DAX: papel {papel!r} de {nd!r} "
+                    f"({nf}[{sk_papel}]) é relação inativa mas "
+                    "nenhuma medida oficial ativa com "
+                    "USERELATIONSHIP — o papel some do recorte")
+            if not inativo and not any(sk_papel in t
+                                       for t in textos):
+                problemas.append(
+                    f"dicionário DAX: papel {papel!r} de {nd!r} "
+                    f"({nf}[{sk_papel}]) sem medida oficial do "
+                    "papel no catálogo")
+    return problemas
+
+
 def conferir_arquivo_prometido(caminho, entrega):
     caminho = Path(caminho)
     if not caminho.is_file():

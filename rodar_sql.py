@@ -388,6 +388,11 @@ def main() -> None:
             destino, args.banco, gold_info["schema_staging"], gold_info, cfg_exec,
             root_datalake=root_dl, pasta_staging=pasta_modelo_tmp,
         )
+        # layout real do Parquet publicado (arquivo único x partes
+        # fato__ano=AAAA__part-*.parquet) vai para o HTML: a
+        # importação aponta para o que existe, nunca para um
+        # fato.parquet inexistente em fato particionado/em partes
+        gold_info["arquivos_modelo"] = mapa_arqs
         reconciliacao = auditar_parquet_vs_gold(pasta_modelo_tmp, gold_info, reconciliacao)
         if not reconciliacao["aprovado"]:
             raise RuntimeError(f"Reconciliacao Parquet reprovada: {[c for c in reconciliacao['checagens'] if not c['ok']]}")

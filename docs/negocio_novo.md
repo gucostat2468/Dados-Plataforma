@@ -117,6 +117,21 @@ modelo:
       peso: peso
 ```
 
+No star schema HTML, no guia Power BI e no dicionário DAX, papel de
+dimensão e ponte aparecem nomeados, não somem: cada papel é uma
+relação `fato[sk_<dimensão>_<papel>]` → dimensão — a primeira
+ligação com a dimensão fica ativa e os papéis seguintes entram
+**inativos** (só uma relação por par fato-dimensão pode ficar ativa
+no Power BI), ativados pela medida oficial com `USERELATIONSHIP`.
+A ponte aparece como tabela entre fato e dimensão
+(fato 1:* ponte *:1 dimensão, direção única nos dois lados, nunca
+bidirecional), com peso e órfãs contadas; o recorte do fato pela
+dimensão é pela medida oficial da ponte — ponderada pelo peso
+quando declarado, `TREATAS` sem peso. Somar o fato direto por essa
+dimensão duplicaria a linha em cada membro. A trava HTML ×
+publicado e a garantia de entregas reprovam a publicação se ponte
+ou papel declarado não estiver na página/catálogo.
+
 ## Exemplo mínimo de personas e meta
 
 ```yaml
