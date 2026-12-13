@@ -88,22 +88,99 @@ def auditar_sql_silver_vs_gold(
 
             sil_cols = colunas(schema_silver, origem_tab)
             gold_cols = colunas(schema_gold_stg, nome_tab)
-            chaves = [str(k) for k in (meta.get("chave_negocio") or [])]
-            if meta.get("tipo") == "FATO":
-                chaves_origem = [str(k) for k in (meta.get("chave_negocio") or [])]
-                chaves_gold = [f"negocio_{k}" if f"negocio_{k}" in gold_cols else k for k in chaves_origem]
-                chaves = chaves_gold
-                chave_silver = chaves_origem
-                chave_gold = chaves_gold
-            else:
-                chaves = [str(k) for k in (meta.get("chave_negocio") or [])]
-                chave_silver = [k for k in chaves if k in sil_cols and k in gold_cols]
-                chave_gold = chave_silver
-            if not chaves or len(chave_silver) != len(chaves) or len(chave_gold) != len(chaves):
+            # A chave declarada nem sempre sobrevive na Gold com o nome
+            # original: fato cuja chave tambem e PK de dimensao publica
+            # negocio_<chave>, e chave classificada como dado pessoal
+            # (ex.: matricula_id, token 'matricula' da LGPD) e excluida da
+            # Gold de proposito. Assumir o nome original derrubava a
+            # rodada com UndefinedColumn (treino_educacao.fato_matriculas).
+            chaves = []
+            for k in (meta.get("chave_negocio") or []):
+                k = str(k)
+                if k not in sil_cols and k.startswith("negocio_") and k[len("negocio_"):] in sil_cols:
+                    k = k[len("negocio_"):]
+                chaves.append(k)
+            chave_silver = []
+            chave_gold = []
+            chaves_ausentes = []
+            for k in chaves:
+                k_gold = f"negocio_{k}" if f"negocio_{k}" in gold_cols else (k if k in gold_cols else None)
+                if k in sil_cols and k_gold:
+                    chave_silver.append(k)
+                    chave_gold.append(k_gold)
+                else:
+                    chaves_ausentes.append(k)
+            if not chaves:
                 checagens.append({"regra": f"Reconciliação exata por chave: {origem_tab} == {nome_tab}",
                                   "esperado": "chave de negócio presente nos dois lados",
-                                  "encontrado": ", ".join(chaves) or "chave não declarada",
+                                  "encontrado": "chave não declarada",
                                   "diferenca": "n/a", "ok": False})
+            elif chaves_ausentes:
+                # Chave nao publicada nao e fingida como reconciliada por
+                # chave: fica registrada como aviso com motivo e a
+                # reconciliacao cai para contagem (acima), unicidade da
+                # chave na Silver, multiset dos atributos comuns e somas
+                # complementares (abaixo).
+                ausentes_gold = [k for k in chaves_ausentes if k in sil_cols]
+                ausentes_silver = [k for k in chaves_ausentes if k not in sil_cols]
+                motivos = []
+                if ausentes_gold:
+                    motivos.append(
+                        f"chave(s) {', '.join(ausentes_gold)} nao publicada(s) na Gold "
+                        "(excluida por LGPD/classificacao ou renomeada sem negocio_)"
+                    )
+                if ausentes_silver:
+                    motivos.append(f"chave(s) {', '.join(ausentes_silver)} ausente(s) na Silver")
+                avisos.append({
+                    "tipo": "CHAVE_NAO_PUBLICADA_GOLD",
+                    "tabela": nome_tab,
+                    "chaves": chaves_ausentes,
+                    "motivo": "; ".join(motivos),
+                    "tratamento": ("Reconciliacao por contagem, unicidade na Silver, "
+                                   "atributos comuns e somas; sem reconciliacao exata por chave"),
+                })
+                if all(k in sil_cols for k in chaves):
+                    cols_key = ", ".join(quote_ident(k) for k in chaves)
+                    nulos = int(conn.execute(text(
+                        f"SELECT COUNT(*) FROM {sil_fqn} WHERE "
+                        + " OR ".join(f"{quote_ident(k)} IS NULL" for k in chaves)
+                    )).scalar() or 0)
+                    duplicados = int(conn.execute(text(f"""
+                        SELECT COUNT(*) FROM (SELECT 1 FROM {sil_fqn} GROUP BY {cols_key} HAVING COUNT(*) > 1) d
+                    """)).scalar() or 0)
+                    checagens.append({"regra": f"Unicidade de chave Silver: {nome_tab}",
+                                      "esperado": 0, "encontrado": nulos + duplicados,
+                                      "diferenca": nulos + duplicados, "ok": nulos == 0 and duplicados == 0})
+                atributos_comuns = sorted(
+                    (sil_cols & gold_cols) - {c for c in gold_cols if c.startswith("sk_")}
+                )
+                if atributos_comuns:
+                    cols_attr = ", ".join(quote_ident(c) for c in atributos_comuns)
+                    filtro_gold = ""
+                    if meta.get("tipo") == "DIM" and isinstance(meta.get("pk"), str) \
+                            and meta["pk"] in gold_cols:
+                        filtro_gold = f" WHERE {quote_ident(meta['pk'])} <> -1"
+                    diferencas = int(conn.execute(text(f"""
+                        SELECT COUNT(*) FROM (
+                            (SELECT {cols_attr}, COUNT(*) AS _n FROM {sil_fqn}
+                             GROUP BY {cols_attr}
+                             EXCEPT ALL
+                             SELECT {cols_attr}, COUNT(*) AS _n FROM {gol_fqn}{filtro_gold}
+                             GROUP BY {cols_attr})
+                            UNION ALL
+                            (SELECT {cols_attr}, COUNT(*) AS _n FROM {gol_fqn}{filtro_gold}
+                             GROUP BY {cols_attr}
+                             EXCEPT ALL
+                             SELECT {cols_attr}, COUNT(*) AS _n FROM {sil_fqn}
+                             GROUP BY {cols_attr})
+                        ) d
+                    """)).scalar() or 0)
+                else:
+                    diferencas = abs(esperado_linhas - c_gol)
+                checagens.append({
+                    "regra": f"Reconciliação por atributos comuns (chave não publicada): {origem_tab} == {nome_tab}",
+                    "esperado": 0, "encontrado": diferencas,
+                    "diferenca": diferencas, "ok": diferencas == 0})
             else:
                 # '=' e não 'IS NOT DISTINCT FROM': o PostgreSQL só resolve
                 # o segundo com nested loop (300 mil linhas = minutos de
