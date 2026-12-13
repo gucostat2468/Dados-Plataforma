@@ -28,7 +28,7 @@ TIPOS_COLUNA = {"texto", "numero", "inteiro", "data", "email", "telefone", "cpf"
 GRAFICOS = {"linha", "barras", "heatmap", "tabela", "empilhado", "mapa"}
 FORMATOS = {"moeda", "percentual", "inteiro", "decimal"}
 AGREGACOES = {"soma", "media", "minimo", "maximo", "contagem", "distintos", "percentual",
-              "unico"}
+              "unico", "semiaditiva"}
 TIPOS_FONTE = {"banco", "api", "nuvem"}
 MODOS_FONTE = {"foto", "acumular"}
 MODELOS_ANALITICOS = {"auto", "estrela", "relacional"}
@@ -711,7 +711,8 @@ _CAMPOS = {
                     "detectar_mudancas"},
     "dimensao": {"tabela", "chave", "atributos", "enriquecer", "scd"},
     "fato": {"tabela", "grao", "data", "dimensoes", "papeis_dimensao",
-             "medidas", "degeneradas", "limite_orfas_pct", "datas_papel"},
+             "medidas", "degeneradas", "limite_orfas_pct", "datas_papel",
+             "pesos"},
     "scd": {"tipo", "vigencia_de", "vigencia_ate"},
     "papel_dimensao": {"dimensao", "papel", "coluna", "colunas"},
     "ponte": {"tabela", "fato", "dimensao", "coluna_dimensao",
@@ -739,7 +740,8 @@ _CAMPOS = {
               "quarentena_fator_iqr", "pasta_datalake",
               "tratamento_chaves_sem_correspondencia",
               "exigir_metadados_semanticos", "objetivo_analise",
-              "perguntas_negocio", "responsavel", "privacidade"},
+              "perguntas_negocio", "responsavel", "privacidade",
+              "calendario", "hierarquias", "seguranca"},
 }
 _COR_HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _CAMPOS_CALENDARIO = {"data", "ano", "semestre", "bimestre",
@@ -1190,6 +1192,28 @@ def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
             for nm in nomes_medidas:
                 if nm not in da_tabela:
                     problemas.append(f"{cf}.medidas: '{nm}' não é coluna de '{fato['tabela']}'")
+        # pesos da média ponderada: pesos: {nota: quantidade} — a chave
+        # precisa ser medida declarada e o peso, coluna da tabela; peso
+        # errado em silêncio viraria média simples rotulada de ponderada
+        pesos = fato.get("pesos")
+        if pesos is not None:
+            if not isinstance(pesos, dict):
+                problemas.append(f"{cf}.pesos: precisa ser um mapa "
+                                 "{medida: coluna_peso}")
+            else:
+                for nm, peso in pesos.items():
+                    if nm not in nomes_medidas:
+                        problemas.append(
+                            f"{cf}.pesos.{nm}: '{nm}' não é medida "
+                            f"declarada deste fato")
+                    if peso not in da_tabela:
+                        problemas.append(
+                            f"{cf}.pesos.{nm}: peso '{peso}' não é coluna "
+                            f"de '{fato['tabela']}'")
+                    elif peso == nm:
+                        problemas.append(
+                            f"{cf}.pesos.{nm}: peso não pode ser a própria "
+                            "medida")
         # Ligações fato→dimensão: comum (dimensoes: [dim_x], a coluna
         # do fato é a chave da dimensão) e papel/role-playing
         # (papeis_dimensao: [{dimensao, papel, coluna}] — a mesma
@@ -1543,7 +1567,13 @@ def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
                                  "(só a primeira valeria, em silêncio)")
             for agg in preenchidas:
                 alvo = medida[agg]
-                if agg == "percentual":
+                if agg in ("unico", "semiaditiva"):
+                    problemas.append(
+                        f"{cr}.medidas.{nm}.{agg}: {agg} é agregação do "
+                        "fato (valor do grão/foto), não de relatório; no "
+                        "relatório use soma/media/minimo/maximo/contagem/"
+                        "distintos/percentual sobre o fato publicado")
+                elif agg == "percentual":
                     nomes = _nomes_expr(problemas, f"{cr}.medidas.{nm}.percentual", alvo)
                     for nome in sorted((nomes or set()) - disponiveis - {"True", "False"}):
                         problemas.append(f"{cr}.medidas.{nm}.percentual: '{nome}' não está "
