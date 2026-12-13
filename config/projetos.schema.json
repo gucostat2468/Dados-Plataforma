@@ -1343,6 +1343,10 @@
             "lista": {
               "description": ""
             },
+            "membro_zip": {
+              "description": "Nome ou padrão do membro a ler dentro do ZIP (ex.: *DRE*.csv); obrigatório quando há vários arquivos suportados",
+              "type": "string"
+            },
             "regras": {
               "description": ""
             },

@@ -93,11 +93,25 @@ def montar_incremental(nome, projeto, fatos, referencia=None) -> dict:
         df = (fatos or {}).get(nome_fato)
         # no fato publicado a data ativa chama-se 'data'; a coluna
         # declarada pode ser ela ou uma data de papel publicada
-        coluna_df = coluna_data if df is not None \
-            and coluna_data in df.columns else "data"
+        data_do_fato = (fatos_cfg.get(nome_fato) or {}).get("data")
+        if df is not None and coluna_data in df.columns:
+            coluna_df = coluna_data
+        elif df is not None and coluna_data == data_do_fato \
+                and "data" in df.columns:
+            coluna_df = "data"  # data ativa publicada como 'data'
+        elif df is not None:
+            coluna_df = None
+            avisos.append(
+                f"coluna_data '{coluna_data}' não está publicada no fato "
+                f"'{nome_fato}' (nem é a data ativa): contagens não foram "
+                "feitas sobre outra coluna em silêncio — publique a "
+                "coluna como data de papel/degenerada ou corrija a "
+                "declaração; a expressão M abaixo NÃO vale até lá")
+        else:
+            coluna_df = "data"
         linhas = fora_arquivo = fora_janela = sem_data = 0
         particoes = None
-        if df is not None and coluna_df in df.columns and len(df):
+        if df is not None and coluna_df and coluna_df in df.columns and len(df):
             datas = pd.to_datetime(df[coluna_df], errors="coerce")
             linhas = int(len(df))
             sem_data = int(datas.isna().sum())

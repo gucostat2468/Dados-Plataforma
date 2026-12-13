@@ -215,9 +215,9 @@ def test_registro_modelos_acumula_panorama_e_cartoes_md(tmp_path):
     registros = reg.montar_experimentos(secoes, contexto)
     assert len(registros) >= 8  # todos os modelos testados, não só o vencedor
     reg.gravar_registro(caminho, registros)
-    reg.gravar_registro(caminho, registros)  # segunda execução: acumula
+    reg.gravar_registro(caminho, registros)  # reexecução idêntica: não duplica
     historico = reg.ler_registro(caminho)
-    assert len(historico) == 2 * len(registros)
+    assert len(historico) == len(registros)
     for linha in caminho.read_text(encoding="utf-8").splitlines():
         registro = json.loads(linha)
         assert registro["seed"] == ml.SEED and registro["hash_configuracao"]
@@ -225,7 +225,7 @@ def test_registro_modelos_acumula_panorama_e_cartoes_md(tmp_path):
     panorama = reg.panorama(historico, "loja_teste")
     assert (panorama["Status"].str.contains("aprovado")).any()
     assert (panorama["Status"].str.contains("barrado")).any()
-    assert (panorama["Execuções registradas"] == 2).all()
+    assert (panorama["Execuções registradas"] == 1).all()  # dedup
     escritos = reg.escrever_cartoes_md(caminho, registros)
     nomes = [p.name for p in escritos]
     assert "panorama_modelos.md" in nomes

@@ -15,11 +15,8 @@ PALAVRAS_PESSOAIS_LGPD = {
 
 
 def eh_coluna_lgpd(nome_col: str) -> bool:
-    low = str(nome_col).strip().lower()
-    if low in PALAVRAS_PESSOAIS_LGPD:
-        return True
-    partes = set(low.split("_"))
-    return bool(partes & {"email", "cpf", "telefone", "celular", "endereco", "rg", "whatsapp", "senha"})
+    from motor_lake.lgpd import eh_coluna_pessoal
+    return eh_coluna_pessoal(nome_col)
 
 
 @dataclass

@@ -23,19 +23,22 @@ def _norm(valor):
     return re.sub(r"[^a-z0-9]+", "_", texto.lower()).strip("_")
 
 
-def chave_analise(medida=None, dimensao=None, pergunta=None, angulo=None):
+def chave_analise(medida=None, dimensao=None, pergunta=None, angulo=None,
+                  recorte=None):
     """Identidade de uma análise.
 
-    Mesma medida × mesma dimensão é a MESMA análise, mesmo que o ângulo
-    mude de nome (ranking, participação, colunas e tabela do mesmo par
-    não são quatro análises: são uma). Sem medida/dimensão, vale a
-    pergunta normalizada; sem pergunta, o ângulo.
+    Mesma medida × mesma dimensão × mesmo recorte é a MESMA análise,
+    mesmo que o ângulo mude de nome (ranking, participação, colunas e
+    tabela do mesmo par não são quatro análises: são uma). Filtro,
+    período ou operação diferentes são análises diferentes e não podem
+    ser cortados como repetição. Sem medida/dimensão, vale a pergunta
+    normalizada; sem pergunta, o ângulo.
     """
     if medida and dimensao:
-        return ("par", _norm(medida), _norm(dimensao))
+        return ("par", _norm(medida), _norm(dimensao), _norm(recorte))
     if pergunta:
-        return ("pergunta", _norm(pergunta))
-    return ("angulo", _norm(angulo))
+        return ("pergunta", _norm(pergunta), _norm(recorte))
+    return ("angulo", _norm(angulo), _norm(recorte))
 
 
 class RegistroAnalises:
@@ -99,11 +102,14 @@ def curar_paineis(paineis, limite=MAX_PAINEIS_DASHBOARD):
     mantidos é a original; o corte escolhe por prioridade de
     perspectiva, não por ordem de chegada.
     """
+    if isinstance(limite, bool) or not isinstance(limite, int) or limite < 0:
+        raise ValueError("curadoria.max_paineis precisa ser inteiro maior ou igual a zero.")
     registro = RegistroAnalises()
     unicos, cortados = [], []
     for painel in paineis:
         chave = chave_analise(painel.get("medida"), painel.get("dimensao"),
-                              painel.get("pergunta"), painel.get("angulo"))
+                              painel.get("pergunta"), painel.get("angulo"),
+                              painel.get("recorte"))
         # painéis de resultado têm pergunta própria e ângulo próprio:
         # a pergunta é a identidade (medida/dimensão vêm vazias)
         if registro.reivindicar(chave, painel.get("id") or ""):

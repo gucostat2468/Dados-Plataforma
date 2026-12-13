@@ -122,6 +122,21 @@ def _mascara_vazio(serie: pd.Series) -> pd.Series:
     return mascara.fillna(False).astype(bool)
 
 
+def _chave_canonica(valor) -> str:
+    """Chave comparável: 1.0 == 1 == '1'; 'São Paulo' == 'Sao Paulo'."""
+    from motor_lake.limpeza import chave_texto
+
+    if isinstance(valor, bool):
+        return str(valor).casefold()
+    try:
+        numero = float(str(valor).strip().replace(",", "."))
+        if numero == numero and numero not in (float("inf"), float("-inf")):
+            return str(int(numero)) if numero == int(numero) else repr(numero)
+    except (TypeError, ValueError):
+        pass
+    return chave_texto(valor)
+
+
 def _amostra(serie, teto=20_000):
     """Amostra determinística por passo (não só o começo, que pode ser
     ordenado e enviesar a inferência) para perfil/inferência em tabela
@@ -191,6 +206,36 @@ def validar_regras(regras, tabelas=None, caminho="regras") -> list[str]:
                 for coluna in colunas:
                     if coluna not in conhecidas:
                         problemas.append(f"{c}.coluna: '{coluna}' não existe em {tabela}")
+        # coluna fantasma em qualquer posição da regra reprova na
+        # validação: regra bloqueante com typo não vira enfeite silencioso
+        if tabelas is not None and tabela in (tabelas or {}):
+            conhecidas = set(tabelas[tabela] or [])
+            if conhecidas:
+                extras = []
+                if regra.get("coluna_comparacao"):
+                    extras.append(("coluna_comparacao",
+                                   regra["coluna_comparacao"]))
+                if tipo == "formula" and regra.get("expressao"):
+                    extras += [("expressao", nome) for nome in
+                               _colunas_expressao(str(regra["expressao"]))]
+                if tipo == "condicional":
+                    for parte in ("quando", "entao"):
+                        bloco = regra.get(parte) or {}
+                        if isinstance(bloco, dict) and bloco.get("coluna"):
+                            extras.append((f"{parte}.coluna",
+                                           bloco["coluna"]))
+                for campo, coluna in extras:
+                    if coluna not in conhecidas:
+                        problemas.append(
+                            f"{c}.{campo}: '{coluna}' não existe em {tabela}")
+            ref = regra.get("tabela_referencia")
+            coluna_ref = regra.get("coluna_referencia")
+            if ref in (tabelas or {}) and coluna_ref:
+                conhecidas_ref = set(tabelas[ref] or [])
+                if conhecidas_ref and coluna_ref not in conhecidas_ref:
+                    problemas.append(
+                        f"{c}.coluna_referencia: '{coluna_ref}' não existe "
+                        f"em {ref}")
         if tipo == "dominio" and not isinstance(regra.get("valores"), list):
             problemas.append(f"{c}.valores: domínio precisa da lista de valores permitidos")
         if tipo == "faixa":
@@ -676,13 +721,27 @@ def avaliar_regras(tabelas: dict, regras: list[dict], sensiveis=None,
                         max_dias = float(regra["max_dias"])
                     except (TypeError, ValueError):
                         max_dias = float("inf")  # validação já aponta; não quebra
-                    if idade > max_dias:
+                    if idade > max_dias or idade < -1:
+                        # data futura além de 1 dia também é defeito:
+                        # frescor não aprova dado de 2099
                         idx = datas.idxmax()
                         registrar(regra, tabela, idx, coluna, datas.max().date(),
-                                  f"dado mais recente há {idade} dia(s)")
+                                  f"dado mais recente há {idade} dia(s)"
+                                  if idade >= 0 else
+                                  f"dado mais recente está {-idade} dia(s) "
+                                  "no futuro")
             continue
         if tipo == "unicidade":
-            cols = [c for c in _lista(regra.get("colunas") or coluna) if c in df.columns]
+            declaradas = _lista(regra.get("colunas") or coluna)
+            faltantes = [c for c in declaradas if c not in df.columns]
+            if faltantes:
+                # coluna faltante é erro de configuração, não subconjunto
+                registrar(regra, tabela, df.index[0] if len(df) else None,
+                          "+".join(declaradas), "",
+                          f"coluna(s) da unicidade não existe(m): "
+                          f"{', '.join(faltantes)}")
+                continue
+            cols = declaradas
             if cols and len(df):
                 dup = df.duplicated(subset=cols, keep="first") & df[cols].notna().all(axis=1)
                 idxs = df.index[dup]
@@ -695,8 +754,10 @@ def avaliar_regras(tabelas: dict, regras: list[dict], sensiveis=None,
             ref_df = tabelas.get(regra.get("tabela_referencia"))
             ref_col = regra.get("coluna_referencia") or coluna
             if coluna in df.columns and ref_df is not None and ref_col in ref_df.columns:
-                validos = set(ref_df[ref_col].dropna().astype(str))
-                orfa = ~_mascara_vazio(df[coluna]) & ~df[coluna].astype(str).isin(validos)
+                validos = {_chave_canonica(v)
+                           for v in ref_df[ref_col].dropna()}
+                orfa = ~_mascara_vazio(df[coluna]) & ~df[coluna].map(
+                    _chave_canonica).isin(validos)
                 registrar_lote(regra, tabela, coluna, df.index[orfa],
                                df.loc[orfa, coluna].tolist(),
                                ["chave órfã"] * int(orfa.sum()))
@@ -728,9 +789,10 @@ def avaliar_regras(tabelas: dict, regras: list[dict], sensiveis=None,
             registrar_lote(regra, tabela, coluna, df.index[vazia],
                            serie[vazia].tolist())
         elif tipo == "dominio":
-            permitidos = {str(v).strip().casefold() for v in regra.get("valores") or []}
-            fora = ~_mascara_vazio(serie) & ~serie.astype(str).str.strip() \
-                .str.casefold().isin(permitidos)
+            permitidos = {_chave_canonica(v)
+                          for v in regra.get("valores") or []}
+            fora = ~_mascara_vazio(serie) & ~serie.map(
+                _chave_canonica).isin(permitidos)
             registrar_lote(regra, tabela, coluna, df.index[fora], serie[fora].tolist())
         elif tipo == "faixa" and pd.api.types.is_numeric_dtype(serie) and all(
                 regra.get(k) is None or isinstance(regra.get(k), (int, float))
@@ -906,9 +968,11 @@ def perfilar_tabelas(tabelas: dict, declaradas=None, sensiveis=None,
                 "unicos": unicos,
                 "cardinalidade_pct": round(100 * unicos / len(preenchidos), 1)
                 if len(preenchidos) else 0.0,
-                "minimo": (float(numerica.min()) if len(numerica)
+                "minimo": ("(oculto por privacidade)" if coluna in sensiveis
+                           else float(numerica.min()) if len(numerica)
                            else str(datas.min().date()) if len(datas) else ""),
-                "maximo": (float(numerica.max()) if len(numerica)
+                "maximo": ("(oculto por privacidade)" if coluna in sensiveis
+                           else float(numerica.max()) if len(numerica)
                            else str(datas.max().date()) if len(datas) else ""),
                 "padrao_formato": forma, "cobertura_padrao_pct": round(100 * cobertura_forma, 1),
                 "mais_frequentes": "(oculto por privacidade)" if coluna in sensiveis else
@@ -985,27 +1049,51 @@ def perfilar_tabelas(tabelas: dict, declaradas=None, sensiveis=None,
                      if pd.api.types.is_numeric_dtype(df[c])
                      and c not in _lista(chaves.get(nt))][:30]
         base_formula = _amostra(df, 20_000) if len(df) > 20_000 else df
+        # pré-filtro em amostra pequena (500 linhas) com arrays float:
+        # trio que não fecha na amostra não é conferido na base toda —
+        # 30 colunas numéricas deixam de custar 19s
+        amostra = _amostra(base_formula, 500)
+        arrays_amostra = {c: pd.to_numeric(amostra[c], errors="coerce")
+                          .astype(float).to_numpy() for c in numericas}
+        arrays_base = {c: pd.to_numeric(base_formula[c], errors="coerce")
+                       .astype(float).to_numpy() for c in numericas}
         for alvo in numericas:
             for a in numericas:
                 for b in numericas:
                     if len({alvo, a, b}) < 3 or a >= b:
                         continue
-                    base = base_formula[[alvo, a, b]].dropna()
-                    if len(base) < 10:
+                    mascara = ~(np.isnan(arrays_amostra[alvo])
+                                | np.isnan(arrays_amostra[a])
+                                | np.isnan(arrays_amostra[b]))
+                    if mascara.sum() < 10:
                         continue
-                    for simbolo, calculado in (("*", base[a] * base[b]),
-                                               ("+", base[a] + base[b])):
-                        if np.allclose(base[alvo], calculado, atol=0.01):
-                            sugerir(nt, alvo, "formula",
-                                    f"{alvo} = {a} {simbolo} {b} exato em "
-                                    + (f"{len(base)} linhas conferidas (amostra da tabela)"
-                                       if len(df) > 20_000
-                                       else f"{len(base)} de {len(base)} linhas"),
-                                    0.95,
-                                    {"id": f"{nt}.{alvo}.formula", "tipo": "formula",
-                                     "tabela": nt, "coluna": alvo,
-                                     "expressao": f"{a} {simbolo} {b}",
-                                     "tolerancia": 0.01, "severidade": "alerta"})
+                    for simbolo, calculado in (
+                            ("*", arrays_amostra[a] * arrays_amostra[b]),
+                            ("+", arrays_amostra[a] + arrays_amostra[b])):
+                        if not np.allclose(arrays_amostra[alvo][mascara],
+                                           calculado[mascara], atol=0.01):
+                            continue
+                        mascara_base = ~(np.isnan(arrays_base[alvo])
+                                         | np.isnan(arrays_base[a])
+                                         | np.isnan(arrays_base[b]))
+                        calculado_base = (arrays_base[a] * arrays_base[b]
+                                          if simbolo == "*"
+                                          else arrays_base[a] + arrays_base[b])
+                        if mascara_base.sum() < 10 or not np.allclose(
+                                arrays_base[alvo][mascara_base],
+                                calculado_base[mascara_base], atol=0.01):
+                            continue
+                        n_base = int(mascara_base.sum())
+                        sugerir(nt, alvo, "formula",
+                                f"{alvo} = {a} {simbolo} {b} exato em "
+                                + (f"{n_base} linhas conferidas (amostra da tabela)"
+                                   if len(df) > 20_000
+                                   else f"{n_base} de {n_base} linhas"),
+                                0.95,
+                                {"id": f"{nt}.{alvo}.formula", "tipo": "formula",
+                                 "tabela": nt, "coluna": alvo,
+                                 "expressao": f"{a} {simbolo} {b}",
+                                 "tolerancia": 0.01, "severidade": "alerta"})
     # uma sugestão por (tabela, coluna, tipo)
     vistos, unicas = set(), []
     for s in sugestoes:

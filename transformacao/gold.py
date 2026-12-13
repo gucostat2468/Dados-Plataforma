@@ -22,14 +22,14 @@ VALIDACOES = [
      """SELECT (SELECT count(*) - count(DISTINCT (pedido_id, item)) FROM gold.fato_vendas)
              + (SELECT count(*) - count(DISTINCT pedido_id) FROM gold.fato_pedidos)"""),
     ("R21", "Faturamento do gold diferente do silver (centavos)",
-     """SELECT round(abs((SELECT sum(valor_liquido) FROM gold.fato_vendas)
-                       - (SELECT sum(valor_total_item) FROM silver.vendas_itens)) * 100)"""),
+     """SELECT round(abs((SELECT coalesce(sum(valor_liquido),0) FROM gold.fato_vendas)
+                       - (SELECT coalesce(sum(valor_total_item),0) FROM silver.vendas_itens)) * 100)"""),
     ("R21", "Frete do gold diferente do silver (centavos)",
-     """SELECT round(abs((SELECT sum(frete) FROM gold.fato_pedidos)
-                       - (SELECT sum(frete) FROM silver.pedidos)) * 100)"""),
+     """SELECT round(abs((SELECT coalesce(sum(frete),0) FROM gold.fato_pedidos)
+                       - (SELECT coalesce(sum(frete),0) FROM silver.pedidos)) * 100)"""),
     ("R21", "Itens e pedidos não fecham (valor ou frete rateado, em centavos)",
-     """SELECT round(abs((SELECT sum(valor_liquido) FROM gold.fato_vendas) - (SELECT sum(valor_itens) FROM gold.fato_pedidos)) * 100)
-             + round(abs((SELECT sum(frete_rateado) FROM gold.fato_vendas) - (SELECT sum(frete) FROM gold.fato_pedidos)) * 100)"""),
+     """SELECT round(abs((SELECT coalesce(sum(valor_liquido),0) FROM gold.fato_vendas) - (SELECT coalesce(sum(valor_itens),0) FROM gold.fato_pedidos)) * 100)
+             + round(abs((SELECT coalesce(sum(frete_rateado),0) FROM gold.fato_vendas) - (SELECT coalesce(sum(frete),0) FROM gold.fato_pedidos)) * 100)"""),
     ("R21", "Fato apontando para dimensão inexistente",
      """SELECT (SELECT count(*) FROM gold.fato_vendas f WHERE
                   NOT EXISTS (SELECT 1 FROM gold.dim_cliente d WHERE d.cliente_id = f.cliente_id)

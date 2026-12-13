@@ -88,7 +88,7 @@ def verificar(nome, projeto, raiz_projeto, linhas=None, repetidas=None) -> list[
     for nt, t in projeto["tabelas"].items():
         if not isinstance(t, dict) or not t.get("colunas"):
             problemas.append(f"Tabela '{nt}' sem 'colunas'.")
-        if not t.get("chave"):
+        if not isinstance(t, dict) or not t.get("chave"):
             problemas.append(f"Tabela '{nt}' sem 'chave'.")
     return problemas
 

@@ -19,6 +19,8 @@ def fmt_valor(valor, moeda=False, casas=0):
     """Número em português, pronto para frase: R$ 1.564.940 ou 82."""
     if valor is None or (isinstance(valor, float) and pd.isna(valor)):
         return "—"
+    if moeda and casas == 0 and 0 < abs(float(valor)) < 1:
+        casas = 2  # MAE de R$ 0,42 não vira "R$ 0"
     texto = f"{float(valor):,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
     from motor_lake import config as _cfg
     return f"{_cfg.simbolo_atual()} {texto}" if moeda else texto
@@ -133,7 +135,7 @@ def _narrativa_serie(serie, moeda, rotulo, periodo="período"):
         f"que era conhecido até ali e comparamos com o que realmente aconteceu. "
         f"Nesse ensaio, o modelo "
         f"{traducao_erro_medio(escolhido['mae'], chute['mae'], unidade_do_rotulo(rotulo, moeda, periodo), moeda)}; "
-        f"{traducao_erro_percentual(escolhido['mape'])}. Ele venceu em {bt['vitorias_janelas']} das "
+        f"{traducao_erro_percentual(escolhido['mape'], escolhido.get('fracao_zeros', 0), escolhido.get('smape'))}. Ele venceu em {bt['vitorias_janelas']} das "
         f"{bt['janelas']} janelas do teste. Foi por isso que ele foi escolhido entre "
         f"os {len(bt['resultados'])} candidatos testados.",
     ]
@@ -381,8 +383,16 @@ def traducao_erro_medio(mae, mae_chute=None, unidade="unidades por período",
     return frase
 
 
-def traducao_erro_percentual(mape):
-    """MAPE/sMAPE: erro típico em % do valor, com referência."""
+def traducao_erro_percentual(mape, fracao_zeros=0.0, smape=None):
+    """MAPE/sMAPE: erro típico em % do valor, com referência.
+
+    Com realizado zero, MAPE esconde erro: traduz pelo sMAPE e declara.
+    """
+    if fracao_zeros and smape is not None:
+        return (f"o erro típico é {fmt_pct(smape)} pela régua que não "
+                f"esconde zero (sMAPE; {fmt_pct(fracao_zeros, 0)} dos "
+                "períodos reais foram zero, onde o percentual comum "
+                "não enxerga o erro)")
     if mape is None:
         return ""
     if mape <= 0.05:
@@ -450,7 +460,8 @@ def traducao_f1(f1):
         leitura = "equilíbrio excelente"
     return (f"o equilíbrio entre acertar quando aponta e encontrar os casos "
             f"reais (F1) é {fmt_valor(f1, casas=2)} de 1,00 — {leitura}; "
-            "chutar a classe mais comum costuma ficar perto de 0")
+            "compare com o F1 da conta simples na tabela: se a classe "
+            "positiva é a maioria, até chutar sempre ela pontua alto")
 
 
 def traducao_calibracao(calibracao):
@@ -499,10 +510,10 @@ def traducao_silhueta(silhueta, estabilidade=None):
              f"{fmt_valor(silhueta, casas=2)} de -1 a 1 — {leitura} "
              "(perto de 0 = grupos misturados; perto de 1 = grupos nítidos)")
     if estabilidade is not None:
-        frase += (f"; refeita a conta em amostras diferentes, os mesmos "
-                  f"clientes caem nos mesmos grupos em "
-                  f"{fmt_pct(max(0.0, estabilidade), 0)} das comparações "
-                  f"(estabilidade {fmt_valor(estabilidade, casas=2)})")
+        frase += (f"; refeita a conta em amostras diferentes, a "
+                  f"concordância dos grupos além do acaso (ARI) é "
+                  f"{fmt_valor(estabilidade, casas=2)} de 1,00 "
+                  "(1 = mesmos grupos sempre; 0 = só o acaso)")
     return frase
 
 

@@ -116,12 +116,14 @@ def construir_relatorios_negocio(
         limite_relatorio = min(limite_linhas, int(regra.get("limite_resultados", limite_linhas)))
         if limite_relatorio < 1:
             raise ValueError(f"Relatorio {nome_relatorio}: limite_resultados precisa ser maior que zero.")
+        onde, parametros = _filtro_sql(regra.get("filtro"), colunas_fato,
+                                       nome_relatorio)
         query = (f"SELECT {', '.join(campos_select)} FROM {quote_ident(gold_info['schema_staging'])}.{quote_ident(base)} f "
-                 + " ".join(joins)
+                 + " ".join(joins) + onde
                  + (f" GROUP BY {', '.join(grupos_sql)}" if grupos_sql else "")
                  + _ordenacao_sql(regra, medidas_df, grupos_df)
                  + f" LIMIT {limite_relatorio + 1}")
-        df = pd.read_sql_query(text(query), engine)
+        df = pd.read_sql_query(text(query), engine, params=parametros)
         truncado = len(df) > limite_relatorio
         if truncado:
             df = df.head(limite_relatorio)
@@ -130,17 +132,63 @@ def construir_relatorios_negocio(
         definicao_publica["resultado_truncado"] = truncado
         definicao_publica["grupos_retornados"] = len(df)
         if truncado:
-            definicao_publica["descricao"] += f" Exibindo ate {limite_linhas:,} grupos; ha mais grupos no Gold."
+            definicao_publica["descricao"] += f" Exibindo ate {limite_relatorio:,} grupos; ha mais grupos no Gold."
         saidas[nome_relatorio] = (df, formatos)
         definicoes[nome_relatorio] = definicao_publica
     return saidas, definicoes
 
 
+def _filtro_sql(filtro, colunas_fato, nome_relatorio):
+    """Filtro declarado vira WHERE parametrizado (nunca ignorado).
+
+    Formato: ``coluna operador valor`` ligado por AND; valor entre
+    aspas simples ou número. Fora disso, erro nomeado.
+    """
+    import re
+
+    if not filtro:
+        return "", {}
+    condicoes, parametros = [], {}
+    for i, parte in enumerate(re.split(r"\s+AND\s+", str(filtro),
+                                       flags=re.IGNORECASE)):
+        m = re.fullmatch(
+            r"\s*([A-Za-z_][\w]*)\s*(=|!=|<>|>=|<=|>|<)\s*"
+            r"(?:'((?:[^']|'')*)'|(-?\d+(?:\.\d+)?))\s*", parte)
+        if not m or m.group(1) not in colunas_fato:
+            raise ValueError(
+                f"Relatorio {nome_relatorio}: filtro não suportado ou "
+                f"coluna inexistente: {parte!r} (use coluna operador "
+                "valor, ligado por AND)")
+        chave = f"filtro_{i}"
+        parametros[chave] = (m.group(3).replace("''", "'")
+                             if m.group(3) is not None
+                             else float(m.group(4))
+                             if "." in m.group(4) else int(m.group(4)))
+        condicoes.append(f"f.{quote_ident(m.group(1))} {m.group(2)} :{chave}")
+    return " WHERE " + " AND ".join(condicoes), parametros
+
+
 def _ordenacao_sql(regra: dict, medidas: list[str], grupos: list[str]) -> str:
-    """Aplica ordenacao declarada pelo projeto, sem interpolar identificadores arbitrarios."""
+    """Ordenação determinística, sem interpolar identificadores arbitrários.
+
+    Sem declaração, agrupamento temporal vem cronológico e segmento vem
+    pela maior medida primeiro: LIMIT sem ORDER BY cortava grupos ao
+    acaso e a prévia podia excluir justamente quem lidera.
+    """
     ordenar = regra.get("ordenar_por")
     if not ordenar:
-        return ""
+        if not grupos:
+            return ""
+        temporal = {"ano_mes", "ano", "mes", "data", "trimestre",
+                    "temporada", "season"}
+        if grupos[0] in temporal or grupos[0].endswith(("_ano", "_mes")):
+            criterios = [f"{quote_ident(g)} ASC" for g in grupos]
+        elif medidas:
+            criterios = [f"{quote_ident(medidas[0])} DESC"] + [
+                f"{quote_ident(g)} ASC" for g in grupos]
+        else:
+            criterios = [f"{quote_ident(g)} ASC" for g in grupos]
+        return " ORDER BY " + ", ".join(criterios)
     coluna, _, direcao = str(ordenar).partition(" ")
     disponiveis = set(medidas) | set(grupos)
     if coluna not in disponiveis:
@@ -148,7 +196,9 @@ def _ordenacao_sql(regra: dict, medidas: list[str], grupos: list[str]) -> str:
     direcao = (direcao or "desc").strip().upper()
     if direcao not in {"ASC", "DESC"}:
         raise ValueError("ordenar_por aceita somente ASC ou DESC.")
-    return f" ORDER BY {quote_ident(coluna)} {direcao}"
+    criterios = [f"{quote_ident(coluna)} {direcao}"] + [
+        f"{quote_ident(g)} ASC" for g in grupos if g != coluna]
+    return " ORDER BY " + ", ".join(criterios)
 
 
 def gerar_relatorios_analiticos_sql(
@@ -207,7 +257,7 @@ def gerar_relatorios_analiticos_sql(
             nome_col = normalizar_nome(coluna.nome)
             declarado = metadados_colunas.get(nome_col, {})
             colunas[nome_col] = {
-                "tipo": _tipo_relatorio(coluna.tipo_sql, declarado.get("semantica", "")),
+                "tipo": _tipo_relatorio(coluna.tipo_sql, declarado.get("semantica", ""), nome_col),
                 "obrigatoria": normalizar_nome(coluna.nome) in obrigatorias or coluna.eh_pk,
                 "descricao": declarado.get("descricao", ""),
                 "semantica": declarado.get("semantica", ""),
@@ -355,13 +405,37 @@ def gerar_relatorios_analiticos_sql(
         "_gold_info": gold_info,
         "_pasta_modelo": str(pasta_gold.parent / "modelo"),
     }
+    # LGPD por padrão também no caminho SQL: amostras de bronze/silver/
+    # quarentena/dim/fato e relatórios saem mascaradas (opt-out só
+    # explícito em privacidade.mascarar_automatico: false)
+    from motor_lake.privacidade import colunas_sensiveis, mascarar_tabelas
+    sensiveis_sql = colunas_sensiveis(projeto)
+    contexto["silver"] = mascarar_tabelas(silver, sensiveis_sql)
+    contexto["quarentenas"] = mascarar_tabelas(quarentenas, sensiveis_sql)
+    contexto["duplicadas"] = mascarar_tabelas(duplicadas, sensiveis_sql)
+    contexto["dims"] = mascarar_tabelas(dims, sensiveis_sql)
+    contexto["fatos"] = mascarar_tabelas(fatos, sensiveis_sql)
+    contexto["relatorios"] = {
+        n: (mascarar_tabelas({"_": df}, sensiveis_sql)["_"], f)
+        for n, (df, f) in relatorios_negocio.items()}
     pasta_gold.mkdir(parents=True, exist_ok=True)
     completo = pasta_gold / f"{nome}_relatorio_executivo_analitico.xlsx"
     escrever_relatorio_completo(contexto, completo)
     return {"completo": completo}
 
 
-def _tipo_relatorio(tipo_sql: str, semantica: str = "") -> str:
+def _tipo_relatorio(tipo_sql: str, semantica: str = "",
+                    nome_coluna: str = "") -> str:
+    from motor_lake.lgpd import eh_coluna_pessoal
+    nome = str(nome_coluna).casefold()
+    if "cpf" in nome:
+        return "cpf"
+    if "email" in nome or "e_mail" in nome:
+        return "email"
+    if any(x in nome for x in ("telefone", "celular", "whatsapp")):
+        return "telefone"
+    if eh_coluna_pessoal(nome_coluna):
+        return "texto"
     tipo = tipo_sql.casefold()
     if str(semantica).lower() in {"valor_monetario", "valor_numerico", "quantidade", "percentual"}:
         return "numero"

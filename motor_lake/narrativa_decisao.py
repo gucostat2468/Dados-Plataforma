@@ -95,7 +95,7 @@ def _cap_evolucao(analise):
     if not tends:
         return None
     t = tends[0]
-    serie = t["serie"].astype(float)
+    serie = t["serie"].astype(float).dropna()
     if len(serie) < 3:
         return None
     med = _legivel(t["medida"]).lower()
@@ -120,7 +120,10 @@ def _cap_evolucao(analise):
         var = ultimo / anterior - 1
         texto_var = (f"No último período, a variação foi de {fmt_pct(var, sinal=True)} "
                      f"sobre o anterior.")
-        if len(serie) > 12 and float(serie.iloc[-13]):
+        # "Mesmo mês do ano anterior" só existe em série mensal; em série
+        # anual, iloc[-13] compararia com 13 anos atrás.
+        if t.get("dimensao") == "ano_mes" and len(serie) > 12 \
+                and float(serie.iloc[-13]):
             yoy = ultimo / float(serie.iloc[-13]) - 1
             texto_var += (f" Contra o mesmo mês do ano anterior, a variação é de "
                           f"{fmt_pct(yoy, sinal=True)} — é essa a comparação que "
@@ -128,12 +131,15 @@ def _cap_evolucao(analise):
         paragrafos.append(
             texto_var + f" A média móvel dos 3 últimos períodos está em "
             f"{fmt_valor(media_movel, t['formato'])} — é esse o patamar recente de "
-            f"{med}, sem o ruído de um mês isolado.")
+            f"{med}, sem o ruído de um período isolado.")
     # sazonalidade: só com 2 anos ou mais de meses
     meses = [str(v)[5:7] for v in serie.index if len(str(v)) == 7 and str(v)[4] == "-"]
     if len(meses) == len(serie) and len(serie) >= 24:
         por_mes = pd.Series(serie.values).groupby(meses).mean()
-        if len(por_mes) == 12 and por_mes.min() > 0:
+        # Diferença de 1% entre meses não é "sazonalidade clara": exige
+        # magnitude mínima declarada (10%) para afirmar o padrão.
+        if len(por_mes) == 12 and por_mes.min() > 0 \
+                and float(por_mes.max() / por_mes.min() - 1) >= 0.10:
             forte, fraco = por_mes.idxmax(), por_mes.idxmin()
             paragrafos.append(
                 f"Há sazonalidade clara: {MESES[int(forte) - 1]} é historicamente o mês "
@@ -177,14 +183,14 @@ def _cap_composicao(analise):
     if r.get("tem_negativo"):
         paragrafos = [
             f"Por {dim}, quem lidera é {lider.iloc[0]}, com "
-            f"{fmt_valor(float(lider.iloc[1]), r['formato'])}. Há itens "
-            f"negativos entre os {len(tab)} itens, "
+            f"{fmt_valor(float(lider.iloc[1]), r['formato'])}. Há categorias "
+            f"negativas entre as {len(tab)} categorias de {dim}, "
             f"então participação sobre o total líquido "
             f"({fmt_valor(r['total'], r['formato'])}) não se aplica — "
             f"leia os valores absolutos na tabela."]
         concentracao = ""
     else:
-        concentracao = (f"São só {len(tab)} itens neste recorte"
+        concentracao = (f"São só {len(tab)} categorias de {dim} neste recorte"
                         if len(tab) <= 3 else
                         f"Os 3 primeiros somam {fmt_pct(r['top3_share'])}")
         paragrafos = [
@@ -192,28 +198,28 @@ def _cap_composicao(analise):
             f"{fmt_valor(float(lider.iloc[1]), r['formato'])} — "
             f"{fmt_pct(float(lider['Participação']))} de {med}. {concentracao} "
             f"de um total de {fmt_valor(r['total'], r['formato'])}, "
-            f"distribuído entre {len(tab)} itens."]
+            f"distribuído entre {len(tab)} categorias de {dim}."]
     if r["medida"] in MEDIDAS_PESSOAS:
         paragrafos.append(
             "É o desenho atual do quadro: onde as pessoas estão diz onde a operação "
             "acontece — e onde uma saída em massa doeria mais.")
     elif len(tab) > 3 and (r["top3_share"] or 0) >= 0.7:
         paragrafos.append(
-            "Isso é concentração alta: o resultado depende de poucos itens. "
+            "Isso é concentração alta: o resultado depende de poucas categorias. "
             "É força quando é escolha (foco no que funciona) e risco quando é "
             "dependência (se um deles tropeçar, o total sente na hora).")
     elif r["top3_share"] is not None and r["top3_share"] <= 0.4:
         paragrafos.append(
-            "A distribuição é pulverizada: nenhum item manda sozinho no resultado. "
+            "A distribuição é pulverizada: nenhuma categoria manda sozinha no resultado. "
             "O risco de dependência é baixo, mas também pode faltar um campeão "
             "para puxar o crescimento.")
     if len(tab) >= 4 and not r.get("tem_negativo"):
         cauda = tab.tail(max(1, len(tab) // 4))
         paragrafos.append(
-            f"Na outra ponta, o menor item é {tab.iloc[-1].iloc[0]}, com apenas "
+            f"Na outra ponta, a menor categoria é {tab.iloc[-1].iloc[0]}, com apenas "
             f"{fmt_pct(float(tab.iloc[-1]['Participação']))} de participação; o quarto "
             f"final da lista soma {fmt_pct(float(cauda['Participação'].sum()))}. "
-            f"Cauda longa consome atenção, recursos e operação — vale decidir item a item "
+            f"Cauda longa consome atenção, recursos e operação — vale decidir categoria a categoria "
             f"o que merece investimento e o que deve sair.")
     segundo = next((x for x in ranks[1:] if x["dimensao"] != r["dimensao"]
                     and not x.get("tem_negativo")), None)
@@ -452,6 +458,7 @@ def _decisoes(contexto, analise, revisao_padrao):
     if score["nota"] < score["limiar_verde"]:
         ganho = score["quarentena"] / score["chegaram"] if score["chegaram"] else 0
         decisoes.append({
+            "qualidade": True,
             "titulo": "Corrigir a fonte antes de escalar decisão",
             "descoberta": f"Nota de qualidade {score['nota']:.0f}/100; "
                           f"{_inteiro(score['quarentena'])} linhas separadas para revisão.",
@@ -554,19 +561,23 @@ def _decisoes(contexto, analise, revisao_padrao):
 
     if tends:
         t = tends[0]
-        serie = t["serie"].astype(float)
+        serie = t["serie"].astype(float).dropna()
         if len(serie) >= 3 and float(serie.iloc[-2]):
             var = float(serie.iloc[-1] / serie.iloc[-2] - 1)
             med = _legivel(t["medida"]).lower()
             yoy = (float(serie.iloc[-1] / serie.iloc[-13] - 1)
-                   if len(serie) > 12 and float(serie.iloc[-13]) else None)
+                   if t.get("dimensao") == "ano_mes" and len(serie) > 12
+                   and float(serie.iloc[-13]) else None)
             if var <= -0.05 and (yoy is None or yoy < 0):
                 perda = float(serie.iloc[-2] - serie.iloc[-1])
                 decisoes.append({
-                    "titulo": f"Reagir à queda de {med} no último período",
+                    "titulo": f"Diagnosticar a queda de {med} no último período",
                     "descoberta": f"{_legivel(t['medida'])} caiu {fmt_pct(abs(var))} em "
                                   f"{_periodo_legivel(serie.index[-1])} "
-                                  f"({fmt_valor(float(serie.iloc[-1]), t['formato'])}).",
+                                  f"({fmt_valor(float(serie.iloc[-1]), t['formato'])}). "
+                                  "Antes de reagir, confirme se o período está "
+                                  "completo na fonte: período incompleto parece "
+                                  "queda sem ter caído.",
                     "opcoes": [
                         _opcao("Diagnosticar antes de agir: cobertura, calendário e mudanças recentes",
                                "Queda de um período é sintoma; agir sem causa é chute caro.",
@@ -705,8 +716,12 @@ def _decisoes(contexto, analise, revisao_padrao):
                            f"{revisao_padrao} dias"),
                 ]})
 
-    # ordena pela melhor opção recomendada (primeira) de cada decisão
-    decisoes.sort(key=lambda d: -(d["opcoes"][0]["impacto"] * 2 - d["opcoes"][0]["esforco"]))
+    # ordena pela melhor opção recomendada (primeira) de cada decisão;
+    # abaixo do âmbar, qualidade é o portão e vem primeiro de verdade
+    abaixo_ambar = score["nota"] < score["limiar_ambar"]
+    decisoes.sort(key=lambda d: (
+        not (abaixo_ambar and d.get("qualidade")),
+        -(d["opcoes"][0]["impacto"] * 2 - d["opcoes"][0]["esforco"])))
     for i, d in enumerate(decisoes[:4], start=1):
         d["codigo"] = f"D{i}"
         for j, op in enumerate(d["opcoes"]):
@@ -726,7 +741,9 @@ def decisao(contexto, analise):
     if decisoes:
         candidatas = [op for d in decisoes for op in d["opcoes"] if op["recomendada"]]
         if score["nota"] < score["limiar_ambar"]:
-            escolhida = decisoes[0]["opcoes"][0]  # qualidade primeiro: é o portão
+            dona_qualidade = next(
+                (d for d in decisoes if d.get("qualidade")), decisoes[0])
+            escolhida = dona_qualidade["opcoes"][0]  # qualidade primeiro: é o portão
         else:
             escolhida = max(candidatas, key=lambda op: op["impacto"] * 2 - op["esforco"])
         dona = next(d for d in decisoes if escolhida in d["opcoes"])

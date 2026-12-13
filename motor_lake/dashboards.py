@@ -24,7 +24,9 @@ from motor_lake.design import rotulo_valor
 from motor_lake.excel_saida import _legivel
 
 PALETA_CATEGORICA = ["#2E75B6", "#B85518", "#0F766E", "#7C5CBF", "#C0504D",
-                     "#548235", "#B04A78", "#8C6D31", "#1F7A8C", "#6B7280"]
+                     "#548235", "#B04A78", "#8C6D31", "#1F7A8C", "#6B7280",
+                     "#9C4221", "#276749", "#553C9A", "#975A16", "#2C5282",
+                     "#702459", "#285E61", "#744210", "#4A5568", "#822727"]
 COR_NEUTRA = "#9AA3AD"          # "Não informado" / "Outros": cinza, sem competir
 FAMILIAS = {                    # família de análise -> (cor da faixa, fundo suave)
     "tendencia": ("#2E75B6", "#EAF1FA"),
@@ -77,13 +79,14 @@ def _rotulo_periodo(valor):
 def _painel(pid, familia, pergunta, leitura, tipo, categorias, series, formato,
             tabela, tipos_tabela, largura="metade", orientacao="vertical",
             barra_dados=None, mapa_calor=False, eixo_x=None, eixo_y=None,
-            medida=None, dimensao=None, angulo=None):
+            medida=None, dimensao=None, angulo=None, recorte=None):
     return {"id": pid, "familia": familia, "pergunta": pergunta, "leitura": leitura,
             "tipo": tipo, "categorias": categorias, "series": series, "formato": formato,
             "tabela": tabela, "tipos_tabela": tipos_tabela, "largura": largura,
             "orientacao": orientacao, "barra_dados": barra_dados, "mapa_calor": mapa_calor,
             "eixo_x": eixo_x, "eixo_y": eixo_y, "medida": medida,
-            "dimensao": dimensao, "angulo": angulo or familia}
+            "dimensao": dimensao, "angulo": angulo or familia,
+            "recorte": recorte}
 
 
 def _serie(nome, valores, cor, pontos=None, tracejada=False):
@@ -94,43 +97,74 @@ def _serie(nome, valores, cor, pontos=None, tracejada=False):
 
 # ------------------------------------------------------------------ painéis
 
+def _base_recorte(item, n_categorias, unidade="categoria(s) somadas"):
+    """Base/exposição e recorte declarados; período nunca inventado."""
+    titulo = item.get("titulo") or item.get("relatorio")
+    descricao = (item.get("descricao") or "").strip()
+    texto = f" Base: {n_categorias} {unidade}"
+    if titulo:
+        texto += f" do relatório '{titulo}'"
+    texto += "."
+    if descricao:
+        texto += f" Recorte declarado: {descricao.rstrip('.')}."
+    if item.get("periodo"):
+        texto += f" Período: {item['periodo']}."
+    else:
+        texto += (" O período não vem declarado neste agrupamento; "
+                  "não compare com outro período sem declará-lo.")
+    return texto
+
+
 def _painel_tendencia(t, cores):
     serie = t["serie"].tail(24)
     rotulos = [_rotulo_periodo(v) for v in serie.index]
     movel = serie.rolling(3, min_periods=1).mean()
     med = _legivel(t["medida"])
-    ultimo, primeiro = float(serie.iloc[-1]), float(serie.iloc[0])
+    validos = serie.dropna()
+    ultimo, primeiro = float(validos.iloc[-1]), float(validos.iloc[0])
+    rot_primeiro = _rotulo_periodo(validos.index[0])
+    rot_ultimo = _rotulo_periodo(validos.index[-1])
     var = ultimo / primeiro - 1 if primeiro > 0 else None
-    leitura = (f"De {fmt_valor(primeiro, t['formato'])} ({rotulos[0]}) para "
-               f"{fmt_valor(ultimo, t['formato'])} ({rotulos[-1]})"
+    leitura = (f"De {fmt_valor(primeiro, t['formato'])} ({rot_primeiro}) para "
+               f"{fmt_valor(ultimo, t['formato'])} ({rot_ultimo})"
                + (f", variação de {fmt_pct(var, sinal=True)} no período. " if var is not None else ". ")
                + "A linha tracejada é a média móvel de 3 períodos: ela mostra a direção sem o ruído de cada "
                + ("ano." if all(len(str(v)) == 4 and str(v).isdigit() for v in serie.index)
                   else "mês."))
-    ult12 = serie.tail(11)
-    tabela = pd.DataFrame([{"Leitura": med, **{_rotulo_periodo(k): float(v) for k, v in ult12.items()}},
-                           {"Leitura": "Média móvel (3)",
-                            **{_rotulo_periodo(k): float(v) for k, v in movel.tail(11).items()}}])
-    tipos = {c: t["formato"] for c in tabela.columns if c != "Leitura"}
+    faltantes = [rotulos[i] for i, v in enumerate(serie.values) if pd.isna(v)]
+    if faltantes:
+        leitura += (f" Período(s) sem dado na fonte: {', '.join(faltantes)} — "
+                    "ficam vazios na tabela, não viram zero.")
+    # Tabela vertical completa: a horizontal era cortada nas 8 colunas do
+    # dashboard e escondia justamente os períodos mais recentes.
+    tabela = pd.DataFrame({
+        "Período": rotulos,
+        med: [None if pd.isna(v) else float(v) for v in serie.values],
+        "Média móvel (3 períodos)": [None if pd.isna(v) else float(v)
+                                     for v in movel.values],
+    })
+    tipos = {med: t["formato"], "Média móvel (3 períodos)": t["formato"]}
     return _painel("tendencia", "tendencia",
                    f"Como {med.lower()} evoluiu de {rotulos[0]} a {rotulos[-1]}?",
                    leitura, "line", rotulos,
                    [_serie(med, serie.values, FAMILIAS["tendencia"][0]),
                     _serie("Média móvel (3 períodos)", movel.values, "#B85518", tracejada=True)],
-                   t["formato"], tabela, tipos, largura="inteira", orientacao="horizontal",
+                   t["formato"], tabela, tipos, largura="inteira",
                    eixo_y=med, medida=t["medida"], dimensao=t.get("dimensao"),
-                   angulo="tendencia")
+                   angulo="tendencia", recorte=t.get("filtro"))
 
 
 def _painel_acumulado(t):
     serie = t["serie"].tail(24)
-    if (serie < 0).any():
+    if (serie < 0).any() or serie.isna().any():
+        # acumulado com buraco subcontaria em silêncio; sem o painel,
+        # a tendência declara o período faltante
         return None
     acumulado = serie.cumsum()
     med = _legivel(t["medida"])
     rotulos = [_rotulo_periodo(v) for v in serie.index]
-    tabela = pd.DataFrame({"Período": rotulos[:: max(1, len(rotulos) // 8)],
-                           f"{med} acumulado": acumulado.values[:: max(1, len(rotulos) // 8)]})
+    tabela = pd.DataFrame({"Período": rotulos,
+                           f"{med} acumulado": acumulado.values})
     leitura = (f"Somando período a período, o acumulado chega a "
                f"{fmt_valor(float(acumulado.iloc[-1]), t['formato'])}. A inclinação da área mostra "
                "onde o ritmo acelerou ou desacelerou.")
@@ -139,7 +173,8 @@ def _painel_acumulado(t):
                    leitura, "area", rotulos,
                    [_serie(f"{med} acumulado", acumulado.values, FAMILIAS["tendencia"][0])],
                    t["formato"], tabela, {f"{med} acumulado": t["formato"]}, eixo_y=med,
-                   medida=t["medida"], dimensao=t.get("dimensao"), angulo="tendencia")
+                   medida=t["medida"], dimensao=t.get("dimensao"), angulo="tendencia",
+                   recorte=t.get("filtro"))
 
 
 def _tabela_ranking(r, limite=10):
@@ -160,7 +195,7 @@ def _painel_ranking(r, cores):
                    f"sobre o total líquido não se aplica, leia os valores. "
                    f"Cada barra tem a cor fixa da categoria em todo o relatório. "
                    f"Na tabela, 'Soma até aqui' é a soma correndo de cima para baixo: "
-                   f"mostra quantos {dim}s concentram metade (ou quase tudo) do total.")
+                   f"mostra quantas categorias de {dim} concentram metade (ou quase tudo) do total.")
     else:
         concentracao = (f"são só {len(r['tabela'])} categorias neste recorte"
                         if len(r["tabela"]) <= 3 else
@@ -169,14 +204,16 @@ def _painel_ranking(r, cores):
                    f"({fmt_pct(float(lider['Participação']))} do total); {concentracao}. "
                    f"Cada barra tem a cor fixa da categoria em todo o relatório. "
                    f"Na tabela, 'Soma até aqui' é a soma correndo de cima para baixo: "
-                   f"mostra quantos {dim}s concentram metade (ou quase tudo) do total.")
+                   f"mostra quantas categorias de {dim} concentram metade (ou quase tudo) do total.")
+    leitura += _base_recorte(r, len(r["tabela"]))
     tipos = {med: r["formato"], "Participação": "percentual", "Soma até aqui": "percentual"}
     return _painel(f"ranking-{r['dimensao']}", "ranking",
                    f"Quem mais pesa em {med.lower()} por {dim}?", leitura, "bar", categorias,
                    [_serie(med, tab.iloc[:, 1].astype(float), FAMILIAS["ranking"][0],
                            pontos=cores.cores(categorias))],
                    r["formato"], _tabela_ranking(r), tipos, barra_dados=med, eixo_x=med,
-                   medida=r["medida"], dimensao=r["dimensao"], angulo="ranking")
+                   medida=r["medida"], dimensao=r["dimensao"], angulo="ranking",
+                   recorte=r.get("filtro"))
 
 
 def _agrupar_outros(tab, limite=5):
@@ -221,14 +258,15 @@ def _painel_participacao(r, cores, tipo, pid):
         tipo = "bar"
         leitura += (" Como há fatia pequena demais para caber o número dentro "
                     "da pizza, o gráfico virou barras: cada barra mostra seu valor.")
-    nome_grafico = "pizza" if tipo == "pie" else "rosca"
-    return _painel(pid, "participacao", f"De onde vem {med.lower()}? Participação por {dim}?",
+    leitura += _base_recorte(r, len(r["tabela"]))
+    return _painel(pid, "participacao",
+                   f"De onde vem {med.lower()}, por {dim} (participação de cada um no total)?",
                    leitura, tipo, categorias,
                    [_serie(med, valores, FAMILIAS["participacao"][0],
                            pontos=cores.cores(categorias))],
                    r["formato"], tabela, {med: r["formato"], "Participação": "percentual"},
                    barra_dados=None, medida=r["medida"], dimensao=r["dimensao"],
-                   angulo="participacao")
+                   angulo="participacao", recorte=r.get("filtro"))
 
 
 def _painel_colunas_ranking(r, cores):
@@ -236,14 +274,16 @@ def _painel_colunas_ranking(r, cores):
     categorias = tab.iloc[:, 0].astype(str).tolist()
     med, dim = _legivel(r["medida"]), _dim_texto(r["dimensao"])
     leitura = (f"Comparação direta por {dim}: a altura da coluna é {med.lower()}; "
-               f"{categorias[0]} está na frente e {categorias[-1]} fecha a lista mostrada.")
+               f"{categorias[0]} está na frente e {categorias[-1]} fecha a lista mostrada."
+               + _base_recorte(r, len(r["tabela"])))
     tipos = {med: r["formato"], "Participação": "percentual", "Soma até aqui": "percentual"}
     return _painel(f"colunas-{r['dimensao']}", "ranking",
                    f"Como {med.lower()} se compara entre {dim}?", leitura, "column", categorias,
                    [_serie(med, tab.iloc[:, 1].astype(float), FAMILIAS["ranking"][0],
                            pontos=cores.cores(categorias))],
                    r["formato"], _tabela_ranking(r, 8), tipos, barra_dados=med, eixo_y=med,
-                   medida=r["medida"], dimensao=r["dimensao"], angulo="ranking")
+                   medida=r["medida"], dimensao=r["dimensao"], angulo="ranking",
+                   recorte=r.get("filtro"))
 
 
 def _painel_fluxo(fluxo_dados, cores):
@@ -253,15 +293,17 @@ def _painel_fluxo(fluxo_dados, cores):
     leitura = (f"Em {int(ultimo['Ano'])}: {int(ultimo[rot_e])} {rot_e.lower()} (verde) e "
                f"{int(ultimo[rot_s])} {rot_s.lower()} (vermelho); saldo {int(ultimo['Saldo']):+d} e "
                f"quadro de {int(ultimo['Quadro no fim do ano'])} no fim do ano.")
-    tabela = pd.DataFrame([{"Leitura": nome, **{str(int(a)): float(v) for a, v in
-                                                 zip(por_ano["Ano"], por_ano[nome])}}
-                           for nome in (rot_e, rot_s, "Saldo", "Quadro no fim do ano")])
-    tipos = {c: "inteiro" for c in tabela.columns if c != "Leitura"}
-    return _painel("fluxo", "fluxo", f"{rot_e} e {rot_s}: o quadro está crescendo?",
+    tabela = por_ano[["Ano", rot_e, rot_s, "Saldo",
+                      "Quadro no fim do ano"]].copy()
+    tipos = {c: "inteiro" for c in tabela.columns}
+    tipos["Ano"] = "ano"
+    return _painel("fluxo", "fluxo",
+                   f"{rot_e} e {rot_s} de {int(por_ano['Ano'].min())} a "
+                   f"{int(por_ano['Ano'].max())}: o quadro está crescendo?",
                    leitura, "column", por_ano["Ano"].astype(int).astype(str).tolist(),
                    [_serie(rot_e, por_ano[rot_e].astype(float), "#548235"),
                     _serie(rot_s, por_ano[rot_s].astype(float), "#C0504D")],
-                   "inteiro", tabela, tipos, orientacao="horizontal", eixo_y="Pessoas")
+                   "inteiro", tabela, tipos, eixo_y="Pessoas")
 
 
 def _painel_saldo(fluxo_dados):
@@ -295,7 +337,13 @@ def _composicao_tempo(contexto, cores):
         if len(grupos) != 2 or grupos[0] not in ("ano_mes", "ano", "mes") \
                 or any(g not in df for g in grupos):
             continue
-        medida = next((m for m in formatos if m in df), None)
+        # Empilhar média/percentual inventa um "total" sem sentido:
+        # só medida somável declarada (soma/contagem/distintos) compõe.
+        medidas_cfg = regra.get("medidas") or {}
+        medida = next((m for m in formatos if m in df and (
+            (medidas_cfg.get(m) or {}).get("soma")
+            or (medidas_cfg.get(m) or {}).get("contagem")
+            or (medidas_cfg.get(m) or {}).get("distintos"))), None)
         if not medida:
             continue
         dados = df[grupos + [medida]].copy()
@@ -330,11 +378,13 @@ def _composicao_tempo(contexto, cores):
                                f"Total de {med.lower()} no período": total_periodo.values})
         tipos = {c: formatos.get(medida, "decimal") for c in tabela.columns if c != "Período"}
         return _painel("composicao-tempo", "composicao",
-                       f"Como a mistura de {dim} em {med.lower()} mudou no tempo?",
+                       f"Como a mistura de {dim} em {med.lower()} mudou de "
+                       f"{categorias[0]} a {categorias[-1]}?",
                        leitura, "column_stacked", categorias, series,
                        formatos.get(medida, "decimal"), tabela, tipos,
                        largura="inteira", eixo_y=med, medida=medida,
-                       dimensao=grupos[1], angulo="composicao-tempo")
+                       dimensao=grupos[1], angulo="composicao-tempo",
+                       recorte=regra.get("filtro"))
     return None
 
 
@@ -352,8 +402,10 @@ def _pivo_cruzamento(contexto, cz):
     dados = dados.dropna(subset=[medida])
     for g in grupos:
         dados[g] = dados[g].map(rotulo_valor)
+    # Sem fill_value: combinação ausente é vazia (não existe/sem dado),
+    # não zero medido. Quem empilha preenche explicitamente.
     pivo = dados.pivot_table(index=grupos[0], columns=grupos[1], values=medida,
-                             aggfunc="sum", fill_value=0)
+                             aggfunc="sum")
     pivo.index.name, pivo.columns.name = _legivel(grupos[0]), _legivel(grupos[1])
     return pivo
 
@@ -366,6 +418,7 @@ def _composicao_cruzamento(contexto, cz, cores):
     pivo = _pivo_cruzamento(contexto, cz)
     if pivo is None:
         return None
+    pivo = pivo.fillna(0)  # empilhar exige número; ausência soma zero aqui
     pivo = pivo.loc[pivo.sum(axis=1).sort_values(ascending=False).head(8).index]
     principais = pivo.sum().sort_values(ascending=False).head(5).index.tolist()
     resto = [c for c in pivo.columns if c not in principais]
@@ -401,6 +454,13 @@ def _painel_heatmap(contexto, cz):
                     pivo.sum().sort_values(ascending=False).head(8).index]
     if pivo.shape[0] < 2 or pivo.shape[1] < 2:
         return None
+    # Diagonal (grupo contra ele mesmo) sai ANTES de eleger o ponto mais
+    # quente e dos totais: anunciar A+A e mostrar a célula vazia era
+    # contradição direta entre texto e tabela.
+    for rotulo_diag in set(pivo.index) & set(pivo.columns):
+        pivo.loc[rotulo_diag, rotulo_diag] = np.nan
+    if pivo.stack().empty:
+        return None
     melhor = pivo.stack().idxmax()
     leitura = (f"Como ler as cores: azul bem claro é valor baixo, azul médio é valor "
                f"intermediário e azul escuro é valor alto de {col_med.lower()} — a cor "
@@ -408,9 +468,9 @@ def _painel_heatmap(contexto, cz):
                f"O ponto mais quente (azul mais escuro) é {melhor[0]} + {melhor[1]} "
                f"({fmt_valor(float(pivo.loc[melhor]), cz['formato'])}). "
                "Célula clara é combinação fraca ou não explorada; célula vazia é "
-               "combinação que não existe (ex.: um grupo contra ele mesmo).")
-    for rotulo_diag in set(pivo.index) & set(pivo.columns):
-        pivo.loc[rotulo_diag, rotulo_diag] = np.nan
+               "combinação que não existe ou sem dado (ex.: um grupo contra ele mesmo)."
+               + _base_recorte(cz, int(pivo.notna().sum().sum()),
+                               "combinação(ões) com dado"))
     tabela = pivo.reset_index().rename(columns={col_dim[0]: col_dim[0]})
     tabela[f"Total de {col_med.lower()} da linha"] = pivo.sum(axis=1).values
     tipos = {c: cz["formato"] for c in tabela.columns if c != col_dim[0]}
@@ -418,7 +478,8 @@ def _painel_heatmap(contexto, cz):
                    f"Onde {_dim_texto(grupos[0])} × {_dim_texto(grupos[1])} esquenta?",
                    leitura, "heatmap", [str(v) for v in pivo.index], [], cz["formato"],
                    tabela, tipos, largura="inteira", mapa_calor=True,
-                   medida=medida, dimensao=" x ".join(grupos), angulo="cruzamento") | {
+                   medida=medida, dimensao=" x ".join(grupos), angulo="cruzamento",
+                   recorte=cz.get("filtro")) | {
                        "mapa_calor_limiar": float(pivo.values.max()) * 0.55}
 
 
@@ -463,6 +524,7 @@ def _painel_dispersao(contexto, cores):
         dados = dados.dropna()
         if len(dados) < 4 or dados[x].nunique() < 3:
             continue
+        total_categorias = len(dados)
         dados = dados.sort_values(y, ascending=False).head(12)
         categorias = [rotulo_valor(v) for v in dados[grupos[0]]]
         correlacao = float(dados[x].corr(dados[y])) if dados[y].nunique() > 1 else 0.0
@@ -474,6 +536,9 @@ def _painel_dispersao(contexto, cores):
                        f"menos {_legivel(y).lower()}", f"mais {_legivel(y).lower()}",
                        "O canto superior esquerdo entrega mais com menos; o inferior "
                        "direito, menos com mais.")
+                   + f"Mostrando {len(dados)} de {total_categorias} categorias "
+                   f"(as maiores em {_legivel(y).lower()}); a correlação é calculada "
+                   "sobre as bolinhas mostradas. "
                    + f"A associação é {forca} "
                    f"(correlação {correlacao:.2f}".replace(".", ",") + ") — associação não prova causa; "
                    "pontos isolados no alto são os que mais entregam com menos volume.")
@@ -640,9 +705,12 @@ def _paineis_resultado(res, cores):
     if len(comparaveis) >= 4 and col_pro in comparaveis:
         comparaveis["pro_por"] = comparaveis[col_pro] / comparaveis["Confrontos"]
         comparaveis["contra_por"] = comparaveis[col_contra] / comparaveis["Confrontos"]
-        top = comparaveis.head(12)
         melhor_ataque = comparaveis.loc[comparaveis["pro_por"].idxmax()]
         melhor_defesa = comparaveis.loc[comparaveis["contra_por"].idxmin()]
+        # quem a leitura cita precisa estar na bolinha/tabela
+        top = comparaveis.head(10)
+        extras = comparaveis.loc[[melhor_ataque.name, melhor_defesa.name]]
+        top = pd.concat([top, extras]).drop_duplicates(subset=[rot]).head(12)
         leitura = (_como_ler_dispersao(
                        rot.lower(),
                        f"sofre poucos {res['rotulo_valor'].lower()} (defesa boa)",
@@ -651,6 +719,8 @@ def _paineis_resultado(res, cores):
                        f"marca muitos {res['rotulo_valor'].lower()} (ataque forte)",
                        "O melhor canto é o superior esquerdo: marca muito e sofre pouco. "
                        "O pior é o inferior direito: marca pouco e sofre muito.")
+                   + f"Mostrando {len(top)} de {len(comparaveis)} com exposição "
+                   "comparável. "
                    + f"Só entra {rot.lower()} com exposição comparável "
                    f"(pelo menos a mediana de {fmt_valor(mediana_confrontos, 'inteiro')} confrontos; quem disputou pouco "
                    f"fica fora para não distorcer). Melhor ataque: {melhor_ataque[rot]} "
@@ -771,7 +841,8 @@ def _paineis_resultado(res, cores):
                            "O canto superior direito junta as duas coisas: muito "
                            f"{est['rotulo'].lower()} e muito ponto. Bolinha em cima à "
                            "esquerda pontua bem mesmo com pouco.")
-                       + f"Só {rot.lower()}s com exposição comparável. "
+                       + f"Mostrando {len(top)} de {len(comp)} com exposição "
+                       f"comparável; a correlação é calculada sobre os {len(comp)}. "
                        f"Correlação de {corr:.2f}".replace(".", ",") +
                        " — associação, não prova de causa: um número maior aqui não garante "
                        f"pontuar. {_cobertura(est)}")
@@ -810,7 +881,8 @@ def _paineis_resultado(res, cores):
                            "O canto superior esquerdo é eficiência: marca muito "
                            "finalizando pouco. O inferior direito finaliza muito "
                            "e marca pouco.")
-                       + f"Só {rot.lower()}s com exposição comparável. "
+                       + f"Mostrando {len(top)} de {len(comp)} com exposição "
+                       f"comparável; a correlação é calculada sobre os {len(comp)}. "
                        f"Correlação de {corr:.2f}".replace(".", ",") +
                        " — finalizar mais costuma acompanhar marcar mais, mas "
                        f"ponto alto com valor baixo no eixo horizontal é eficiência. {_cobertura(est)}")

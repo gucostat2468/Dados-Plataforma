@@ -1,8 +1,7 @@
 # CI — testes automáticos no GitHub Actions
 
-O workflow já vai no repositório (`.github/workflows/testes.yml`, criado na
-correção da auditoria de maturidade). Se o GitHub recusar a criação pelo
-app (403 em `.github/workflows/`), o passo manual abaixo resolve em 1 minuto:
+O workflow ainda **não** está ativo no repositório: o app do GitHub recusa
+criar `.github/workflows/` (403). O passo manual abaixo resolve em 1 minuto:
 
 1. No GitHub, abra o repositório → **Add file → Create new file**.
 2. Nome do arquivo: `.github/workflows/testes.yml`

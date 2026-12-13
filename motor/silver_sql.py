@@ -43,12 +43,17 @@ def _sql_limpar_data(col_q: str) -> str:
 
 
 def _buscar_sql_custom(pasta_sql: Path, subpasta: str, banco: str, tabela: str) -> Path | None:
+    raiz = Path(pasta_sql).resolve()
     for cand in [
         pasta_sql / subpasta / banco / f"{tabela}.sql",
         pasta_sql / subpasta / f"{tabela}.sql",
     ]:
-        if cand.exists():
-            return cand
+        resolvido = cand.resolve()
+        # nome de banco/tabela com ../ não sai da pasta sql/
+        if not resolvido.is_relative_to(raiz):
+            continue
+        if resolvido.exists():
+            return resolvido
     return None
 
 
@@ -155,6 +160,12 @@ def executar_silver_tabela(
                 schema_silver=quote_ident(schema_sil),
                 tabela=quote_ident(t_norm),
             ).rstrip().rstrip(";")
+            from motor.fontes import problema_consulta
+            motivo = problema_consulta(query_base)
+            if motivo:
+                raise ValueError(
+                    f"SQL customizado {sql_custom_sil.name} recusado: "
+                    f"{motivo}")
             conn.execute(text(f"DROP TABLE IF EXISTS {raw_tmp_fqn}"))
             conn.execute(text(f"CREATE TABLE {raw_tmp_fqn} AS {query_base}"))
         else:
@@ -312,6 +323,11 @@ def executar_silver_tabela(
                 schema_silver=quote_ident(schema_sil),
                 tabela=quote_ident(t_norm),
             ).rstrip().rstrip(";")
+            from motor.fontes import problema_consulta
+            motivo = problema_consulta(query_regra)
+            if motivo:
+                raise ValueError(
+                    f"SQL customizado {sql_regra.name} recusado: {motivo}")
             regra_tmp = f"{quote_ident(schema_sil)}.{quote_ident(f'_tmp_regra_{t_norm}')}"
             conn.execute(text(f"DROP TABLE IF EXISTS {regra_tmp}"))
             conn.execute(text(f"CREATE TABLE {regra_tmp} AS {query_regra}"))

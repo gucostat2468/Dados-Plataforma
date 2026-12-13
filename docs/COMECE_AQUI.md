@@ -70,7 +70,9 @@ origem = destino é bloqueado.
 
 Opções úteis por tabela: `aba` (nome ou índice), `cabecalho_linha`
 (cabeçalho fora da 1ª linha), `remover_linha_total: true` (planilha com
-linha de total) e `lista: dados.itens` (JSON com a lista aninhada).
+linha de total), `lista: dados.itens` (JSON com a lista aninhada) e
+`membro_zip: "*DRE*.csv"` (qual arquivo ler dentro de um ZIP com vários
+candidatos; com um único arquivo suportado, não precisa declarar).
 CSV com separador/codificação variados é detectado na leitura.
 
 ## 4.1 Regras de qualidade, erros e governança

@@ -61,7 +61,8 @@ _FUNCOES_PERIGOSAS = re.compile(
     r"pg_read\w*|pg_ls\w*|pg_stat_file|pg_logdir_ls|pg_terminate_backend|"
     r"pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|set_config|"
     r"get_lock|release_lock|reflect|java_method|"
-    r"sys_exec|sys_eval|waitfor)\s*\(",
+    r"sys_exec|sys_eval|waitfor|nextval|setval|currval|pg_advisory\w*|"
+    r"pg_notify|current_setting|pg_try_advisory\w*)\s*\(",
     re.IGNORECASE)
 
 
@@ -75,18 +76,88 @@ def _sem_textos_sql(sql: str) -> str:
 
 
 def tabelas_usadas_consulta(consulta) -> set[str]:
-    """Tabelas físicas citadas em FROM/JOIN (sem CTEs nem subconsultas)."""
-    limpo = _sem_textos_sql(str(consulta or ""))
-    ctes = {m.group(1).lower() for m in re.finditer(
-        r"\b([A-Za-z_][\w]*)\s+as\s*\(", limpo, re.IGNORECASE)}
+    """Tabelas físicas citadas em FROM/JOIN (sem CTEs nem subconsultas).
+
+    Identificador entre aspas/crases/colchetes, lista separada por
+    vírgula, schema qualificado e função de tabela contam. CTE só
+    isenta uso dentro do escopo onde foi definida — CTE dentro de
+    subconsulta não libera a tabela homônima fora dela.
+    """
+    sql = str(consulta or "")
+    sql = re.sub(r"--[^\n]*", " ", sql)
+    sql = re.sub(r"/\*.*?\*/", " ", sql, flags=re.DOTALL)
+    sql = re.sub(r"'(?:[^']|'')*'", "''", sql)
+
+    def codificar(nome):
+        # "vendas-2024" não pode virar vendas: caractere fora de
+        # identificador é codificado, nome continua distinto
+        return "".join(c if c.isalnum() or c == "_"
+                       else f"_x{ord(c):x}_" for c in nome)
+
+    sql = re.sub(r'"((?:[^"]|"")*)"',
+                 lambda m: codificar(m.group(1).replace('""', '"')), sql)
+    sql = re.sub(r"`([^`]*)`", lambda m: codificar(m.group(1)), sql)
+    sql = re.sub(r"\[([^\]]*)\]", lambda m: codificar(m.group(1)), sql)
+
+    def profundidade(pos):
+        return sql[:pos].count("(") - sql[:pos].count(")")
+
+    ctes = [(m.group(1).lower(), m.start(), profundidade(m.start()))
+            for m in re.finditer(
+                r"\b([A-Za-z_][\w]*)\s*(?:\([^)]*\))?\s+as\s*\(",
+                sql, re.IGNORECASE)]
     usadas = set()
-    for m in re.finditer(
-            r"\b(?:from|join)\s+(?:only\s+)?[\[\"\'`]?([A-Za-z_][\w]*)[\]\"\'`]?"
-            r"(?:\s*\.\s*[\[\"\'`]?([A-Za-z_][\w]*)[\]\"\'`]?)?",
-            limpo, re.IGNORECASE):
-        nome = (m.group(2) or m.group(1)).lower()
-        if nome not in ctes:
-            usadas.add(nome)
+    fim_clausula = {"where", "group", "order", "having", "limit", "offset",
+                    "union", "intersect", "except", "window", "fetch",
+                    "for", "on", "using", "join", "inner", "left", "right",
+                    "full", "cross", "natural", "lateral"}
+    for m in re.finditer(r"\b(from|join)\b", sql, re.IGNORECASE):
+        pos = m.end()
+        while True:
+            resto = sql[pos:]
+            desloc = len(resto) - len(resto.lstrip())
+            pos += desloc
+            resto = sql[pos:]
+            for prefixo in ("only ", "lateral "):
+                if resto.lower().startswith(prefixo):
+                    pos += len(prefixo)
+                    resto = sql[pos:].lstrip()
+                    pos = len(sql) - len(resto)
+            if resto.startswith("("):
+                break
+            ident = re.match(r"([A-Za-z_][\w]*)"
+                             r"(?:\s*\.\s*([A-Za-z_][\w]*))?", resto)
+            if not ident:
+                break
+            depois = resto[ident.end():].lstrip()
+            if depois.startswith("("):
+                # função de tabela (pragma_table_info etc.) lê fora da
+                # declaração: nunca é tabela permitida
+                usadas.add("funcao:" + ident.group(1).lower())
+                break
+            if ident.group(2):
+                nome = f"{ident.group(1).lower()}.{ident.group(2).lower()}"
+                base = ident.group(2).lower()
+            else:
+                nome = base = ident.group(1).lower()
+            eh_cte = any(cte == base and ini < pos
+                         and prof <= profundidade(pos)
+                         for cte, ini, prof in ctes)
+            if not eh_cte and base not in fim_clausula:
+                usadas.add(nome)
+            pos += ident.end()
+            resto = sql[pos:].lstrip()
+            pos = len(sql) - len(resto)
+            alias = re.match(r"(?:as\s+)?([A-Za-z_][\w]*)", resto,
+                             re.IGNORECASE)
+            if alias and alias.group(1).lower() not in fim_clausula:
+                pos += alias.end()
+                resto = sql[pos:].lstrip()
+                pos = len(sql) - len(resto)
+            if m.group(1).lower() == "from" and resto.startswith(","):
+                pos += 1
+                continue
+            break
     return usadas
 
 
@@ -115,9 +186,17 @@ def problema_consulta(consulta, tabelas_permitidas=None) -> str | None:
     if achou:
         return (f"só leitura — a função '{achou.group(1).upper()}' dorme, queima CPU, lê "
                 "arquivo do servidor ou executa código; não é leitura de negócio")
+    if re.search(r"\bfor\s+(update|share|no\s+key\s+update|key\s+share)\b",
+                 limpo, re.IGNORECASE):
+        return ("só leitura — FOR UPDATE/SHARE trava linha na origem; "
+                "declare apenas um SELECT de leitura")
     if tabelas_permitidas is not None:
-        permitidas = {str(t).lower().rsplit(".", 1)[-1] for t in tabelas_permitidas}
-        fora = sorted(tabelas_usadas_consulta(sql) - permitidas)
+        permitidas = {str(t).lower() for t in tabelas_permitidas}
+        fora = sorted(
+            u for u in tabelas_usadas_consulta(sql)
+            if u not in permitidas
+            and not ("." not in u and any(
+                p.rsplit(".", 1)[-1] == u for p in permitidas)))
         if fora:
             return ("tabela não declarada — a consulta lê "
                     + ", ".join(fora)
@@ -172,6 +251,19 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
             for i, valor in enumerate(obj):
                 _proibidas(valor, f"{caminho}[{i}]")
     _proibidas(cfg, base)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", str(nome)):
+        problemas.append(f"{base}: nome de fonte inválido {nome!r} "
+                         "(vira caminho de saída; use letras/números/-/_)")
+    _CHAVES_FONTE = {"tipo", "conexao_env", "schema", "arquivo", "banco",
+                     "descricao", "objetivo_analise", "perguntas_negocio",
+                     "tabelas", "privacidade", "analise", "ml", "regras",
+                     "responsavel", "limite_linhas", "timeout_segundos",
+                     "relatorios", "dimensoes", "qualidade"}
+    for chave in cfg:
+        if chave not in _CHAVES_FONTE:
+            problemas.append(
+                f"{base}.{chave}: chave desconhecida na fonte (typo? "
+                "como está, seria ignorada em silêncio)")
     from motor_lake.validacao_config import problemas_segredos
     # url/conexao/usuario já saem acima; aqui entram as variantes
     # (api_key, dsn, senha_banco...) e URL com credencial em qualquer campo
@@ -185,8 +277,8 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
         problemas.append(f"{base}.schema: identificador SQL inválido: {cfg['schema']!r}")
     limite = cfg.get("limite_linhas")
     if limite is not None and (not isinstance(limite, int) or isinstance(limite, bool)
-                               or limite <= 0):
-        problemas.append(f"{base}.limite_linhas: precisa ser inteiro positivo (veio {limite!r})")
+                               or limite <= 0 or limite > 10_000_000):
+        problemas.append(f"{base}.limite_linhas: inteiro positivo até 10000000 (veio {limite!r})")
     timeout = cfg.get("timeout_segundos")
     if timeout is not None and (not isinstance(timeout, (int, float))
                                 or isinstance(timeout, bool) or not 0 < timeout <= 86_400):
@@ -196,6 +288,10 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
         tipo = tipo_normalizado(cfg)
     except ErroFonte as erro:
         return problemas + [f"{base}.tipo: {erro}"]
+    arquivo = cfg.get("arquivo")
+    if arquivo and ".." in Path(str(arquivo)).parts:
+        problemas.append(f"{base}.arquivo: caminho com '..' sai do "
+                         "projeto; declare o caminho direto do .db")
     if tipo == "sqlite":
         if not (cfg.get("arquivo") or cfg.get("conexao_env")):
             problemas.append(f"{base}: fonte sqlite precisa de 'arquivo' (caminho do .db) ou conexao_env")
@@ -211,7 +307,13 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
         (t.get("nome") if isinstance(t, dict) else t, t if isinstance(t, dict) else {})
         for t in tabelas
     )
+    _vistos_tabela = set()
     for nome_tabela, regra in itens:
+        if nome_tabela and str(nome_tabela).casefold() in _vistos_tabela:
+            problemas.append(f"{base}.tabelas: tabela repetida "
+                             f"{nome_tabela!r} (a segunda sobrescreveria)")
+        if nome_tabela:
+            _vistos_tabela.add(str(nome_tabela).casefold())
         if not nome_tabela or not _IDENT.match(str(nome_tabela)):
             problemas.append(f"{base}.tabelas: nome de tabela inválido: {nome_tabela!r} "
                              "(cada tabela da lista precisa de 'nome')")
@@ -220,6 +322,19 @@ def validar_config_fonte(nome: str, cfg) -> list[str]:
             problemas.append(f"{base}.tabelas.{nome_tabela}: regra precisa ser um mapa")
             continue
         regra = regra or {}
+        _CHAVES_TABELA = {"nome", "papel", "chave", "coluna_data", "colunas",
+                          "consulta", "tabelas_permitidas", "schema",
+                          "colecao", "filtro", "obrigatorias", "regras",
+                          "analise", "descricao", "limite_linhas"}
+        for chave_regra in regra:
+            if chave_regra not in _CHAVES_TABELA:
+                problemas.append(
+                    f"{base}.tabelas.{nome_tabela}.{chave_regra}: chave "
+                    "desconhecida na tabela (typo? seria ignorada)")
+        if regra.get("filtro") is not None and tipo != "mongodb":
+            problemas.append(
+                f"{base}.tabelas.{nome_tabela}.filtro: filtro só vale "
+                "para MongoDB; em SQL declare a consulta com WHERE")
         if regra.get("schema") and not _IDENT.match(str(regra["schema"])):
             problemas.append(f"{base}.tabelas.{nome_tabela}.schema: identificador SQL "
                              f"inválido: {regra['schema']!r}")
@@ -328,13 +443,16 @@ class ConectorSQL:
             tabelas_permitidas=None) -> pd.DataFrame:
         consulta = (regra or {}).get("consulta")
         if consulta:
+            # contrato sempre: sem lista explícita, só a própria tabela
             permitidas = tabelas_permitidas
-            if permitidas is None and (regra or {}).get("tabelas_permitidas"):
-                permitidas = {nome_tabela, *(regra.get("tabelas_permitidas") or [])}
+            if permitidas is None:
+                permitidas = {nome_tabela,
+                              *((regra or {}).get("tabelas_permitidas") or [])}
             motivo = problema_consulta(consulta, permitidas)
             if motivo:
                 raise ErroFonte(f"consulta declarada recusada: {motivo}")
-            sql = str(consulta).strip().rstrip(";").strip()
+            sql = re.sub(r"--[^\n]*$", "", str(consulta).strip()).strip()
+            sql = sql.rstrip(";").strip()
         else:
             schema = (regra or {}).get("schema") or self.schema
             alvo = f"{self._quote(schema)}.{self._quote(nome_tabela)}" if schema else self._quote(nome_tabela)
@@ -354,7 +472,7 @@ class ConectorSQL:
         from sqlalchemy import text
         dialeto = getattr(getattr(self.engine, "dialect", None), "name", self.tipo)
         preparo = {"postgresql": "SET TRANSACTION READ ONLY",
-                   "mysql": "SET SESSION TRANSACTION READ ONLY",
+                   "mysql": None,
                    "sqlite": "PRAGMA query_only = ON"}.get(dialeto)
         # Teto de tempo da consulta no próprio servidor: leitura legítima
         # mas travada (lock, plano ruim) para com erro claro em vez de
@@ -367,6 +485,21 @@ class ConectorSQL:
                            f"SET SESSION max_statement_time = {self.timeout_segundos:g}"],
                  }.get(dialeto, [])
         with self.engine.connect() as conn:
+            if dialeto == "mysql":
+                # SET TRANSACTION vale para a PRÓXIMA transação e não
+                # vaza para a sessão do pool
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                preparo = None
+            if dialeto == "sqlite":
+                try:
+                    bruto = conn.connection.dbapi_connection
+                    import time as _time
+                    prazo = _time.monotonic() + self.timeout_segundos
+                    bruto.set_progress_handler(
+                        lambda: 1 if _time.monotonic() > prazo else 0,
+                        10_000)
+                except Exception:  # noqa: BLE001 - teto é reforço
+                    pass
             with conn.begin():
                 if preparo:
                     conn.execute(text(preparo))
@@ -447,6 +580,10 @@ def criar_conector(cfg: dict):
             banco=cfg.get("banco"), timeout_segundos=timeout)
     from sqlalchemy import create_engine
 
+    arquivo = cfg.get("arquivo")
+    if arquivo and ".." in Path(str(arquivo)).parts:
+        problemas.append(f"{base}.arquivo: caminho com '..' sai do "
+                         "projeto; declare o caminho direto do .db")
     if tipo == "sqlite":
         if cfg.get("arquivo"):
             caminho = Path(str(cfg["arquivo"])).expanduser()

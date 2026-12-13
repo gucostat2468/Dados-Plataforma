@@ -318,9 +318,14 @@ def salvar_controle_e_manifesto(
     temporario_csv = csv_path.with_name(csv_path.name + ".tmp")
     with temporario_csv.open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=colunas, delimiter=";", extrasaction="ignore")
+        def _sem_formula(linha):
+            # célula começando com =/+/-/@ vira fórmula no Excel
+            return {k: ("'" + v if isinstance(v, str)
+                        and v[:1] in ("=", "+", "-", "@", "\t") else v)
+                    for k, v in linha.items()}
         w.writeheader()
-        w.writerows(antigos)
-        w.writerow(nova_linha)
+        w.writerows(_sem_formula(linha) for linha in antigos)
+        w.writerow(_sem_formula(nova_linha))
     os.replace(temporario_csv, csv_path)
 
     return {"reconciliacao": rec_path, "manifesto": man_path, "execucoes": csv_path}

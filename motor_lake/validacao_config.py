@@ -49,7 +49,7 @@ class ConfiguracaoInvalida(ValueError):
 # na query (?password=...), em qualquer campo da fonte/banco.
 _PARTES_SEGREDO = {"senha", "password", "passwd", "pwd", "secret", "segredo",
                    "token", "credencial", "credential", "credentials",
-                   "bearer", "dsn", "auth"}
+                   "bearer", "dsn", "auth", "authorization", "cookie"}
 _CHAVES_SEGREDO = {"apikey", "privatekey", "accesskey", "secretkey",
                    "connectionstring", "conexaourl", "databaseurl"}
 _URL_COM_CREDENCIAL = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s@]+@")
@@ -142,7 +142,13 @@ def problemas_segredos(obj, caminho: str) -> list[str]:
         for chave, valor in obj.items():
             nome = str(chave).lower()
             partes = [p for p in re.split(r"[^a-z0-9]+", nome) if p]
-            # *_env guarda o NOME da variável, não o segredo: legítimo
+            # *_env guarda o NOME da variável, não o segredo: valor que
+            # não é nome de variável é segredo disfarçado
+            if nome.endswith("_env") and isinstance(valor, str) and valor \
+                    and not re.fullmatch(r"[A-Z][A-Z0-9_]*", valor):
+                problemas.append(
+                    f"{caminho}.{chave}: campo *_env guarda o NOME da "
+                    "variável (MAIÚSCULAS), nunca o valor do segredo")
             if not nome.endswith("_env") and (
                     set(partes) & _PARTES_SEGREDO
                     or nome.replace("_", "").replace("-", "") in _CHAVES_SEGREDO
@@ -156,7 +162,11 @@ def problemas_segredos(obj, caminho: str) -> list[str]:
         for i, valor in enumerate(obj):
             problemas += problemas_segredos(valor, f"{caminho}[{i}]")
     elif isinstance(obj, str) and (_URL_COM_CREDENCIAL.search(obj)
-                                   or _QUERY_SEGREDO.search(obj)):
+                                   or _QUERY_SEGREDO.search(obj)
+                                   or re.search(r"\bBearer\s+\S+", obj)
+                                   or re.search(
+                                       r"\b(password|senha|sslpassword|pwd)"
+                                       r"\s*=\s*\S+", obj, re.IGNORECASE)):
         problemas.append(
             f"{caminho}: URL com usuário/senha ou segredo na query não vai "
             "no YAML; use o nome da variável de ambiente com o valor no .env")
@@ -647,7 +657,7 @@ _CAMPOS = {
                 "seguranca", "retencao", "nuvem"},
     "tabela": {"arquivos", "fonte", "chave", "colunas", "derivadas", "aba",
                "cabecalho_linha", "remover_linha_total", "lista", "regras",
-               "compaction"},
+               "compaction", "membro_zip"},
     "coluna": {"origem", "tipo", "obrigatoria", "padronizar", "mapa",
                "maiusculas", "valores", "minimo", "maximo", "fuso",
                "formato_data"},
@@ -1037,7 +1047,11 @@ def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
         nomes_medidas = list(medidas_fato) if isinstance(medidas_fato, dict) else _lista(medidas_fato)
         if isinstance(medidas_fato, dict):
             for nm, agg in medidas_fato.items():
-                if agg not in AGREGACOES:
+                if agg == "percentual":
+                    problemas.append(
+                        f"{cf}.medidas.{nm}: percentual é medida de "
+                        "relatório, não agregação do fato")
+                elif agg not in AGREGACOES:
                     problemas.append(f"{cf}.medidas.{nm}: agregação precisa ser uma de "
                                      f"{sorted(AGREGACOES)} (veio {agg!r})")
                 if agg != "contagem" and nm not in da_tabela:
@@ -1173,6 +1187,12 @@ def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
     if len(mascarar) != len(set(map(str, mascarar))):
         problemas.append(f"{base}.privacidade.mascarar: coluna repetida {mascarar!r}")
     eventos = projeto.get("eventos")
+    _lista_eventos = eventos if isinstance(eventos, list) else \
+        (eventos.get("eventos") if isinstance(eventos, dict) else None)
+    if isinstance(_lista_eventos, list) and _lista_eventos:
+        from transformacao.eventos import verificar as _verificar_inline
+        problemas += [f"{base}.eventos: {p}"
+                      for p in _verificar_inline(_lista_eventos)]
     if isinstance(eventos, dict):
         _typos(problemas, f"{base}.eventos", eventos, "eventos")
         if eventos.get("herdar") is not None and not isinstance(eventos["herdar"], str):
@@ -5243,7 +5263,7 @@ def validar_projetos(projetos) -> list[str]:
                                     and f".{ext}" not in (
                                         ".xlsx", ".xlsm", ".xls", ".xltx",
                                         ".xltm", ".csv", ".tsv", ".parquet",
-                                        ".json", ".jsonl", ".ndjson"):
+                                        ".json", ".jsonl", ".ndjson", ".zip"):
                                 problemas.append(
                                     f"{cf}.padrao: extensão .{ext} não é "
                                     "lida pela esteira (.csv, .parquet, "
@@ -5558,6 +5578,12 @@ def validar_projetos(projetos) -> list[str]:
                 problemas.append(f"{ct}.remover_linha_total: precisa ser true ou false")
             if "lista" in tabela and not isinstance(tabela["lista"], str):
                 problemas.append(f"{ct}.lista: precisa ser o caminho da lista no JSON (texto)")
+            if "membro_zip" in tabela and (
+                    not isinstance(tabela["membro_zip"], str)
+                    or not tabela["membro_zip"].strip()):
+                problemas.append(
+                    f"{ct}.membro_zip: precisa ser o nome/padrão do membro "
+                    "dentro do ZIP (ex.: '*DRE*.csv')")
             cab = tabela.get("cabecalho_linha", 1)
             if not isinstance(cab, int) or isinstance(cab, bool) or cab < 1:
                 problemas.append(f"{ct}.cabecalho_linha: precisa ser inteiro >= 1 (veio {cab!r})")
@@ -5708,9 +5734,13 @@ def validar_projetos(projetos) -> list[str]:
                                         or limite_rank < 0):
             problemas.append(f"{base}.analise.dax.limite_rankings_por_fato: inteiro "
                              f"maior ou igual a zero (veio {limite_rank!r})")
-        tabelas_conhecidas = {nt: list((t or {}).get("colunas") or {})
-                              if isinstance(t, dict) else []
-                              for nt, t in tabelas.items()}
+        # derivadas são colunas reais do silver: regra sobre faixa_nota
+        # é válida, não fantasma
+        tabelas_conhecidas = {
+            nt: (list((t or {}).get("colunas") or {})
+                 + list((t or {}).get("derivadas") or {}))
+            if isinstance(t, dict) else []
+            for nt, t in tabelas.items()}
         _validar_regras(problemas, f"{base}.regras", projeto.get("regras"),
                         tabelas_conhecidas)
         for nt, tabela in tabelas.items():

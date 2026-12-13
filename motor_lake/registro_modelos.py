@@ -116,6 +116,23 @@ def montar_experimentos(secoes: dict, contexto: dict) -> list[dict]:
 
     clf = secoes.get("classificacao")
     if clf:
+        # hash dos DADOS (features+alvo da tabela), não só dos nomes
+        cfg_clf = cfg_ml.get("classificacao") or {}
+        df_clf = None
+        for origem in ("fatos", "silver"):
+            if cfg_clf.get("tabela") in (contexto.get(origem) or {}):
+                df_clf = contexto[origem][cfg_clf["tabela"]]
+                break
+        if df_clf is None:
+            for origem in ("fatos", "silver"):
+                for cand in (contexto.get(origem) or {}).values():
+                    if clf["alvo"] in cand.columns:
+                        df_clf = cand
+                        break
+        colunas_hash = [c for c in clf["features"] + [clf["alvo"]]
+                        if df_clf is not None and c in df_clf.columns]
+        hash_dados_clf = _hash_tabela(df_clf[colunas_hash]) \
+            if colunas_hash else _hash_json(clf["features"])
         for nome, v in clf["resultados"].items():
             aprovado = nome == clf["melhor_modelo"] and clf["aprovado"]
             registros.append({**base, "tipo_registro": "experimento",
@@ -123,7 +140,7 @@ def montar_experimentos(secoes: dict, contexto: dict) -> list[dict]:
                 "modelo": nome, "familia": v["tipo"],
                 "hiperparametros": HIPERPARAMETROS.get(nome, "baseline sem ajuste"),
                 "variaveis": clf["features"],
-                "dados": {"linhas_teste": v["n"], "hash": _hash_json(clf["features"])},
+                "dados": {"linhas_teste": v["n"], "hash": hash_dados_clf},
                 "backtest": {"metodo": clf["como_testou"]},
                 "metricas": {k: v[k] for k in
                              ("auc", "precisao", "revocacao", "f1", "brier", "matriz", "n")},
@@ -163,7 +180,22 @@ def montar_experimentos(secoes: dict, contexto: dict) -> list[dict]:
 
 
 def gravar_registro(caminho, registros: list[dict]) -> Path:
-    """Acrescenta ao JSONL. Nunca sobrescreve o passado."""
+    """Acrescenta ao JSONL. Nunca sobrescreve o passado.
+
+    Reexecução idêntica (mesmo projeto/tarefa/modelo/hash de dados e
+    config/decisão/métricas) não duplica: gerar relatório de novo não
+    é experimento novo.
+    """
+    existentes = set()
+    if Path(caminho).exists():
+        for r in ler_registro(caminho):
+            existentes.add(_chave_registro(r))
+    registros = [r for r in registros
+                 if _chave_registro(r) not in existentes]
+    if not registros:
+        Path(caminho).parent.mkdir(parents=True, exist_ok=True)
+        Path(caminho).touch(exist_ok=True)
+        return Path(caminho)
     caminho = Path(caminho)
     caminho.parent.mkdir(parents=True, exist_ok=True)
     prefixo = ""
@@ -207,21 +239,28 @@ def _normalizar_registro(registro) -> dict | None:
             if isinstance(registro.get("dados"), dict) else {}}
 
 
+def _chave_registro(r: dict):
+    return (r.get("projeto"), r.get("tipo_registro"), r.get("tarefa"),
+            r.get("modelo"), (r.get("dados") or {}).get("hash"),
+            r.get("hash_configuracao"), r.get("decisao"),
+            _hash_json(r.get("metricas") or {}))
+
+
 def ler_registro(caminho) -> list[dict]:
     caminho = Path(caminho)
     if not caminho.exists():
         return []
     registros = []
-    for linha in caminho.read_text(encoding="utf-8",
-                                   errors="replace").splitlines():
-        linha = linha.strip()
-        if linha:
-            try:
-                normalizado = _normalizar_registro(json.loads(linha))
-            except json.JSONDecodeError:
-                continue  # linha corrompida não derruba o panorama
-            if normalizado is not None:
-                registros.append(normalizado)
+    with caminho.open(encoding="utf-8", errors="replace") as arquivo:
+        for linha in arquivo:  # streaming: registro grande não vai inteiro p/ RAM
+            linha = linha.strip()
+            if linha:
+                try:
+                    normalizado = _normalizar_registro(json.loads(linha))
+                except json.JSONDecodeError:
+                    continue  # linha corrompida não derruba o panorama
+                if normalizado is not None:
+                    registros.append(normalizado)
     return registros
 
 
@@ -291,14 +330,15 @@ def escrever_cartoes_md(caminho_registro, registros: list[dict]) -> list[Path]:
     pasta = Path(caminho_registro).parent / "modelos"
     pasta.mkdir(parents=True, exist_ok=True)
     escritos = []
-    aprovados = [r for r in registros if r.get("decisao") == "aprovado"]
+    aprovados = [r for r in registros
+                 if r.get("decisao") in ("aprovado", "referencia_publicada")]
     for r in aprovados:
         nome = f"{_slug(r.get('projeto'))}_{_slug(r.get('tarefa'))}_{_slug(r.get('modelo'))}.md"
         cartao = r.get("cartao") or {}
         linhas = [f"# Cartão do modelo — {r.get('modelo')}", "",
                   f"- **Projeto:** {r.get('projeto')}",
                   f"- **Tarefa:** {r.get('tarefa')}",
-                  f"- **Status:** ✅ aprovado (bateu o baseline no backtest)",
+                  f"- **Status:** {'✅ aprovado (bateu o baseline no backtest)' if r.get('decisao') == 'aprovado' else '⚠️ referência simples publicada (nenhum modelo bateu o baseline)'}",
                   f"- **Treinou/testou em:** {str(r.get('executado_em_utc', ''))[:10]}",
                   f"- **Próxima revisão:** {r.get('proxima_revisao')}",
                   f"- **Motivo da aprovação:** {r.get('motivo')}", ""]

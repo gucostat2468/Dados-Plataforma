@@ -129,7 +129,8 @@ def compactar(pasta_bronze, nome_tabela, arquivos, tabela_cfg,
                 cabecalho_linha=tabela_cfg.get("cabecalho_linha", 1),
                 remover_linha_total=bool(
                     tabela_cfg.get("remover_linha_total")),
-                lista=tabela_cfg.get("lista"))
+                lista=tabela_cfg.get("lista"),
+                membro_zip=tabela_cfg.get("membro_zip"))
         except ArquivoIlegivel as erro:
             raise ErroCompaction(
                 f"compaction de '{nome_tabela}' não consolidou: "
@@ -172,6 +173,9 @@ def compactar(pasta_bronze, nome_tabela, arquivos, tabela_cfg,
     caminho_parquet.parent.mkdir(parents=True, exist_ok=True)
     temporario = caminho_parquet.with_suffix(".parquet.tmp")
     consolidado.to_parquet(temporario, index=False)
+    # hash do próprio consolidado: adulteração/corrupção com mesmo nº
+    # de linhas não passa como verdade
+    manifesto["sha256_consolidado"] = _hash(temporario)
     os.replace(temporario, caminho_parquet)
     temporario_json = caminho_manifesto.with_suffix(".json.tmp")
     temporario_json.write_text(
@@ -194,6 +198,8 @@ def usar_compactado(pasta_bronze, nome_tabela, arquivos_atuais):
     caminho_parquet, _ = caminhos_compactado(pasta_bronze, nome_tabela)
     if manifesto is None or not caminho_parquet.is_file():
         return None, None, set()
+    if manifesto.get("sha256_consolidado") != _hash(caminho_parquet):
+        return None, None, set()  # consolidado adulterado: originais
     atuais = {}
     for caminho in arquivos_atuais:
         caminho = Path(caminho)

@@ -15,6 +15,10 @@ def quote_ident(nome: str) -> str:
     limpo = str(nome).strip()
     if not limpo or not IDENT_RE.match(limpo):
         raise ValueError(f"Identificador SQL inválido: {nome!r}")
+    if len(limpo.encode("utf-8")) > 63:
+        raise ValueError(
+            f"Identificador SQL longo demais ({len(limpo)} caracteres; "
+            f"PostgreSQL corta em 63 bytes e colide): {nome!r}")
     return f'"{limpo}"'
 
 
@@ -32,7 +36,8 @@ def carregar_config_bancos(caminho: Path = Path("config/bancos.yaml")) -> dict:
 
 def _criar_engine(cfg_banco: dict, chave_env: str, legado: str | None = None) -> Engine:
     env_var = cfg_banco.get(chave_env) or (cfg_banco.get(legado) if legado else None)
-    url = os.getenv(env_var) if env_var else cfg_banco.get("url")
+    # sem fallback para url no YAML: credencial só pelo .env
+    url = os.getenv(env_var) if env_var else None
     if not url:
         raise ValueError(
             f"Variável de ambiente '{env_var}' não definida. "

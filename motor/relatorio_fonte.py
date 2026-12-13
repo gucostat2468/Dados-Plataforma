@@ -49,9 +49,8 @@ from motor_lake.relatorios_qualidade import (
 _ROTULO_TIPO = {"postgresql": "PostgreSQL", "mysql": "MySQL", "sqlite": "SQLite",
                 "mongodb": "MongoDB", "databricks": "Databricks"}
 # nome de PRODUTO/categoria não é dado pessoal: só nome de pessoa mascara
-_PESSOAL = re.compile(
-    r"(cpf|email|e_mail|telefone|celular|endereco|^nome$|nome_cliente|"
-    r"nome_colaborador|nome_funcionario|nome_pessoa)", re.IGNORECASE)
+# (regra única em motor_lake.lgpd, igual em todos os módulos)
+from motor_lake.lgpd import eh_coluna_pessoal as _eh_pessoal
 
 
 def _lista(valor) -> list:
@@ -123,7 +122,19 @@ def _agregar(largo: pd.DataFrame, grupos: list[str], medidas: dict):
             valor = agrupado[alvo].agg(funcao) if grupos else largo[alvo].agg(funcao)
         resultado[nome] = valor
         formatos[nome] = definicao.get("formato", "decimal")
-    return (resultado.reset_index() if grupos else resultado), formatos
+    if grupos:
+        resultado = resultado.reset_index()
+        temporal = {"ano_mes", "ano", "mes", "data", "trimestre",
+                    "temporada", "season"}
+        if grupos[0] in temporal or grupos[0].endswith(("_ano", "_mes")):
+            resultado = resultado.sort_values(grupos, kind="stable")
+        elif formatos:
+            principal = next(iter(formatos))
+            resultado = resultado.sort_values(
+                [principal] + grupos, ascending=[False] + [True] * len(grupos),
+                kind="stable", na_position="last")
+        resultado = resultado.reset_index(drop=True)
+    return resultado, formatos
 
 
 def construir_contexto(nome: str, cfg: dict, tabelas_brutas: dict, linhagem: list,
@@ -145,7 +156,7 @@ def construir_contexto(nome: str, cfg: dict, tabelas_brutas: dict, linhagem: lis
     sensiveis_prev = {c: None for c in _lista((cfg.get("privacidade") or {}).get("mascarar"))}
     for df_prev in tabelas.values():
         for coluna in df_prev.columns:
-            if _PESSOAL.search(coluna):
+            if _eh_pessoal(coluna):
                 sensiveis_prev.setdefault(coluna, None)
     declaradas_cfg = {n: {"descricao": r.get("descricao", ""), "papel": r.get("papel", ""),
                           "chave": chaves_cfg.get(n, []),
@@ -285,6 +296,13 @@ def construir_contexto(nome: str, cfg: dict, tabelas_brutas: dict, linhagem: lis
         validacoes.append((f"frescor: dado mais recente há {idade} dia(s) (limite {frescor_max})",
                            idade, idade <= int(frescor_max)))
     validacoes.append(("leitura da fonte concluída nas tabelas declaradas", len(tabelas), True))
+    truncadas = [item for item in linhagem if item.get("truncado")]
+    for item in truncadas:
+        validacoes.append((
+            f"AMOSTRA TRUNCADA: tabela {item['tabela']} cortada no limite "
+            f"declarado ({item['linhas_lidas']} linhas lidas) — números "
+            "deste relatório são da amostra, não do total da fonte",
+            item["linhas_lidas"], False))
 
     tipo = tipo_normalizado(cfg)
     origem_txt = "; ".join(
@@ -305,7 +323,7 @@ def construir_contexto(nome: str, cfg: dict, tabelas_brutas: dict, linhagem: lis
                         "numero" if pd.api.types.is_numeric_dtype(df[coluna]) else "texto"),
                 "descricao": declarada.get("descricao", ""),
                 "classificacao": declarada.get("classificacao") or
-                ("DADO_PESSOAL" if _PESSOAL.search(coluna) else "INTERNO"),
+                ("DADO_PESSOAL" if _eh_pessoal(coluna) else "INTERNO"),
             }
         tabelas_cfg[nome_tabela] = {"chave": _lista(regra.get("chave")), "colunas": colunas_cfg,
                                     "descricao": regra.get("descricao", "")}
@@ -346,7 +364,9 @@ def construir_contexto(nome: str, cfg: dict, tabelas_brutas: dict, linhagem: lis
                        "Impressão digital (hash)": hash_tabela(
                            tabelas_originais.get(item["tabela"])),
                        "O que foi feito": "leitura somente das tabelas declaradas"
-                       + (" (consulta declarada)" if item.get("consulta_declarada") else "")})
+                       + (" (consulta declarada)" if item.get("consulta_declarada") else "")
+                       + ("; AMOSTRA TRUNCADA no limite declarado — não é o total"
+                          if item.get("truncado") else "")})
     for nt, r in resultado_tabelas.items():
         etapas.append({"Etapa": "Bronze → Silver", "Tabela": nt,
                        "De onde veio": f"{_ROTULO_TIPO[tipo]}:{nt}",
@@ -374,7 +394,7 @@ def construir_contexto(nome: str, cfg: dict, tabelas_brutas: dict, linhagem: lis
         linhagem_etapas=etapas, catalogo=montar_catalogo(declaradas_cfg, tabelas),
         mascaramento=[{"Coluna": c, "Tipo": t or "dado pessoal/declarada",
                        "Como aparece nas entregas": "mascarada (só o mínimo p/ conferir)"}
-                      for c, t in sensiveis.items()],
+                      for c, t in sensiveis.items() if not c.startswith("__")],
         config=cfg, responsavel=cfg.get("responsavel"),
         contagens={"linhas_recebidas": recebidas,
                    "linhas_aproveitadas": aproveitadas,
