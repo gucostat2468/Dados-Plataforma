@@ -740,10 +740,11 @@ const barra = pastaModelo().includes("\\") ? "\\" : "/";
 const arquivos = [...fatos, ...D.tabelas.filter(t => t.tipo !== "fato")].map(t => pastaModelo() + barra + t.nome + ".parquet");
 const guardar = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
 const ler = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
-// nota, NPS, CSAT, tempo, preço, taxa: somar não tem sentido (a soma de notas não é nota). Média.
-const eMedia = m => /(^|_)(nota|nps|csat|ces|satisfacao|media|tempo|horas|minutos|dias|preco|taxa|pct|percentual|idade)(_|$)/.test(m);
-const dax = fatos.flatMap(f => { const n = f.nome.replace(/^fato_/, ""); return [`Linhas ${n} = COUNTROWS(${f.nome})`,
-  ...f.medidas.map(m => eMedia(m) ? `Média ${m} (${n}) = AVERAGE(${f.nome}[${m}])` : `Total ${m} (${n}) = SUM(${f.nome}[${m}])`)]; });
+// Medidas básicas vêm do catálogo DAX (D.dax.basicas): mesma agregação
+// oficial da aba Dicionário DAX — nota/preço/taxa/distintos/estoque
+// nunca somam aqui divergindo do catálogo. Sem catálogo, nenhuma básica
+// é inventada por heurística de nome.
+const dax = (D.dax && D.dax.basicas) || [];
 const calendario = D.tabelas.some(t => t.tipo === "calendario");
 const calCols = (D.tabelas.find(t => t.tipo === "calendario") || {colunas: []}).colunas.map(c => c.nome);
 const calTemDesconhecido = calCols.includes("status_data");
@@ -800,7 +801,7 @@ const passos = [
   ["Criar as medidas DAX básicas", `
     <ol class="cliques"><li>No painel <b>Dados</b>, clique no fato → aba <span class="botao-pbi">Ferramentas de tabela</span> → <span class="botao-pbi">Nova medida</span> → cole uma linha → <kbd>Enter</kbd>.</li></ol>
     <pre>${dax.map(esc).join("\n")}</pre>
-    <p class="nota"><b>SUM ou AVERAGE?</b> Some o que faz sentido somar (dinheiro, quantidade). Nota, NPS, tempo e preço usam <b>média</b>: somar 3 notas 5 dá 15, que não é nota de nada.</p>
+    <p class="nota"><b>Por que nem tudo soma?</b> Some o que faz sentido somar (dinheiro, quantidade). Nota, NPS, preço e taxa usam <b>média</b> (somar 3 notas 5 dá 15, que não é nota de nada); estoque/saldo usa o <b>último valor</b> no tempo; distintos/percentual sem base não viram medida oficial — a linha de sugestão explica o que declarar. Estas básicas são as mesmas do catálogo DAX ao lado.</p>
     <button class="copiar" type="button" data-texto="${esc(dax.join("\n"))}">Copiar todas</button>
     <p class="nota">O catálogo completo de medidas deste projeto está na aba <b>Dicionário DAX</b> desta página (busca, filtro por família e copiar com um clique) e nos arquivos <b>${esc(D.projeto)}_dicionario_dax.md</b> e <b>${esc(D.projeto)}_medidas.dax</b>, na mesma pasta deste desenho.</p>`],
   ...(D.modelo_sql ? [["Hierarquias e segurança (RLS/OLS)", `
