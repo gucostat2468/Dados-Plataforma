@@ -120,7 +120,9 @@ def gerar_diagrama_e_dax(
 
     from motor_lake.dicionario_dax import escrever_dicionario, montar_catalogo_sql
     catalogo = montar_catalogo_sql(nome_banco, gold_info)
-    escrever_dicionario(catalogo, pasta_gold, nome_banco)
+    escrever_dicionario(catalogo, pasta_gold, nome_banco,
+                        modelo={t: list(m.get("colunas") or [])
+                                for t, m in tabelas.items()})
     familias = sorted({m["familia"] for m in catalogo["medidas"]})
     dax_html = "".join(
         f'<div class="dax-card{" sugestao" if m["status"] != "oficial" else ""}" '

@@ -36,7 +36,12 @@ class InfoTabela:
     linhas_estimadas: int
     tamanho_mb: float
     pks: list[str] = field(default_factory=list)
+    # cada FK: uma entrada por coluna, com "constraint" (nome real na
+    # origem) e "posicao" — FK composta é UM relacionamento de várias
+    # colunas, não várias relações de coluna única
     fks: list[dict] = field(default_factory=list)
+    # constraints UNIQUE da origem (sem a PK): lista de listas de colunas
+    uniques: list[list[str]] = field(default_factory=list)
     colunas: list[InfoColuna] = field(default_factory=list)
     papel_sugerido: str = "NAO_CLASSIFICADO"  # somente a configuracao de negocio define FATO/DIM
 
@@ -104,13 +109,18 @@ def inspecionar_tabelas(engine: Engine, schema: str, tabelas_meta: list[dict]) -
         for meta in tabelas_meta:
             tabela = meta["nome"]
             pk = insp.get_pk_constraint(tabela, schema=schema).get("constrained_columns") or []
+            uniques = [list(u.get("column_names") or [])
+                       for u in insp.get_unique_constraints(tabela, schema=schema)]
             fks, fk_col_dest = [], {}
             for fk_meta in insp.get_foreign_keys(tabela, schema=schema):
                 tabela_destino = fk_meta.get("referred_table") or ""
-                for col_o, col_d in zip(fk_meta.get("constrained_columns") or [],
-                                        fk_meta.get("referred_columns") or []):
+                for pos, (col_o, col_d) in enumerate(zip(
+                        fk_meta.get("constrained_columns") or [],
+                        fk_meta.get("referred_columns") or [])):
                     fk = {"tabela_origem": tabela, "coluna_origem": col_o,
-                          "tabela_destino": tabela_destino, "coluna_destino": col_d}
+                          "tabela_destino": tabela_destino, "coluna_destino": col_d,
+                          "constraint": fk_meta.get("name") or "",
+                          "posicao": pos}
                     fks.append(fk)
                     fk_col_dest[(tabela, col_o)] = f"{tabela_destino}.{col_d}"
             colunas = [
@@ -124,7 +134,8 @@ def inspecionar_tabelas(engine: Engine, schema: str, tabelas_meta: list[dict]) -
             info = InfoTabela(
                 schema=schema, nome=tabela,
                 linhas_estimadas=max(0, int(meta.get("linhas_estimadas") or 0)),
-                tamanho_mb=float(meta.get("tamanho_mb") or 0), pks=list(pk), fks=fks, colunas=colunas,
+                tamanho_mb=float(meta.get("tamanho_mb") or 0), pks=list(pk), fks=fks,
+                uniques=[u for u in uniques if u], colunas=colunas,
             )
             resultado.append(info)
         return resultado
@@ -135,40 +146,52 @@ def inspecionar_tabelas(engine: Engine, schema: str, tabelas_meta: list[dict]) -
         WHERE table_schema = :schema AND table_name = ANY(:tabelas)
         ORDER BY table_name, ordinal_position
     """)
-    sql_pks = text("""
-        SELECT tc.table_name, kcu.column_name
-        FROM information_schema.table_constraints tc
-        JOIN information_schema.key_column_usage kcu
-          ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-        WHERE tc.table_schema = :schema
-          AND tc.constraint_type = 'PRIMARY KEY'
-          AND tc.table_name = ANY(:tabelas)
-        ORDER BY tc.table_name, kcu.ordinal_position
-    """)
-    sql_fks = text("""
-        SELECT
-            tc.table_name AS tabela_origem,
-            kcu.column_name AS coluna_origem,
-            ccu.table_name AS tabela_destino,
-            ccu.column_name AS coluna_destino
-        FROM information_schema.table_constraints tc
-        JOIN information_schema.key_column_usage kcu
-          ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-        JOIN information_schema.constraint_column_usage ccu
-          ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
-        WHERE tc.table_schema = :schema
-          AND tc.constraint_type = 'FOREIGN KEY'
-          AND tc.table_name = ANY(:tabelas)
+    # pg_constraint preserva o agrupamento e a ordem das colunas: pela
+    # information_schema, FK composta virava produto cruzado de colunas
+    # (constraint_column_usage sem posição) e a relação composta se
+    # achatava em relações de coluna única sem nome de constraint.
+    sql_constraints = text("""
+        SELECT c.conname AS constraint_nome, c.contype AS tipo,
+               rel.relname AS tabela_origem, ref.relname AS tabela_destino,
+               (SELECT array_agg(a.attname ORDER BY k.ord)
+                  FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
+                  JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum)
+                   AS colunas_origem,
+               (SELECT array_agg(a.attname ORDER BY k.ord)
+                  FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, ord)
+                  JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.attnum)
+                   AS colunas_destino
+        FROM pg_constraint c
+        JOIN pg_class rel ON rel.oid = c.conrelid
+        JOIN pg_namespace n ON n.oid = rel.relnamespace
+        LEFT JOIN pg_class ref ON ref.oid = c.confrelid
+        WHERE n.nspname = :schema AND rel.relname = ANY(:tabelas)
+          AND c.contype IN ('p', 'f', 'u')
+        ORDER BY rel.relname, c.conname
     """)
 
     with conexao_somente_leitura(engine) as conn:
         cols_rows = conn.execute(sql_cols, {"schema": schema, "tabelas": nomes}).mappings().all()
-        pks_rows = conn.execute(sql_pks, {"schema": schema, "tabelas": nomes}).mappings().all()
-        fks_rows = conn.execute(sql_fks, {"schema": schema, "tabelas": nomes}).mappings().all()
+        cons_rows = conn.execute(sql_constraints, {"schema": schema, "tabelas": nomes}).mappings().all()
 
     pks_map: dict[str, list[str]] = {}
-    for r in pks_rows:
-        pks_map.setdefault(r["table_name"], []).append(r["column_name"])
+    uniques_map: dict[str, list[list[str]]] = {}
+    fks_rows: list[dict] = []
+    for r in cons_rows:
+        if r["tipo"] == "p":
+            pks_map[r["tabela_origem"]] = list(r["colunas_origem"] or [])
+        elif r["tipo"] == "u":
+            uniques_map.setdefault(r["tabela_origem"], []).append(
+                list(r["colunas_origem"] or []))
+        elif r["tipo"] == "f":
+            for pos, (col_o, col_d) in enumerate(zip(
+                    r["colunas_origem"] or [], r["colunas_destino"] or [])):
+                fks_rows.append({
+                    "tabela_origem": r["tabela_origem"], "coluna_origem": col_o,
+                    "tabela_destino": r["tabela_destino"] or "",
+                    "coluna_destino": col_d,
+                    "constraint": r["constraint_nome"], "posicao": pos,
+                })
 
     fks_map: dict[str, list[dict]] = {}
     fk_col_dest: dict[tuple[str, str], str] = {}
@@ -200,6 +223,7 @@ def inspecionar_tabelas(engine: Engine, schema: str, tabelas_meta: list[dict]) -
             tamanho_mb=float(meta.get("tamanho_mb", 0.0)),
             pks=pks_map.get(tn, []),
             fks=fks_map.get(tn, []),
+            uniques=uniques_map.get(tn, []),
             colunas=cols_map.get(tn, []),
         )
         resultado.append(info)

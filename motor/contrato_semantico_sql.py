@@ -161,6 +161,14 @@ def validar_contrato_semantico(infos: list[InfoTabela], cfg_banco: dict) -> list
                     lacunas.append(f"{prefixo}: classificacao ausente/invalida")
                 if str(meta.get("normalizacao", "")).strip().lower() not in NORMALIZACOES:
                     lacunas.append(f"{prefixo}: normalizacao invalida; opcoes: maiusculas ou minusculas")
+                agregacao = str(meta.get("agregacao", "")).strip().lower()
+                if agregacao and agregacao not in {
+                        "soma", "media", "minimo", "maximo", "distintos",
+                        "contagem", "unico", "semi_aditiva"}:
+                    lacunas.append(
+                        f"{prefixo}: agregacao invalida ({agregacao!r}); opcoes: "
+                        "soma, media, minimo, maximo, distintos, contagem, "
+                        "unico, semi_aditiva")
             extras = set(declaradas) - set(cols)
             if extras:
                 lacunas.append(f"tabela {info.nome}: colunas configuradas inexistentes: {', '.join(sorted(extras))}")
