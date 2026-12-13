@@ -206,21 +206,26 @@ def test_esteira_arquivos_publica_com_manifesto_de_garantia(tmp_path):
     assert "Garantia das entregas e lacunas declaradas" in guia
 
 
-def test_esteira_arquivos_reprova_publicacao_com_dax_errado(tmp_path):
-    """Medida declarada média somada no DAX oficial: não publica.
+def test_esteira_arquivos_medida_media_publica_sem_somar_no_dax(tmp_path):
+    """Medida declarada média: publica, e o DAX oficial não a soma.
 
-    Quando a geração do DAX respeitar a agregação declarada (frente do
-    dicionário), este projeto passa a publicar — e este teste deve ser
-    trocado por uma divergência injetada. Até lá, ele prova a trava.
+    Antes da correção de geração (PR #47) este mesmo projeto reprovava
+    na trava nomeando `Total Nota usa SUM ..., declarada 'media'` e
+    nada publicava. Com a geração respeitando a declaração, a trava
+    aprova — e este teste confere o artefato entregue.
     """
     from motor_lake.motor import processar
 
     arquivo = _projeto_arquivos(tmp_path, agregacao_nota="media")
-    with pytest.raises(ErroGarantiaEntrega, match="declarada 'media'"):
-        processar("loja_teste", raiz_lake=str(tmp_path / "datalake"),
-                  arquivo_config=str(arquivo), raiz_projeto=tmp_path)
+    resultado = processar("loja_teste",
+                          raiz_lake=str(tmp_path / "datalake"),
+                          arquivo_config=str(arquivo), raiz_projeto=tmp_path)
+    assert resultado["publicado"]
+    assert resultado["garantia_entregas"] == "aprovada"
     gold = tmp_path / "datalake" / "3_gold" / "loja_teste"
-    assert not (gold / "loja_teste_relatorio_completo.xlsx").exists()
+    dax = (gold / "loja_teste_medidas.dax").read_text(encoding="utf-8")
+    assert "SUM('fato_vendas'[nota])" not in dax
+    assert "SUM(fato_vendas[nota])" not in dax
 
 
 def test_esteira_fontes_entrega_com_manifesto(tmp_path):

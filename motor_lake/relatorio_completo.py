@@ -3319,9 +3319,19 @@ def _grafico_atual_x_previsao(lv, ws, linha, serie, moeda, rotulo):
     area = lv.wb.add_chart({"type": "area", "subtype": "stacked"})
     area.show_hidden_data()
     area.show_blanks_as = "gap"
+    # rótulo visível no gráfico de ML: piso da faixa em cada previsão
+    # (número sem rótulo obriga o leitor a adivinhar; a trava reprova)
     area.add_series({"name": "Faixa provável (piso)", "categories": cats,
                      "values": valores_col(1),
-                     "fill": {"none": True}, "line": {"none": True}})
+                     "fill": {"none": True}, "line": {"none": True},
+                     "data_labels": {
+                         "value": True, "position": "center",
+                         "font": {"name": FONTE_GRAFICO, "size": 8,
+                                  "color": CINZA_TEXTO},
+                         "custom": [
+                             {"value": _fmt_rotulo(faixa_piso[i])}
+                             if i >= n_hist else {"delete": True}
+                             for i in range(len(rotulos))]}})
     area.add_series({"name": "Faixa provável", "categories": cats,
                      "values": valores_col(2),
                      "fill": {"color": "#F4B183", "transparency": 15},
@@ -3338,7 +3348,16 @@ def _grafico_atual_x_previsao(lv, ws, linha, serie, moeda, rotulo):
         "name": "Previsão", "categories": cats, "values": valores_col(4),
         "line": {"color": "#B85518", "width": 3, "dash_type": "dash"},
         "marker": {"type": "diamond", "size": 6,
-                   "fill": {"color": "#B85518"}, "border": {"color": BRANCO}}})
+                   "fill": {"color": "#B85518"}, "border": {"color": BRANCO}},
+        "data_labels": {
+            "value": True, "position": "above",
+            "font": {"name": FONTE_GRAFICO, "size": 9, "bold": True,
+                      "color": "#7B2D0E"},
+            "custom": [
+                {"value": _fmt_rotulo(previsto[i])}
+                if i >= n_hist - 1 and previsto[i] is not None
+                else {"delete": True}
+                for i in range(len(rotulos))]}})
     area.combine(linhas)
     area.set_title({"name": f"{rotulo.capitalize()}: aconteceu (azul) x previsão "
                             "(laranja tracejado) com faixa provável",
