@@ -15,8 +15,11 @@ Na pasta Gold do projeto:
   família e copiar com um clique.
 - `<projeto>_modelo.xlsx`, aba **Dicionário DAX** — o mesmo catálogo em tabela.
 
-Na esteira SQL, os mesmos arquivos `.md`/`.dax` saem na pasta Gold e o
-catálogo entra no `star_schema.html` da execução.
+Na esteira SQL (`rodar_sql.py`), os mesmos arquivos `.md`/`.dax` saem na
+mesma pasta do HTML do modelo (`02_gold/relatorios/<run_id>/`), gerados do
+modelo Gold publicado e validados contra ele antes da publicação: referência
+a tabela/coluna inexistente barra a rodada. O HTML (estrela ou guia
+relacional) mostra o mesmo catálogo dos arquivos.
 
 ## Famílias de medidas
 
@@ -39,6 +42,15 @@ publicado. O que depende de regra de negócio não declarada sai marcado como
 - **Previsão de ML**: só vira medida oficial quando a tabela de previsões do
   modelo aprovado (data, previsao, min80, max80) estiver publicada no modelo.
 - **Fluxo**: as datas de entrada/saída precisam estar numa tabela do modelo.
+- **Agregação**: medida não-aditiva nunca ganha soma oficial. A agregação
+  declarada manda (`medidas: {coluna: media|distintos|unico|minimo|maximo|
+  contagem|soma}`; na esteira SQL, `agregacao:` no metadado da coluna).
+  Sem declaração, nome de média (nota, preço, taxa, percentual) gera média,
+  e estoque/saldo (snapshot semi-aditivo) sai como sugestão até declarar a
+  regra de leitura.
+- **Tempo**: MTD/QTD/YTD e comparativos oficiais só para fato com
+  `sk_tempo` publicado e ligado ao `dim_calendario`. Fato sem `sk_tempo`
+  recebe sugestão nomeada, nunca time intelligence oficial.
 
 ## Máximo por persona, robustez e regra por projeto
 

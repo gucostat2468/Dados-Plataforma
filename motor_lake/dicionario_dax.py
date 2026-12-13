@@ -523,8 +523,7 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
                 basica = next((x["dax"] for x in cat.medidas
                                if x["nome"] == principal_medida), None)
                 if basica:
-                    basicas.append(basica)
-        # distintos do grão (ex.: pedidos distintos)
+                    basicas.append(basica)        # distintos do grão (ex.: pedidos distintos)
         for g in cfg._lista(fcfg.get("grao")):
             if g in cols:
                 cat.add(
@@ -611,6 +610,11 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
         motivo_tempo = ""
         if not tem_cal:
             motivo_tempo = motivo_cal
+        elif "calendario_relacionado" in fcfg and not ligado_calendario:
+            motivo_tempo = (f"fato {nf} sem ligação publicada com o "
+                            f"calendário ({nome_calendario}): sem sk_tempo "
+                            "ligado, time intelligence filtraria o "
+                            "calendário sem filtrar o fato")
         elif not data_ativa:
             motivo_tempo = ("fato com várias datas e nenhuma declarada como ativa"
                             if len(colunas_data) > 1 else "data ativa do fato não declarada")
@@ -2002,14 +2006,19 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
                         if {"previsao"} & set(_colunas(df))), None)
     if tabela_prev:
         cols = _colunas(tabelas_modelo[tabela_prev])
+        # previsão de série de média (nota/preço/taxa) não se soma:
+        # a agregação segue a do valor declarado da série
+        valor_serie = str(((ml_cfg.get("serie") or {}).get("valor")
+                           if isinstance(ml_cfg.get("serie"), dict) else "") or "")
+        func_prev = "AVERAGE" if _MEDIA.search(valor_serie) else "SUM"
         cat.add("Machine Learning", "Previsão do modelo",
-                f"Previsão do modelo = SUM({_ref(tabela_prev, 'previsao')})",
+                f"Previsão do modelo = {func_prev}({_ref(tabela_prev, 'previsao')})",
                 "Valor previsto pelo modelo aprovado no teste com o passado (backtest), no recorte escolhido.",
                 "Número", _ref(tabela_prev, "previsao"), "Linha tracejada depois do realizado.",
                 "Previsão sem faixa engana: mostre sempre junto da faixa provável.", tabela=tabela_prev)
         for col, rot in (("min80", "Faixa provável mínima"), ("max80", "Faixa provável máxima")):
             if col in cols:
-                cat.add("Machine Learning", rot, f"{rot} = SUM({_ref(tabela_prev, col)})",
+                cat.add("Machine Learning", rot, f"{rot} = {func_prev}({_ref(tabela_prev, col)})",
                         "Limite da faixa onde o resultado real caiu em 80% dos testes com o passado.",
                         "Número", _ref(tabela_prev, col), "Sombra da faixa no gráfico de previsão.",
                         "Fora da faixa não é impossível: é o que aconteceu em 20% dos testes.", tabela=tabela_prev)
@@ -2119,11 +2128,22 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
 
 
 def montar_catalogo_sql(nome, gold_info):
-    """Catálogo a partir do gold_info da esteira SQL (tabelas/colunas publicadas)."""
+    """Catálogo da esteira SQL, só do modelo PUBLICADO (gold_info).
+
+    Trava de produção: o catálogo nasce validado contra as tabelas e
+    colunas publicadas — referência a coluna que não existe, medida
+    citada inexistente ou ciclo levantam erro aqui, antes de qualquer
+    arquivo/HTML prometer a medida. Time intelligence oficial só para
+    fato com sk_tempo publicado E relacionamento fato->calendário;
+    fato sem sk_tempo recebe sugestão nomeada, nunca MTD/YTD oficial
+    que devolveria número bonito e errado no Power BI.
+    """
     tabelas = (gold_info or {}).get("tabelas") or {}
     fatos, dims, calendario, nome_calendario = {}, {}, None, "dim_calendario"
     projeto = {"modelo": {"fatos": {}, "dimensoes": {}}}
     rels = (gold_info or {}).get("relacionamentos") or []
+    avisos: list[str] = []
+    fatos_sem_tempo: list[str] = []
     for tnome, meta in tabelas.items():
         if tnome == "dim_calendario" or str(meta.get("tipo") or "").upper() == "CALENDARIO":
             nome_calendario = tnome
@@ -2134,47 +2154,101 @@ def montar_catalogo_sql(nome, gold_info):
         if tnome == "dim_calendario" or tipo == "CALENDARIO":
             calendario, nome_calendario = cols, tnome
         elif tipo in ("FATO", "TABELA"):
-            # TABELA = modelo relacional sem star: entra como fato de si mesma,
-            # sem dimensão inventada; medidas declaradas vencem a heurística
+            # TABELA = modelo relacional sem star: entra como fato de si
+            # mesma, sem dimensão/calendário inventados
             fatos[tnome] = cols
             declaradas = meta.get("medidas")
             if isinstance(declaradas, dict) and declaradas:
-                # agregação declarada por coluna (media/distintos/...)
-                medidas = {str(c): agg for c, agg in declaradas.items()
-                           if str(c) in cols}
+                medidas = {str(c): str(a) for c, a in declaradas.items()                           if str(c) in cols}
             elif declaradas:
                 medidas = [str(c) for c in declaradas if str(c) in cols]
             else:
-                excluir = {str(meta.get("pk") or "")} | {str(c) for c in meta.get("chave_negocio") or []}
-                medidas = [c for c in cols
-                           if c not in excluir and not c.startswith("sk_") and c != "data"
-                           and (_MOEDA.search(c)
-                                or re.search(r"(quantidade|qtd|horas|nota|avaliacao|estoque|saldo)",
-                                             c, re.IGNORECASE))]
+                # metadado declarado (uso_analitico=medida) vence a
+                # heurística de nome; sem nenhum dos dois, heurística
+                # conservadora de nome (média nunca soma: ver Base)
+                metadados = meta.get("metadados_colunas") or {}
+                medidas = {
+                    c: ("media" if str((metadados.get(c) or {}).get(
+                            "semantica", "")).lower() == "percentual"
+                        or _MEDIA.search(c) else "soma")
+                    for c in cols
+                    if str((metadados.get(c) or {}).get(
+                        "uso_analitico", "")).lower() == "medida"}
+                if not medidas:
+                    excluir = ({str(meta.get("pk") or "")}
+                               | {str(c) for c in meta.get("chave_negocio") or []}
+                               if not isinstance(meta.get("pk"), list)
+                               else {str(c) for c in meta.get("pk") or []}
+                               | {str(c) for c in meta.get("chave_negocio") or []})
+                    medidas = [c for c in cols
+                               if c not in excluir and not c.startswith("sk_")
+                               and c != "data"
+                               and (_MOEDA.search(c)
+                                    or re.search(r"(quantidade|qtd|horas|nota|avaliacao|estoque|saldo)",
+                                                 c, re.IGNORECASE))]
+            # tempo oficial só com sk_tempo publicado e ligado ao
+            # calendário (outro fato ligado não autoriza este)
+            ligado_tempo = "sk_tempo" in cols and any(
+                r.get("fato") == tnome and r.get("dim") == nome_calendario
+                and r.get("coluna_fato") == "sk_tempo" for r in rels)
+            if ligado_tempo:
+                data_ativa = meta.get("coluna_data")
+                if not data_ativa or str(data_ativa) not in cols:
+                    data_ativa = "sk_tempo"
+            else:
+                data_ativa = None
+                fatos_sem_tempo.append(tnome)
             projeto["modelo"]["fatos"][tnome] = {
-                "medidas": medidas, "grao": meta.get("chave_negocio") or [],
-                "data": meta.get("coluna_data") or ("data" if "data" in cols else None),
-                "datas_papel": meta.get("datas_papel") or [],
+                "medidas": medidas,
+                "grao": [c for c in (meta.get("chave_negocio") or [])
+                         if str(c) in cols],
+                "data": data_ativa,
+                "datas_papel": [d for d in (meta.get("datas_papel") or [])
+                                if str(d) in cols],
                 "pesos": meta.get("pesos") or {},
-                "dimensoes": [r["dim"] for r in rels if r.get("fato") == tnome],
-                # ligação com o calendário é POR FATO: outro fato ligado
-                # não autoriza time intelligence neste
-                "calendario_relacionado": any(
-                    r.get("fato") == tnome and r.get("dim") == nome_calendario
-                    for r in rels),
+                "dimensoes": [r["dim"] for r in rels
+                              if r.get("fato") == tnome
+                              and r.get("dim") in tabelas
+                              and str((tabelas[r["dim"]] or {}).get(
+                                  "tipo") or "").upper() == "DIM"],
+                "calendario_relacionado": ligado_tempo,
             }
         elif tipo == "DIM":
             dims[tnome] = cols
             projeto["modelo"]["dimensoes"][tnome] = {}
-    # calendário SQL só é confiável com relacionamento fato-calendário declarado
-    if calendario and any(r.get("dim") == nome_calendario for r in rels):
+    if calendario and any(r.get("dim") == nome_calendario
+                          and r.get("coluna_fato") == "sk_tempo" for r in rels):
         projeto["modelo"]["calendario_relacionado"] = True
-    # regras do projeto SQL (metas/razoes/fluxo/ano fiscal) vêm do gold_info
+    if calendario and "status_data" in calendario:
+        avisos.append(
+            "dim_calendario tem a linha -1 (data vazia, status_data = "
+            "'Data nao informada'): NÃO marque como Tabela de Datas no "
+            "Power BI (a validação exige datas únicas, contínuas e sem "
+            "vazio). A relação por sk_tempo filtra o fato; nas análises "
+            "temporais filtre status_data = Valida.")
+    if fatos_sem_tempo and calendario:
+        avisos.append(
+            "Sem medidas de tempo oficiais (sem sk_tempo ligado ao "
+            "calendário): " + ", ".join(sorted(fatos_sem_tempo))
+            + ". Declare coluna_data na configuração para ligar.")
+    if not calendario:
+        avisos.append(
+            "Modelo sem dim_calendario publicado: nenhuma medida de "
+            "tempo (MTD/YTD/comparativos) foi gerada como oficial.")
     for chave in ("analise", "metas", "ml", "regional"):
         if (gold_info or {}).get(chave):
             projeto[chave] = gold_info[chave]
-    return montar_catalogo(nome, projeto, dims, fatos, calendario,
-                           nome_calendario=nome_calendario)
+    catalogo = montar_catalogo(nome, projeto, dims, fatos, calendario,
+                               nome_calendario=nome_calendario)
+    catalogo["avisos"] = avisos
+    modelo_publicado = {t: [str(c) for c in (meta.get("colunas") or [])]
+                        for t, meta in tabelas.items()}
+    problemas = validar_catalogo(catalogo, modelo_publicado)
+    if problemas:
+        raise ValueError(
+            "Dicionário DAX reprovado contra o modelo publicado "
+            f"({len(problemas)} problema(s)): " + "; ".join(problemas[:10]))
+    return catalogo
 
 
 _RE_REF = re.compile(r"'((?:[^']|'')+)'\[((?:[^\]]|\]\])+)\]")
@@ -2620,6 +2694,8 @@ def renderizar_md(catalogo) -> str:
                  if catalogo["sugestoes"] else "."),
               "", "Como usar: no Power BI, Ferramentas de tabela → Nova medida → cole o DAX. "
               "Ajuste o formato da medida para o formato sugerido.", ""]
+    for aviso in catalogo.get("avisos") or []:
+        linhas += [f"> ⚠ {_uma_linha(aviso)}", ""]
     for familia in FAMILIAS:
         itens = [m for m in catalogo["medidas"] if m["familia"] == familia]
         if not itens:
@@ -2656,13 +2732,16 @@ def renderizar_dax(catalogo) -> str:
     return "\n".join(linhas)
 
 
-def escrever_dicionario(catalogo, pasta, nome) -> dict:
+def escrever_dicionario(catalogo, pasta, nome, modelo=None) -> dict:
+    """Escreve .md/.dax; com `modelo` (tabela -> colunas publicadas),
+    validar_catalogo é trava: catálogo reprovado não vira arquivo."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", str(nome)) or ".." in str(nome):
         raise ValueError(f"nome de projeto inválido para arquivo: {nome!r}")
     # trava de produção na escrita: catálogo inválido (referência
     # inexistente, soma de não-aditiva, tempo sem calendário) não vira
     # arquivo para colar no Power BI
-    problemas = validar_catalogo(catalogo, catalogo.get("modelo"))
+    problemas = validar_catalogo(
+        catalogo, modelo if modelo is not None else catalogo.get("modelo"))
     if problemas:
         raise ValueError(
             f"catálogo DAX de '{nome}' reprovado na validação de produção "

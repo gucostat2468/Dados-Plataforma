@@ -783,7 +783,12 @@ def gerar_guia(nome, projeto, dims, fatos, calendario, relatorios, pasta_gold_fi
                    "ciclo para o comparativo justo. Recesso, feriado e férias "
                    "só entram se declarados em `eventos` — o ciclo "
                    "não adivinha calendário escolar nem clima."]
-    arquivos = escrever_dicionario(catalogo, Path(caminho_md).parent, nome)
+    modelo_publicado = {t: [str(c) for c in df.columns]
+                        for t, df in {**fatos, **dims}.items()}
+    if len(calendario):
+        modelo_publicado["dim_calendario"] = [str(c) for c in calendario.columns]
+    arquivos = escrever_dicionario(catalogo, Path(caminho_md).parent, nome,
+                                   modelo=modelo_publicado)
     linhas += ["", "## Dicionário DAX completo", "",
                f"{catalogo['oficiais']} medidas oficiais geradas do modelo publicado"
                + (f" e {catalogo['sugestoes']} sugestão(ões) a confirmar." if catalogo["sugestoes"] else "."),
