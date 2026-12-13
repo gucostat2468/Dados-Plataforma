@@ -132,7 +132,15 @@ def exposicao_minima_taxa(exposicoes):
     lidera ranking de eficiência sem contexto. O corte é a mediana da
     exposição do grupo — comparável de verdade, não metade dela.
     """
-    valores = sorted(float(v) for v in exposicoes if v is not None)
+    valores = []
+    for v in (exposicoes if exposicoes is not None else []):
+        try:
+            numero = float(v)
+        except (TypeError, ValueError):
+            continue
+        if numero == numero and numero not in (float("inf"), float("-inf")):
+            valores.append(numero)
+    valores.sort()
     if not valores:
         return 0.0
     meio = len(valores) // 2

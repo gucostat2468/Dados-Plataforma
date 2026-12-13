@@ -149,6 +149,8 @@ def _amostra(serie, teto=20_000):
 
 def eh_pendente(regra: dict) -> bool:
     """Hipótese ainda não confirmada: nunca é avaliada."""
+    if not isinstance(regra, dict):
+        return True  # regra malformada nunca é avaliada como se valesse
     if regra.get("confirmada") is False:
         return True
     return str(regra.get("status") or "").strip().lower() in _STATUS_PENDENTE
@@ -1183,6 +1185,8 @@ def ler_historico_jsonl(caminho, limite=50) -> list[dict]:
                 linhas.append(json.loads(linha))
             except json.JSONDecodeError:
                 continue
+    if limite is None or limite <= 0:
+        return []
     return linhas[-limite:]
 
 

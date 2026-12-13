@@ -102,10 +102,10 @@ def _avisos_bookmark(filtros, tabelas) -> list:
         if df is None or filtro["coluna"] not in df.columns \
                 or not len(df):
             continue
-        presentes = set(df[filtro["coluna"]].dropna().tolist())
-        presentes |= {str(v) for v in presentes}
-        ausentes = [v for v in filtro["valores"]
-                    if v not in presentes and str(v) not in presentes]
+        # valor não-hashável (lista/dict vindo de dado sujo) não derruba:
+        # a comparação é pela forma em texto
+        presentes = {str(v) for v in df[filtro["coluna"]].dropna().tolist()}
+        ausentes = [v for v in filtro["valores"] if str(v) not in presentes]
         if ausentes:
             avisos.append(
                 f"valor(es) {ausentes!r} de "

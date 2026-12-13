@@ -78,8 +78,16 @@ def _sklearn():
 
 # ------------------------------------------------------------------ métricas
 def metricas_regressao(y_real, y_prev) -> dict:
-    y = np.asarray(y_real, dtype=float)
-    p = np.asarray(y_prev, dtype=float)
+    y = np.asarray(y_real, dtype=float).ravel()
+    p = np.asarray(y_prev, dtype=float).ravel()
+    if len(y) != len(p):
+        raise SemML("realizado e previsto com tamanhos diferentes "
+                    f"({len(y)} × {len(p)}): métrica não compara desencontro")
+    validos = np.isfinite(y) & np.isfinite(p)
+    y, p = y[validos], p[validos]
+    if not len(y):
+        return {"mae": None, "rmse": None, "mape": None, "smape": None,
+                "vies": None, "fracao_zeros": None, "n": 0}
     erro = y - p
     denom = np.abs(y) + np.abs(p)
     com_real = np.abs(y) > 0
@@ -88,7 +96,7 @@ def metricas_regressao(y_real, y_prev) -> dict:
         "rmse": float(np.sqrt(np.mean(erro ** 2))),
         # percentual só onde o realizado não é zero (senão vira astronômico)
         "mape": float(np.mean(np.abs(erro[com_real]) / np.abs(y[com_real])))
-                if com_real.any() else 0.0,
+                if com_real.any() else None,
         # previsão infinita (série explosiva) dava inf/inf = NaN aqui
         "smape": float(np.mean(np.where(np.isfinite(denom),
                         2 * np.abs(erro) / np.maximum(np.where(np.isfinite(denom), denom, 1.0), 1e-9),
@@ -103,8 +111,14 @@ def metricas_classificacao(y_real, prob, limiar=0.5) -> dict:
     from sklearn.metrics import (brier_score_loss, confusion_matrix,
                                  precision_recall_fscore_support, roc_auc_score)
 
-    y = np.asarray(y_real, dtype=int)
-    prob = np.asarray(prob, dtype=float)
+    y = np.asarray(y_real, dtype=int).ravel()
+    prob = np.asarray(prob, dtype=float).ravel()
+    if len(y) != len(prob) or not len(y):
+        raise SemML("classificação sem pares realizado/probabilidade "
+                    "comparáveis para medir")
+    if not np.isfinite(prob).all() or (prob < 0).any() or (prob > 1).any():
+        raise SemML("probabilidade fora de [0, 1] ou inválida: "
+                    "métrica de classificação não é calculável")
     pred = (prob >= limiar).astype(int)
     prec, rec, f1, _ = precision_recall_fscore_support(
         y, pred, average="binary", zero_division=0)
@@ -324,8 +338,11 @@ def backtest_serie(serie: pd.Series, periodo=12, janelas=12, eventos=None) -> di
     # faixa de incerteza: calibra na 1ª metade dos resíduos, mede cobertura na 2ª
     # faixa proporcional ao nível previsto (série que cresce tem erro maior em R$)
     previstos_bt = np.array(resultados[escolhido]["previstos"], dtype=float)
+    escala = float(np.median(np.abs(np.array(
+        resultados[escolhido]["reais"], dtype=float)))) or 1.0
     res = np.abs(np.array(resultados[escolhido]["reais"]) - previstos_bt) / \
-        np.maximum(np.abs(previstos_bt), 1e-9)
+        np.maximum(np.abs(previstos_bt), 0.05 * escala)
+    res = np.minimum(res, 5.0)  # faixa relativa não explode perto de zero
     metade = max(1, len(res) // 2)
     q80 = float(np.quantile(res[:metade], 0.80))
     q95 = float(np.quantile(res[:metade], 0.95))
@@ -344,7 +361,9 @@ def backtest_serie(serie: pd.Series, periodo=12, janelas=12, eventos=None) -> di
     return {
         "resultados": resultados, "melhor_baseline": melhor_baseline,
         "melhor_modelo": melhor_modelo, "aprovado": aprovado, "escolhido": escolhido,
-        "janelas": janelas, "periodo": periodo, "vitorias_janelas": vitorias,
+        "janelas": int(len(resultados[escolhido]["reais"])),
+        "janelas_pedidas": janelas, "periodo": periodo,
+        "vitorias_janelas": vitorias,
         "faixa": {"q80": q80, "q95": q95, "cobertura80": cobertura80,
                   "cobertura95": cobertura95,
                   "janelas_cobertura": int(len(res) - metade),
@@ -649,8 +668,9 @@ def segmentar(df: pd.DataFrame, cliente: str, data: str, valor: str,
                    monetario_medio=("monetario", "mean"),
                    monetario_total=("monetario", "sum"))
               .reset_index().sort_values("monetario_medio", ascending=False))
-    total = resumo["monetario_total"].sum() or 1
-    resumo["participacao"] = resumo["monetario_total"] / total
+    total = float(resumo["monetario_total"].sum())
+    resumo["participacao"] = (resumo["monetario_total"] / total
+                              if total > 0 else np.nan)
     # silhueta é O(n²): amostra declarada acima de 5 mil clientes
     if len(X) > 5_000:
         idx_sil = rng.choice(len(X), size=5_000, replace=False)
@@ -671,7 +691,14 @@ def anomalias(serie: pd.Series, periodo=12, eventos=None, limiar_z=3.5) -> dict:
 
     A taxa de falso alarme é medida no próprio histórico fora de eventos.
     """
+    if not isinstance(periodo, int) or isinstance(periodo, bool) or periodo < 1:
+        raise SemML("período sazonal precisa ser inteiro >= 1")
+    if not np.isfinite(limiar_z) or limiar_z <= 0:
+        raise SemML("limiar de anomalia precisa ser positivo")
     serie = serie.dropna().sort_index()
+    if len(serie) <= periodo:
+        raise SemML("série curta demais para anomalia sazonal: "
+                    "precisa de mais pontos que o período")
     valores = serie.to_numpy(dtype=float)
     if not np.isfinite(valores).all():
         raise SemML("Série de anomalias com valor infinito: corrija a fonte antes.")
@@ -697,7 +724,9 @@ def anomalias(serie: pd.Series, periodo=12, eventos=None, limiar_z=3.5) -> dict:
             falsos += 1
     return {"itens": itens, "avaliados": avaliados,
             "taxa_alerta": falsos / avaliados if avaliados else 0.0,
-            "eventos_ignorados": len(eventos_set), "limiar_z": limiar_z}
+            "eventos_ignorados": int(sum(
+                1 for d in datas[periodo:] if d.normalize() in eventos_set)),
+            "limiar_z": limiar_z}
 
 
 # ------------------------------------------------------- texto / NPS
@@ -785,8 +814,12 @@ def monitorar(previsto, realizado, mae_referencia=None, limiar_degradacao=1.5,
         atual = np.histogram(atual_dist, bins=cortes)[0] / len(atual_dist)
         esperado = np.clip(esperado, 1e-4, None); atual = np.clip(atual, 1e-4, None)
         psi = float(np.sum((atual - esperado) * np.log(atual / esperado)))
+    if mae_referencia is not None and not np.isfinite(float(mae_referencia)):
+        raise SemML("MAE de referência inválido (vazio/infinito).")
     if mae_referencia is not None and float(mae_referencia) < 0:
         raise SemML("MAE de referência não pode ser negativo.")
+    if not np.isfinite(limiar_degradacao) or limiar_degradacao <= 0:
+        raise SemML("limiar de degradação precisa ser positivo.")
     degradou = bool(mae_referencia is not None
                     and m["mae"] > float(mae_referencia) * limiar_degradacao)
     return {**m, "psi": psi,
@@ -879,7 +912,7 @@ def executar(contexto: dict) -> dict:
                 bt["escolhido"], f"prever {col_valor} ({agg} por período)",
                 f"{len(serie)} períodos, {serie.index.min():%m/%Y} a {serie.index.max():%m/%Y}",
                 ["lags, médias móveis, calendário e eventos declarados"],
-                f"MAE {mae:,.2f} em {bt['janelas']} janelas de backtest temporal",
+                f"MAE {mae:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") + " em {bt['janelas']} janelas de backtest temporal",
                 bt["aprovado"],
                 "planejar o próximo horizonte com faixa de incerteza",
                 "decisão automática sem revisão humana; horizontes longos sem revalidar",
@@ -1007,7 +1040,7 @@ def executar(contexto: dict) -> dict:
             tmp[col_data_anom] = pd.to_datetime(tmp[col_data_anom], errors="coerce")
             serie = (tmp.dropna().set_index(col_data_anom)[cfg_anom["valor"]]
                      .groupby(pd.Grouper(freq=_frequencia(cfg_anom.get("frequencia", "MS"))))
-                     .sum().dropna())
+                     .sum(min_count=1).dropna())
             secoes["anomalias"] = anomalias(
                 serie, periodo=int(cfg_anom.get("periodo", 12)),
                 eventos=cfg_anom.get("eventos"))

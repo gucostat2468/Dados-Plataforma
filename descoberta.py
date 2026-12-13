@@ -188,6 +188,11 @@ def _organizar_fontes(bronze: Path, controle: Path, relatorios: list, erros: lis
             destino = pasta_projeto / fonte.name
             if destino.exists():
                 destino = destino.with_name(f"{destino.stem}__{rel['sha256'][:8]}{destino.suffix}")
+            contador = 2
+            while destino.exists():  # nunca sobrescreve arquivo alheio
+                destino = destino.with_name(
+                    f"{fonte.stem}__{rel['sha256'][:8]}_{contador}{fonte.suffix}")
+                contador += 1
             os.replace(fonte, destino)
             rel["origem_ingestao"] = rel.get("origem_ingestao", origem)
             rel["arquivo_fisico"] = destino.name
@@ -285,7 +290,8 @@ def _perfil_linhas(nome_aba, rows, estado="nÃƒÂ£o informado", caminho=""):
     largura = max([len(r) for r in amostra] + [len(headers), 0])
     headers = (headers + [""] * largura)[:largura]
     nomes_norm = [_normalizar_cabecalho(h) for h in headers]
-    cols = [{"indice": i + 1, "cabecalho_candidato": h or f"coluna_{i+1}",
+    cols = [{"indice": i + 1,
+             "cabecalho_candidato": _mascarar_cabecalho(h) if h else f"coluna_{i+1}",
              "cabecalho_vazio": not bool(h.strip()),
              "cabecalho_duplicado": bool(h.strip()) and nomes_norm.count(_normalizar_cabecalho(h)) > 1,
              "vazios": 0, "tipos_observados": {}, "distintos_exatos": 0}
@@ -602,6 +608,10 @@ def _gerar_excel(relatorios, destino: Path, erros_leitura=None, propostas=None, 
 def descobrir(pasta_bronze: Path, pasta_controle: Path, projetos_configurados=()) -> dict:
     bronze = Path(pasta_bronze).resolve()
     controle = Path(pasta_controle).resolve()
+    if not bronze.is_dir():
+        raise FileNotFoundError(
+            f"pasta de entrada não encontrada: {bronze} — confira o "
+            "caminho; descoberta em pasta errada não é 'nada a fazer'")
     arquivos_no_bronze = sorted(
         p for p in bronze.rglob("*") if p.is_file()
         and p.resolve().is_relative_to(bronze)
@@ -631,7 +641,11 @@ def descobrir(pasta_bronze: Path, pasta_controle: Path, projetos_configurados=()
                         and cache.get("sha256") == digest
                         and cache.get("localizacao")
                         == path.relative_to(bronze).as_posix()
-                        and isinstance(cache.get("abas"), list)):
+                        and isinstance(cache.get("abas"), list)
+                        and all(isinstance(a, dict)
+                                and "cabecalhos_candidatos" in a
+                                and "colunas" in a
+                                for a in cache["abas"])):
                     cache["_cache_path_origem"] = str(rel_path)
                     relatorios.append(cache)
                     continue

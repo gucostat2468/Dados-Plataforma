@@ -102,7 +102,7 @@ def _avisos_hierarquia(tabela, niveis, df) -> list:
     avisos = []
     if df is None or tabela == "dim_calendario" or len(niveis) < 2:
         return avisos
-    colunas = [n["coluna"] for n in niveis]
+    colunas = list(dict.fromkeys(n["coluna"] for n in niveis))
     if any(c not in df.columns for c in colunas) or not len(df):
         return avisos
     for i in range(1, len(colunas)):

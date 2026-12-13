@@ -43,10 +43,39 @@ def _periodo_legivel(valor):
     texto = str(valor)
     if len(texto) == 7 and texto[4] == "-":
         try:
-            return f"{MESES[int(texto[5:7]) - 1]}/{texto[:4]}"
+            mes = int(texto[5:7])
+            if not 1 <= mes <= 12:
+                return texto
+            return f"{MESES[mes - 1]}/{texto[:4]}"
         except (ValueError, IndexError):
             return texto
     return texto
+
+
+def _yoy_ano_mes(serie):
+    """Variação contra o mesmo mês do ano anterior, pelo RÓTULO do mês.
+
+    Com buraco na série, iloc[-13] após dropna compara o mês errado;
+    aqui o mês-alvo é calculado do último mês com dado e procurado
+    pelo nome — se ele não existe/sem dado, devolve None (não inventa).
+    """
+    valida = serie.dropna()
+    if len(valida) < 2:
+        return None
+    ultimo_rotulo = str(valida.index[-1])
+    if len(ultimo_rotulo) != 7 or ultimo_rotulo[4] != "-":
+        return None
+    try:
+        ano, mes = int(ultimo_rotulo[:4]), int(ultimo_rotulo[5:7])
+    except ValueError:
+        return None
+    alvo = f"{ano - 1:04d}-{mes:02d}"
+    if alvo not in serie.index:
+        return None
+    base = serie.loc[alvo]
+    if base is None or (isinstance(base, float) and base != base) or not float(base):
+        return None
+    return float(valida.iloc[-1]) / float(base) - 1
 
 
 def _inteiro(valor):
@@ -122,9 +151,9 @@ def _cap_evolucao(analise):
                      f"sobre o anterior.")
         # "Mesmo mês do ano anterior" só existe em série mensal; em série
         # anual, iloc[-13] compararia com 13 anos atrás.
-        if t.get("dimensao") == "ano_mes" and len(serie) > 12 \
-                and float(serie.iloc[-13]):
-            yoy = ultimo / float(serie.iloc[-13]) - 1
+        yoy = _yoy_ano_mes(t["serie"].astype(float)) \
+            if t.get("dimensao") == "ano_mes" else None
+        if yoy is not None:
             texto_var += (f" Contra o mesmo mês do ano anterior, a variação é de "
                           f"{fmt_pct(yoy, sinal=True)} — é essa a comparação que "
                           f"desconta a sazonalidade.")
@@ -565,9 +594,8 @@ def _decisoes(contexto, analise, revisao_padrao):
         if len(serie) >= 3 and float(serie.iloc[-2]):
             var = float(serie.iloc[-1] / serie.iloc[-2] - 1)
             med = _legivel(t["medida"]).lower()
-            yoy = (float(serie.iloc[-1] / serie.iloc[-13] - 1)
-                   if t.get("dimensao") == "ano_mes" and len(serie) > 12
-                   and float(serie.iloc[-13]) else None)
+            yoy = (_yoy_ano_mes(t["serie"].astype(float))
+                   if t.get("dimensao") == "ano_mes" else None)
             if var <= -0.05 and (yoy is None or yoy < 0):
                 perda = float(serie.iloc[-2] - serie.iloc[-1])
                 decisoes.append({

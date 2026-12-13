@@ -71,7 +71,8 @@ def _dim_texto(dimensao):
 
 def _rotulo_periodo(valor):
     texto = str(valor)
-    if len(texto) == 7 and texto[4] == "-" and texto[5:7].isdigit():
+    if len(texto) == 7 and texto[4] == "-" and texto[5:7].isdigit() \
+            and 1 <= int(texto[5:7]) <= 12:
         return f"{MESES[int(texto[5:7]) - 1]}/{texto[2:4]}"
     return rotulo_valor(valor)
 
@@ -361,6 +362,11 @@ def _composicao_tempo(contexto, cores):
         principais = pivo.sum().sort_values(ascending=False).head(5).index.tolist()
         resto = [c for c in pivo.columns if c not in principais]
         if resto:
+            # categoria real chamada "Outros" não pode ser sobrescrita:
+            # ela entra na soma do resto e o total continua fechando
+            if "Outros" in pivo.columns and "Outros" not in resto:
+                resto = resto + ["Outros"]
+                principais = [c for c in principais if c != "Outros"]
             pivo["Outros"] = pivo[resto].sum(axis=1)
             principais = principais + ["Outros"]
         if len(pivo) < 3 or len(principais) < 2:
@@ -423,6 +429,9 @@ def _composicao_cruzamento(contexto, cz, cores):
     principais = pivo.sum().sort_values(ascending=False).head(5).index.tolist()
     resto = [c for c in pivo.columns if c not in principais]
     if resto:
+        if "Outros" in pivo.columns and "Outros" not in resto:
+            resto = resto + ["Outros"]
+            principais = [c for c in principais if c != "Outros"]
         pivo["Outros"] = pivo[resto].sum(axis=1)
         principais = principais + ["Outros"]
     if len(pivo) < 2 or len(principais) < 2:
@@ -1180,8 +1189,13 @@ def montar_paineis(contexto, analise):
     # Curadoria: nenhuma análise repetida e teto de painéis. O que sai
     # fica declarado na cobertura, não some em silêncio.
     from motor_lake.curadoria import MAX_PAINEIS_DASHBOARD, curar_paineis
-    limite = int(((contexto["projeto"].get("analise") or {}).get("curadoria") or {})
-                 .get("max_paineis", MAX_PAINEIS_DASHBOARD))
+    try:
+        limite = int(((contexto["projeto"].get("analise") or {}).get("curadoria") or {})
+                     .get("max_paineis", MAX_PAINEIS_DASHBOARD))
+    except (TypeError, ValueError):
+        limite = MAX_PAINEIS_DASHBOARD
+    if limite < 1:
+        limite = MAX_PAINEIS_DASHBOARD
     paineis, cortados = curar_paineis(paineis, limite)
     if cortados:
         ausencias.append(

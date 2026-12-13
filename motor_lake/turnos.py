@@ -65,7 +65,7 @@ def _minutos(hora) -> int | None:
 def intervalos(cfg) -> list:
     """[(nome, inicio_min, fim_min, cruza_meia_noite)] declarados."""
     saida = []
-    turnos = (cfg or {}).get("turnos")
+    turnos = cfg.get("turnos") if isinstance(cfg, dict) else None
     if not isinstance(turnos, dict):
         return saida
     for nome, turno in turnos.items():
@@ -87,7 +87,7 @@ def classificar(hora, cfg):
     minutos = _minutos(hora)
     if minutos is None:
         # aceita "2026-01-10 02:30:00" / "02:30:00" pegando o HH:MM
-        casamento = re.search(r"([01]\d|2[0-3]):([0-5]\d)",
+        casamento = re.search(r"(?<![0-9])([01]\d|2[0-3]):([0-5]\d)(?![0-9])",
                               str(hora or ""))
         if not casamento:
             return "Fora de turno", 0

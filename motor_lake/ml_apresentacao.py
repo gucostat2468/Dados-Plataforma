@@ -17,7 +17,8 @@ MESES = ["jan", "fev", "mar", "abr", "mai", "jun",
 
 def fmt_valor(valor, moeda=False, casas=0):
     """Número em português, pronto para frase: R$ 1.564.940 ou 82."""
-    if valor is None or (isinstance(valor, float) and pd.isna(valor)):
+    if valor is None or (isinstance(valor, float) and not pd.notna(valor)) \
+            or (isinstance(valor, float) and valor in (float("inf"), float("-inf"))):
         return "—"
     if moeda and casas == 0 and 0 < abs(float(valor)) < 1:
         casas = 2  # MAE de R$ 0,42 não vira "R$ 0"
@@ -28,6 +29,8 @@ def fmt_valor(valor, moeda=False, casas=0):
 
 def fmt_periodo(data):
     data = pd.Timestamp(data)
+    if pd.isna(data):
+        return "—"
     return f"{MESES[data.month - 1]}/{data.year}"
 
 
@@ -36,7 +39,8 @@ def _maiuscula(texto):
 
 
 def fmt_pct(valor, casas=1):
-    if valor is None or (isinstance(valor, float) and pd.isna(valor)):
+    if valor is None or (isinstance(valor, float)
+                          and (pd.isna(valor) or valor in (float("inf"), float("-inf")))):
         return "—"
     return f"{100 * float(valor):.{casas}f}%".replace(".", ",")
 
@@ -47,6 +51,8 @@ def _erro_relativo(real, previsto):
 
 def leitura_erro(real, previsto):
     """Como classificar um erro do backtest em linguagem comum."""
+    if real == 0 and previsto == 0:
+        return "✅ chegou perto"  # zero contra zero é acerto, não erro infinito
     rel = _erro_relativo(real, previsto)
     if rel <= 0.05:
         return "✅ chegou perto"
@@ -424,8 +430,12 @@ def traducao_rmse(rmse, mae, moeda=False):
 
 def traducao_auc(auc, classe_positiva="o caso", classe_negativa="o não-caso"):
     """AUC como acerto em pares: a tradução que não deixa ninguém perdido."""
+    if auc is None or auc != auc:
+        return "não deu para medir a separação (uma classe só no teste)"
     em_cem = int(round(auc, 3) * 100 + 0.5)  # 0,735 -> cerca de 74
-    if auc < 0.6:
+    if auc < 0.4:
+        leitura = "sinal invertido: o modelo aponta o lado errado de forma consistente"
+    elif auc < 0.6:
         leitura = "quase chute: separa mal"
     elif auc < 0.7:
         leitura = "separa um pouco melhor que o chute"
@@ -468,10 +478,11 @@ def traducao_calibracao(calibracao):
     """Prometido x aconteceu, resumido em frase."""
     if not calibracao:
         return ""
-    desvios = [abs(c["real"] - c["prometido"]) for c in calibracao if c.get("n")]
-    if not desvios:
+    pares = [(abs(c["real"] - c["prometido"]), c["n"])
+             for c in calibracao if c.get("n")]
+    if not pares:
         return ""
-    medio = sum(desvios) / len(desvios)
+    medio = sum(d * n for d, n in pares) / sum(n for _, n in pares)
     if medio <= 0.05:
         leitura = "promessa bem calibrada: dá para confiar no percentual"
     elif medio <= 0.12:

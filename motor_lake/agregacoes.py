@@ -125,7 +125,9 @@ def montar_agregacoes(nome, projeto, dims, fatos, calendario=None) -> dict:
                         soma_fato = float(
                             pd.to_numeric(largo[coluna],
                                           errors="coerce").sum())
-                        soma_confere = abs(soma_resumo - soma_fato) < 0.01
+                        confere = abs(soma_resumo - soma_fato) < 0.01
+                        soma_confere = confere if soma_confere is None \
+                            else bool(soma_confere and confere)
                 vazios = int(largo[[f"{g.partition('.')[0]}."
                                     f"{g.partition('.')[2]}"
                                     for g in granularidade]]

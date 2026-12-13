@@ -21,7 +21,7 @@ def _sql_limpar_moeda(col_q: str) -> str:
     CASE
         WHEN {col_q} IS NULL OR BTRIM({col_q}::text) = '' THEN NULL
         WHEN BTRIM({col_q}::text) ~ '^[+-]?[0-9]+(\.[0-9]+)?$' THEN BTRIM({col_q}::text)::numeric(18,2)
-        WHEN REGEXP_REPLACE(BTRIM({col_q}::text), '[R$\s]', '', 'g') ~ '^[+-]?[0-9]{1,3}(\.[0-9]{3})+,[0-9]+$'
+        WHEN REGEXP_REPLACE(BTRIM({col_q}::text), '[R$\s]', '', 'g') ~ '^[+-]?[0-9]{{1,3}}(\.[0-9]{{3}})+,[0-9]+$'
             THEN REPLACE(REPLACE(REGEXP_REPLACE(BTRIM({col_q}::text), '[R$\s]', '', 'g'), '.', ''), ',', '.')::numeric(18,2)
         WHEN REGEXP_REPLACE(BTRIM({col_q}::text), '[R$\s]', '', 'g') ~ '^[+-]?[0-9]+,[0-9]+$'
             THEN REPLACE(REGEXP_REPLACE(BTRIM({col_q}::text), '[R$\s]', '', 'g'), ',', '.')::numeric(18,2)
@@ -35,8 +35,8 @@ def _sql_limpar_data(col_q: str) -> str:
     return f"""
     CASE
         WHEN {col_q} IS NULL OR BTRIM({col_q}::text) = '' THEN NULL
-        WHEN BTRIM({col_q}::text) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN SUBSTRING(BTRIM({col_q}::text), 1, 10)::date
-        WHEN BTRIM({col_q}::text) ~ '^[0-9]{2}/[0-9]{2}/[0-9]{4}' THEN TO_DATE(SUBSTRING(BTRIM({col_q}::text), 1, 10), 'DD/MM/YYYY')
+        WHEN BTRIM({col_q}::text) ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}' THEN SUBSTRING(BTRIM({col_q}::text), 1, 10)::date
+        WHEN BTRIM({col_q}::text) ~ '^[0-9]{{2}}/[0-9]{{2}}/[0-9]{{4}}' THEN TO_DATE(SUBSTRING(BTRIM({col_q}::text), 1, 10), 'DD/MM/YYYY')
         ELSE NULL
     END
     """.strip()
@@ -64,11 +64,17 @@ def construir_select_silver(info: InfoTabela, schema_origem: str, regra_tabela: 
         normalizar_nome(nome): meta or {}
         for nome, meta in ((regra_tabela or {}).get("colunas") or {}).items()
     }
+    aliases_usados = set()
     for c in info.colunas:
         # Colunas da origem podem conter espaÃ§os/acentos; os nomes vÃªm do catÃ¡logo,
         # enquanto aliases Gold sÃ£o normalizados e validados.
         cq = '"' + c.nome.replace('"', '""') + '"'
-        alias = quote_ident(normalizar_nome(c.nome))
+        nome_alias = normalizar_nome(c.nome)
+        base_alias, sufixo = nome_alias, 2
+        while nome_alias in aliases_usados:
+            nome_alias = f"{base_alias}_{sufixo}"; sufixo += 1
+        aliases_usados.add(nome_alias)
+        alias = quote_ident(nome_alias)
         meta_coluna = metadados_colunas.get(normalizar_nome(c.nome), {})
         semantica = str(meta_coluna.get("semantica", "")).strip().lower()
         normalizacao = str(meta_coluna.get("normalizacao", "")).strip().lower()
@@ -92,13 +98,14 @@ def construir_select_silver(info: InfoTabela, schema_origem: str, regra_tabela: 
         elif any(tipo.startswith(prefixo) for prefixo in ("numeric", "decimal", "double", "real", "money", "float")):
             valor_num = _sql_limpar_moeda(cq) if tipo.startswith("money") else f"NULLIF(BTRIM({cq}::text), '')::numeric"
             expressoes.append(f"ROUND(({valor_num})::numeric, 4) AS {alias}")
-        elif tipo.startswith(("smallint", "integer", "bigint", "int", "serial", "tinyint")):
+        elif tipo.startswith(("smallint", "integer", "bigint", "serial", "tinyint")) \
+                or tipo == "int" or tipo.startswith("int "):
             expressoes.append(f"NULLIF(BTRIM({cq}::text), '')::bigint AS {alias}")
-        elif tipo.startswith("date"):
-            expressoes.append(f"NULLIF(BTRIM({cq}::text), '')::date AS {alias}")
         elif "timestamp" in tipo or tipo.startswith(("datetime", "smalldatetime")):
             tipo_alvo = "timestamptz" if "with time zone" in tipo or "timezone" in tipo else "timestamp"
             expressoes.append(f"NULLIF(BTRIM({cq}::text), '')::{tipo_alvo} AS {alias}")
+        elif tipo.startswith("date"):
+            expressoes.append(f"NULLIF(BTRIM({cq}::text), '')::date AS {alias}")
         elif tipo.startswith(("boolean", "bool", "bit")):
             # SQL Server BIT e alguns drivers retornam 0/1; PostgreSQL aceita true/false,
             # mas não a representação numérica em todos os contextos.

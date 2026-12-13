@@ -70,9 +70,15 @@ def _converter_datas(df: pd.DataFrame, regra: dict) -> pd.DataFrame:
     candidatas += [fluxo.get("entrada"), fluxo.get("saida")]
     candidatas += [c for c in df.columns
                    if re.search(r"(data|admissao|desligamento|contratacao|demissao)", c, re.IGNORECASE)]
-    for coluna in candidatas:
-        if coluna in df:
-            df[coluna] = pd.to_datetime(df[coluna], errors="coerce")
+    for coluna in dict.fromkeys(c for c in candidatas if c):
+        if coluna in df and not _eh_data(df[coluna]):
+            convertida = pd.to_datetime(df[coluna], errors="coerce",
+                                        dayfirst=True, format="mixed")
+            # coluna que só tem "data" no nome (data_status=ativo) não
+            # vira NaT: só converte se a maioria dos valores é data
+            preenchidos = df[coluna].notna().sum()
+            if preenchidos and convertida.notna().sum() >= 0.5 * preenchidos:
+                df[coluna] = convertida
     return df
 
 
@@ -94,7 +100,8 @@ def _medidas_declaradas(cfg: dict, regra_fato: dict, df: pd.DataFrame) -> dict:
             else:  # nome: coluna
                 medidas[nome] = {"soma": definicao, "formato": "decimal"}
         return {n: d for n, d in medidas.items()
-                if (d.get("soma") or d.get("media") or d.get("contagem")) in df.columns
+                if (d.get("soma") or d.get("media") or d.get("contagem")
+                    or d.get("minimo") or d.get("maximo")) in df.columns
                 or d.get("contagem") == "*"}
     for coluna in df.columns:
         if pd.api.types.is_numeric_dtype(df[coluna]) and not re.search(r"(^id_|_id$|^sk_)", coluna):

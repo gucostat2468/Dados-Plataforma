@@ -136,6 +136,16 @@ def aplicar_regra(destino, cliente, manifesto, regra,
     nunca são apagados. Devolve o registro da limpeza."""
     agora = time.time() if agora is None else agora
     vigente = (manifesto or {}).get("versao")
+    if not vigente:
+        # sem manifesto vigente não há como saber o que é rollback:
+        # nada é apagado (docstring da regra)
+        return {"manter_versoes": regra["manter_versoes"],
+                "idade_minima_dias": regra["idade_minima_dias"],
+                "simulacao": regra["simulacao"], "versao_vigente": None,
+                "versao_rollback": None, "versoes_mantidas": [],
+                "versoes_apagadas": [], "arquivos_apagados": 0,
+                "bytes_liberados": 0,
+                "aviso": "manifesto ausente/sem versão: nada foi apagado"}
     anterior = (manifesto or {}).get("anterior")
     prefixo = destino["prefixo"]
     base = f"{prefixo}/" if prefixo else ""

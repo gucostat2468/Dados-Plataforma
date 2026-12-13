@@ -276,7 +276,9 @@ def panorama(registros: list[dict], projeto: str | None = None) -> pd.DataFrame:
                       else "monitorando" if monitoramentos else None)
     ultimos: dict[tuple, dict] = {}
     contagem: dict[tuple, int] = {}
-    for r in registros:
+    # situação atual é a mais recente pela data, não a última do arquivo
+    for r in sorted(registros,
+                    key=lambda x: str(x.get("executado_em_utc") or "")):
         if r.get("tipo_registro") != "experimento":
             continue
         chave = (r.get("tarefa"), r.get("modelo"))
@@ -286,7 +288,9 @@ def panorama(registros: list[dict], projeto: str | None = None) -> pd.DataFrame:
     for (tarefa, modelo), r in ultimos.items():
         metricas = r.get("metricas") or {}
         erro = metricas.get("mae")
-        erro_txt = (f"MAE {erro:,.2f}" if erro is not None else
+        if not isinstance(erro, (int, float)) or isinstance(erro, bool):
+            erro = None
+        erro_txt = (("MAE " + f"{erro:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")) if erro is not None else
                     f"AUC {metricas['auc']:.3f}" if metricas.get("auc") is not None else "—")
         base = r.get("mae_baseline")
         status = {"aprovado": "✅ aprovado", "barrado": "⛔ barrado",

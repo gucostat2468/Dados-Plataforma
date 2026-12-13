@@ -324,7 +324,7 @@ def test_rodada54_formato_antigo_leitura_compativel_sem_perder_historico(
     visao = panorama(ler_registro(caminho), "loja")
     assert len(visao) == 1
     assert visao.iloc[0]["Modelo"] == "Ridge"
-    assert visao.iloc[0]["Erro no backtest"] == "MAE 12.50"
+    assert visao.iloc[0]["Erro no backtest"] == "MAE 12,50"  # pt-BR
     gravar_registro(caminho, [{"versao_formato": 1, "projeto": "loja",
                                "tipo_registro": "experimento",
                                "tarefa": "previsao", "modelo": "Ridge",

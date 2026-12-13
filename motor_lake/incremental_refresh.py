@@ -48,9 +48,11 @@ def dias_da_janela(janela) -> int | None:
         return None
     quantidade, unidade = janela.get("quantidade"), janela.get("unidade")
     if not isinstance(quantidade, (int, float)) \
-            or isinstance(quantidade, bool) or unidade not in _DIAS_UNIDADE:
+            or isinstance(quantidade, bool) or unidade not in _DIAS_UNIDADE \
+            or quantidade != quantidade or quantidade in (float("inf"), float("-inf")) \
+            or quantidade <= 0:
         return None
-    return int(quantidade) * _DIAS_UNIDADE[unidade]
+    return int(round(quantidade)) * _DIAS_UNIDADE[unidade]
 
 
 def incremental_declarado(projeto) -> dict:
