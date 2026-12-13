@@ -534,7 +534,10 @@
                   "description": ""
                 },
                 "medidas": {
-                  "description": ""
+                  "description": "Agregação por coluna: soma|media|minimo|maximo|unico|contagem|distintos|semiaditiva (estoque/saldo de foto: DAX oficial é o último valor no tempo). Só soma/contagem somam no DAX oficial; nota/preço/taxa usam média mesmo declarados soma"
+                },
+                "pesos": {
+                  "description": "Peso da média ponderada oficial: {medida: coluna_peso} (ex.: {nota: quantidade}). Sem peso, a média oficial é simples e rotulada como simples"
                 },
                 "tabela": {
                   "description": ""
