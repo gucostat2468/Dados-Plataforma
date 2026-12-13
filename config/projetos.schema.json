@@ -504,6 +504,22 @@
                 },
                 "tabela": {
                   "description": ""
+                },
+                "scd": {
+                  "description": "SCD: {tipo: 1} sobrescreve pelo mais recente; {tipo: 2, vigencia_de: coluna} guarda versões com vigência",
+                  "type": "object",
+                  "properties": {
+                    "tipo": {
+                      "description": ""
+                    },
+                    "vigencia_de": {
+                      "description": ""
+                    },
+                    "vigencia_ate": {
+                      "description": ""
+                    }
+                  },
+                  "additionalProperties": false
                 }
               },
               "additionalProperties": true
@@ -541,6 +557,28 @@
                 },
                 "tabela": {
                   "description": ""
+                },
+                "papeis_dimensao": {
+                  "description": "Dimensão em papéis (origem/destino): [{dimensao, papel, coluna}] gera sk_<dimensao>_<papel>",
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "dimensao": {
+                        "description": ""
+                      },
+                      "papel": {
+                        "description": ""
+                      },
+                      "coluna": {
+                        "description": ""
+                      },
+                      "colunas": {
+                        "description": ""
+                      }
+                    },
+                    "additionalProperties": false
+                  }
                 }
               },
               "additionalProperties": true
@@ -857,6 +895,37 @@
                 }
               },
               "additionalProperties": true
+            }
+          },
+          "ano_fiscal_fim": {
+            "description": "Fim do ano fiscal MM-DD"
+          },
+          "pontes": {
+            "description": "Pontes muitos-para-muitos fato x dimensão: {nome: {tabela, fato, dimensao, peso}}",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "tabela": {
+                  "description": ""
+                },
+                "fato": {
+                  "description": ""
+                },
+                "dimensao": {
+                  "description": ""
+                },
+                "coluna_dimensao": {
+                  "description": ""
+                },
+                "colunas_dimensao": {
+                  "description": ""
+                },
+                "peso": {
+                  "description": ""
+                }
+              },
+              "additionalProperties": false
             }
           }
         },
@@ -1373,6 +1442,24 @@
       },
       "zonas": {
         "description": ""
+      },
+      "objetivo_analise": {
+        "description": "Objetivo da análise do projeto"
+      },
+      "perguntas_negocio": {
+        "description": "Perguntas de negócio que o projeto responde"
+      },
+      "responsavel": {
+        "description": "Responsável pelo projeto"
+      },
+      "titulo_modelagem": {
+        "description": "Título da modelagem"
+      },
+      "tipo_modelagem": {
+        "description": "Tipo de modelagem (estrela/relacional)"
+      },
+      "descricao_modelagem": {
+        "description": "Descrição da modelagem"
       }
     },
     "additionalProperties": true

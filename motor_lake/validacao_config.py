@@ -7,8 +7,13 @@ execução depois de processar metade dos dados.
 Princípios:
 - Erros são devolvidos como lista de textos com o caminho completo do campo
   (ex.: ``projetos.aurora_vendas.tabelas.vendas.colunas.valor.tipo``).
-- Chaves desconhecidas são aceitas (a plataforma evolui por configuração);
-  o que se valida é estrutura, tipo, valores permitidos e referências
+- Chave desconhecida em projeto, modelo, dimensão ou fato REPROVA
+  nomeando chave e caminho e listando as conhecidas: declarar
+  ``scd:``/``snowflake:``/``ponte:`` no lugar errado (ou qualquer
+  chave que o motor não lê) não pode sumir em silêncio fingindo que
+  a regra vale. Nos demais níveis, campo quase igual a um conhecido
+  reprova como erro de digitação provável.
+- Valida-se também estrutura, tipo, valores permitidos e referências
   entre blocos (dimensão aponta para tabela existente, relatório aponta
   para fato existente etc.).
 - Nenhuma regra de negócio de um projeto específico mora aqui: os valores
@@ -649,15 +654,20 @@ def _checar_faixas(problemas, caminho, faixas):
                 anterior = ate
 
 
-# Campo desconhecido é aceito (evolução), mas campo QUASE igual a um conhecido
-# é erro de digitação quase certo: 'tippo', 'mascarar_automaticoo',
-# 'limite_quarentena' (sem _pct) passavam em silêncio e a regra simplesmente
-# não valia. Só o quase-igual reprova, apontando o campo provável.
+# Campo QUASE igual a um conhecido é erro de digitação quase certo:
+# 'tippo', 'mascarar_automaticoo', 'limite_quarentena' (sem _pct)
+# passavam em silêncio e a regra simplesmente não valia. Nos níveis
+# estritos (projeto/modelo/dimensão/fato) QUALQUER chave fora do
+# inventário _CAMPOS reprova: 'scd:', 'snowflake:' ou 'ponte:' no
+# lugar errado não têm efeito nenhum no motor, e aceitar calado
+# fazia a pessoa acreditar que tinha declarado histórico/papel/M:N.
 _CAMPOS = {
     "projeto": {"nome_exibicao", "descricao", "limite_quarentena_pct", "eventos",
                 "fontes", "tabelas", "modelo", "ml", "relatorios", "zonas",
                 "privacidade", "analise", "metas", "regras", "regional",
-                "seguranca", "retencao", "nuvem"},
+                "seguranca", "retencao", "nuvem", "objetivo_analise",
+                "perguntas_negocio", "responsavel", "titulo_modelagem",
+                "tipo_modelagem", "descricao_modelagem"},
     "tabela": {"arquivos", "fonte", "chave", "colunas", "derivadas", "aba",
                "cabecalho_linha", "remover_linha_total", "lista", "regras",
                "compaction", "membro_zip"},
@@ -669,11 +679,12 @@ _CAMPOS = {
               "paginacao", "timeout_segundos", "tentativas", "oauth",
               "chave_registro", "graphql", "endereco", "sha256", "padrao",
               "versao", "criptografia", "retencao_legal", "arquivamento"},
-    "modelo": {"dimensoes", "fatos", "remotas", "incremental", "agregacoes",
-               "grupos_calculo", "parametros_campo", "particoes",
-               "perspectivas", "pastas_exibicao", "hierarquias",
-               "drillthrough", "bookmarks", "relatorio_paginado",
-               "alertas", "assinaturas", "metricas", "apps"},
+    "modelo": {"dimensoes", "fatos", "pontes", "remotas", "incremental",
+               "agregacoes", "grupos_calculo", "parametros_campo",
+               "particoes", "perspectivas", "pastas_exibicao",
+               "hierarquias", "drillthrough", "bookmarks",
+               "relatorio_paginado", "alertas", "assinaturas",
+               "metricas", "apps", "ano_fiscal_fim"},
     "agregacao": {"fato", "modo", "granularidade", "medidas"},
     "grupo_calculo": {"precedencia", "itens"},
     "parametro_campo": {"campos"},
@@ -698,9 +709,14 @@ _CAMPOS = {
     "remota": {"modo", "origem", "tabela", "colunas", "relacionamentos"},
     "incremental": {"coluna_data", "arquivar", "atualizar", "hibrido",
                     "detectar_mudancas"},
-    "dimensao": {"tabela", "chave", "atributos", "enriquecer"},
-    "fato": {"tabela", "grao", "data", "dimensoes", "medidas", "degeneradas",
-             "limite_orfas_pct", "datas_papel", "pesos"},
+    "dimensao": {"tabela", "chave", "atributos", "enriquecer", "scd"},
+    "fato": {"tabela", "grao", "data", "dimensoes", "papeis_dimensao",
+             "medidas", "degeneradas", "limite_orfas_pct", "datas_papel",
+             "pesos"},
+    "scd": {"tipo", "vigencia_de", "vigencia_ate"},
+    "papel_dimensao": {"dimensao", "papel", "coluna", "colunas"},
+    "ponte": {"tabela", "fato", "dimensao", "coluna_dimensao",
+              "colunas_dimensao", "peso"},
     "relatorio": {"fato", "filtro", "agrupar_por", "medidas", "calculadas",
                   "titulo", "descricao", "aba", "grafico", "principal",
                   "cores", "cor", "cor_por", "ordem", "base_minima"},
@@ -844,7 +860,30 @@ def _colunas_escala(projeto) -> set:
     return {f"escala_{equipe}" for equipe in equipes}
 
 
-def _typos(problemas, caminho, obj, nivel):
+# Dica de lugar certo para as declarações que mais aparecem no nível
+# errado: a mensagem nomeia a chave, o caminho e onde ela mora.
+_DICAS_CHAVE = {
+    "scd": "SCD mora na dimensão: modelo.dimensoes.<dimensao>.scd "
+           "{tipo: 1} ou {tipo: 2, vigencia_de: <coluna de data>}",
+    "ponte": "ponte muitos-para-muitos mora em modelo.pontes."
+             "<nome>: {tabela, fato, dimensao}",
+    "pontes": "pontes moram em modelo.pontes.<nome>: "
+              "{tabela, fato, dimensao}",
+    "snowflake": "snowflake (dimensão ligada em dimensão) não é "
+                 "declaração suportada na esteira de arquivos: ligue "
+                 "cada dimensão direto no fato ou complete atributos "
+                 "com enriquecer — declarar e ignorar reatribuiria "
+                 "o histórico em silêncio",
+    "papeis_dimensao": "papel de dimensão (origem/destino, "
+                       "vendedor/gerente) mora no fato: "
+                       "modelo.fatos.<fato>.papeis_dimensao",
+    "role_playing": "papel de dimensão mora no fato: "
+                    "modelo.fatos.<fato>.papeis_dimensao "
+                    "[{dimensao, papel, coluna}]",
+}
+
+
+def _typos(problemas, caminho, obj, nivel, estrito=False):
     if not isinstance(obj, dict):
         return
     conhecidos = _CAMPOS[nivel]
@@ -856,7 +895,15 @@ def _typos(problemas, caminho, obj, nivel):
         if not perto:
             perto = [c for c in conhecidos
                      if len(nome) >= 4 and (c.startswith(nome) or nome.startswith(c))]
-        if perto:
+        if estrito:
+            dica = _DICAS_CHAVE.get(nome)
+            problemas.append(
+                f"{caminho}.{nome}: chave desconhecida em {nivel} — "
+                "o motor não lê essa chave e ela seria ignorada em "
+                f"silêncio; conhecidas: {', '.join(sorted(conhecidos))}"
+                + (f"; você quis dizer '{perto[0]}'?" if perto else "")
+                + (f"; {dica}" if dica else ""))
+        elif perto:
             problemas.append(f"{caminho}.{nome}: campo desconhecido; você quis "
                              f"dizer '{perto[0]}'? (como está, ele é ignorado)")
 
@@ -883,6 +930,80 @@ def _validar_regras(problemas, caminho, regras, tabelas=None):
     problemas += validar_regras(regras, tabelas=tabelas, caminho=caminho)
 
 
+def _problemas_scd(problemas, caminho, dim, cols_tabela, tipos_tabela):
+    """SCD declarado na dimensão: tipo 1 (sobrescreve, histórico
+    reatribuído de propósito) ou tipo 2 (versões com vigência; o fato
+    liga na versão vigente na data dele). Qualquer outra forma
+    reprova nomeada — SCD declarado e ignorado é o defeito original."""
+    scd = dim.get("scd")
+    if scd is None:
+        return
+    if not isinstance(scd, dict) or not scd:
+        problemas.append(
+            f"{caminho}.scd: declare {{tipo: 1}} (sobrescreve o "
+            "atributo; o histórico passa a valer pelo valor atual) ou "
+            "{tipo: 2, vigencia_de: <coluna de data>} (guarda cada "
+            "versão com vigência e o fato liga na versão da data dele)")
+        return
+    _typos(problemas, f"{caminho}.scd", scd, "scd", estrito=True)
+    tipo = scd.get("tipo")
+    if tipo not in (1, 2):
+        problemas.append(
+            f"{caminho}.scd.tipo: use 1 (sobrescreve) ou 2 (versões "
+            f"com vigência); veio {tipo!r} — outro tipo não é "
+            "suportado e não pode ser ignorado em silêncio")
+        return
+    for campo in ("vigencia_de", "vigencia_ate"):
+        coluna = scd.get(campo)
+        if coluna is None:
+            continue
+        if coluna not in cols_tabela:
+            problemas.append(
+                f"{caminho}.scd.{campo}: '{coluna}' não é coluna de "
+                f"'{dim.get('tabela')}'")
+        elif tipos_tabela.get(coluna, "data") != "data":
+            problemas.append(
+                f"{caminho}.scd.{campo}: '{coluna}' precisa ser "
+                f"coluna do tipo data (está "
+                f"{tipos_tabela.get(coluna)!r})")
+        if coluna in _lista(dim.get("chave")):
+            problemas.append(
+                f"{caminho}.scd.{campo}: '{coluna}' já é a chave da "
+                "dimensão; vigência é a data em que a versão do "
+                "atributo passou a valer")
+    if tipo == 2 and not scd.get("vigencia_de"):
+        problemas.append(
+            f"{caminho}.scd.vigencia_de: tipo 2 pede a coluna de "
+            "data em que cada versão do atributo passou a valer "
+            "(sem ela não há como saber qual versão valia na data "
+            "do fato)")
+    if tipo == 1 and scd.get("vigencia_ate"):
+        problemas.append(
+            f"{caminho}.scd.vigencia_ate: só vale no tipo 2 (no "
+            "tipo 1 seria ignorada em silêncio)")
+
+
+def _ligacoes_fato(fato):
+    """Ligações fato→dimensão declaradas: [(rotulo, dimensao, mapa)]
+    onde mapa = {coluna_da_chave_da_dimensao: coluna_no_fato} ou
+    None quando a coluna do fato é a própria chave (ligação comum).
+    Papel (role-playing) traz o mapa explícito."""
+    ligacoes = [(str(nd), nd, None)
+                for nd in _lista(fato.get("dimensoes"))]
+    for entrada in _lista(fato.get("papeis_dimensao")):
+        if not isinstance(entrada, dict):
+            continue
+        nd, papel = entrada.get("dimensao"), entrada.get("papel")
+        if isinstance(entrada.get("colunas"), dict):
+            mapa = dict(entrada["colunas"])
+        elif entrada.get("coluna"):
+            mapa = {"__coluna__": entrada["coluna"]}
+        else:
+            mapa = {}
+        ligacoes.append((f"{nd} (papel {papel})", nd, mapa))
+    return ligacoes
+
+
 def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
     """Referências entre blocos e contradições que só aparecem cruzando o YAML.
 
@@ -890,7 +1011,7 @@ def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
     quebrava no meio da esteira (KeyError cru) — ou pior, mascaramento de
     coluna inexistente passava e o dado pessoal ia publicado.
     """
-    _typos(problemas, base, projeto, "projeto")
+    _typos(problemas, base, projeto, "projeto", estrito=True)
     regional = projeto.get("regional")
     if regional is not None:
         if not isinstance(regional, dict):
@@ -998,15 +1119,16 @@ def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
                     problemas.append(f"{cc}.{campo}: faixa só vale para coluna numero/inteiro "
                                      f"(esta é {tipos[nt].get(nc)!r})")
     modelo = projeto.get("modelo") if isinstance(projeto.get("modelo"), dict) else {}
-    _typos(problemas, f"{base}.modelo", modelo, "modelo")
+    _typos(problemas, f"{base}.modelo", modelo, "modelo", estrito=True)
     dimensoes = modelo.get("dimensoes") if isinstance(modelo.get("dimensoes"), dict) else {}
     fatos = modelo.get("fatos") if isinstance(modelo.get("fatos"), dict) else {}
     dim_cols = {}
     for nd, dim in dimensoes.items():
+        cd = f"{base}.modelo.dimensoes.{nd}"
+        if isinstance(dim, dict):
+            _typos(problemas, cd, dim, "dimensao", estrito=True)
         if not isinstance(dim, dict) or dim.get("tabela") not in cols:
             continue
-        cd = f"{base}.modelo.dimensoes.{nd}"
-        _typos(problemas, cd, dim, "dimensao")
         disponiveis = set(cols[dim["tabela"]])
         for parte in _lista(dim.get("chave")):
             if parte not in disponiveis:
@@ -1028,13 +1150,19 @@ def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
                 if enr.get("tabela") in cols and trazer not in cols[enr["tabela"]]:
                     problemas.append(f"{cd}.enriquecer.trazer: '{trazer}' não é coluna de '{enr['tabela']}'")
             disponiveis |= set(_lista(enr.get("trazer")))
+        _problemas_scd(problemas, cd, dim, cols[dim["tabela"]],
+                       tipos.get(dim["tabela"], {}))
+        if isinstance(dim.get("scd"), dict) \
+                and dim["scd"].get("tipo") == 2:
+            disponiveis |= {"vigencia_de", "vigencia_ate", "vigente"}
         dim_cols[nd] = disponiveis | {f"sk_{nd[4:] if nd.startswith('dim_') else nd}"}
     fato_cols = {}
     for nf, fato in fatos.items():
+        cf = f"{base}.modelo.fatos.{nf}"
+        if isinstance(fato, dict):
+            _typos(problemas, cf, fato, "fato", estrito=True)
         if not isinstance(fato, dict) or fato.get("tabela") not in cols:
             continue
-        cf = f"{base}.modelo.fatos.{nf}"
-        _typos(problemas, cf, fato, "fato")
         da_tabela = cols[fato["tabela"]]
         for campo in ("grao", "degeneradas"):
             for parte in _lista(fato.get(campo)):
@@ -1086,12 +1214,162 @@ def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
                         problemas.append(
                             f"{cf}.pesos.{nm}: peso não pode ser a própria "
                             "medida")
-        for nd in _lista(fato.get("dimensoes")):
-            dim = dimensoes.get(nd) if isinstance(dimensoes.get(nd), dict) else {}
-            for parte in _lista(dim.get("chave")):
-                if parte not in da_tabela:
-                    problemas.append(f"{cf}.dimensoes: a chave '{parte}' de '{nd}' não existe "
-                                     f"em '{fato['tabela']}', então o fato não liga na dimensão")
+        # Ligações fato→dimensão: comum (dimensoes: [dim_x], a coluna
+        # do fato é a chave da dimensão) e papel/role-playing
+        # (papeis_dimensao: [{dimensao, papel, coluna}] — a mesma
+        # dimensão entra duas vezes com colunas e sk distintos, ex.:
+        # cidade de origem e de destino). Mesma coluna do fato
+        # alimentando duas ligações resolvia as duas do mesmo valor
+        # em silêncio: agora reprova nomeando coluna e ligações.
+        declaradas = _lista(fato.get("dimensoes"))
+        if len(declaradas) != len(set(map(str, declaradas))):
+            problemas.append(
+                f"{cf}.dimensoes: dimensão repetida {declaradas!r} — "
+                "a mesma dimensão em dois papéis (origem/destino, "
+                "vendedor/gerente) se declara em papeis_dimensao: "
+                "[{dimensao, papel, coluna}], com uma coluna do fato "
+                "para cada papel")
+        for nd in declaradas:
+            if not isinstance(nd, str):
+                problemas.append(
+                    f"{cf}.dimensoes: entrada {nd!r} não é nome de "
+                    "dimensão; papel se declara em papeis_dimensao: "
+                    "[{dimensao, papel, coluna}]")
+            elif nd in fatos:
+                problemas.append(
+                    f"{cf}.dimensoes: '{nd}' é outro FATO, não "
+                    "dimensão — fato ligado direto em fato (M:N) não "
+                    "é suportado; declare a ponte em modelo.pontes."
+                    "<nome>: {tabela, fato, dimensao} com a tabela "
+                    "que liga os dois lados")
+            elif nd not in dimensoes:
+                problemas.append(
+                    f"{cf}.dimensoes: dimensão '{nd}' não declarada")
+        papeis_dim = fato.get("papeis_dimensao")
+        if papeis_dim is not None and not isinstance(papeis_dim, list):
+            problemas.append(
+                f"{cf}.papeis_dimensao: lista de papéis "
+                "[{dimensao, papel, coluna}]")
+            papeis_dim = []
+        sks_vistos = {f"sk_{nd[4:] if str(nd).startswith('dim_') else nd}"
+                      for nd in declaradas if isinstance(nd, str)}
+        papeis_vistos = set()
+        for i, entrada in enumerate(papeis_dim or []):
+            cp = f"{cf}.papeis_dimensao[{i}]"
+            if not isinstance(entrada, dict) or not entrada:
+                problemas.append(
+                    f"{cp}: declare {{dimensao: dim_x, papel: "
+                    "origem, coluna: cidade_origem}}")
+                continue
+            _typos(problemas, cp, entrada, "papel_dimensao",
+                   estrito=True)
+            nd, papel = entrada.get("dimensao"), entrada.get("papel")
+            if nd in fatos:
+                problemas.append(
+                    f"{cp}.dimensao: '{nd}' é outro FATO — fato-fato "
+                    "direto não é suportado; declare modelo.pontes."
+                    "<nome>: {tabela, fato, dimensao}")
+            elif nd not in dimensoes:
+                problemas.append(
+                    f"{cp}.dimensao: dimensão '{nd}' não declarada")
+            if not isinstance(papel, str) or not re.fullmatch(
+                    r"[a-z][a-z0-9_]*", papel or ""):
+                problemas.append(
+                    f"{cp}.papel: nome do papel em minúsculas com "
+                    f"underscore (ele vira a coluna sk_..._{papel}); "
+                    f"veio {papel!r}")
+            elif (nd, papel) in papeis_vistos:
+                problemas.append(
+                    f"{cp}: papel '{papel}' repetido para '{nd}' — "
+                    "cada papel entra uma vez, com a coluna dele")
+            papeis_vistos.add((nd, papel))
+            sk_papel = (f"sk_{str(nd)[4:] if str(nd).startswith('dim_') else nd}"
+                        f"_{papel}")
+            if sk_papel in sks_vistos:
+                problemas.append(
+                    f"{cp}: a coluna '{sk_papel}' colidiria com "
+                    "outra ligação deste fato; troque o nome do papel")
+            sks_vistos.add(sk_papel)
+            coluna, colunas_mapa = entrada.get("coluna"), \
+                entrada.get("colunas")
+            if bool(coluna) == bool(colunas_mapa):
+                problemas.append(
+                    f"{cp}: declare UMA forma de ligar: coluna "
+                    "(chave simples da dimensão) OU colunas: "
+                    "{chave_da_dimensao: coluna_do_fato} (chave "
+                    "composta)")
+            elif coluna and coluna not in da_tabela:
+                problemas.append(
+                    f"{cp}.coluna: '{coluna}' não é coluna de "
+                    f"'{fato['tabela']}'")
+            elif colunas_mapa:
+                if not isinstance(colunas_mapa, dict):
+                    problemas.append(
+                        f"{cp}.colunas: mapa {{chave_da_dimensao: "
+                        "coluna_do_fato}}")
+                else:
+                    chave_dim = _lista(
+                        (dimensoes.get(nd) or {}).get("chave")) \
+                        if isinstance(dimensoes.get(nd), dict) else []
+                    if chave_dim and set(colunas_mapa) != set(chave_dim):
+                        problemas.append(
+                            f"{cp}.colunas: precisa mapear toda a "
+                            f"chave de '{nd}' {chave_dim!r} (veio "
+                            f"{sorted(colunas_mapa)!r})")
+                    for de, para in colunas_mapa.items():
+                        if para not in da_tabela:
+                            problemas.append(
+                                f"{cp}.colunas.{de}: '{para}' não é "
+                                f"coluna de '{fato['tabela']}'")
+        coluna_ligacao = {}
+        for rotulo, nd, mapa in _ligacoes_fato(fato):
+            dim = dimensoes.get(nd) \
+                if isinstance(dimensoes.get(nd), dict) else {}
+            if not dim:
+                continue
+            chave_dim = _lista(dim.get("chave"))
+            if mapa is None:
+                pares = [(parte, parte) for parte in chave_dim]
+                for parte in chave_dim:
+                    if parte not in da_tabela:
+                        problemas.append(
+                            f"{cf}.dimensoes: a chave '{parte}' de "
+                            f"'{nd}' não existe em '{fato['tabela']}', "
+                            "então o fato não liga na dimensão — se a "
+                            "coluna do fato tem outro nome, declare o "
+                            "papel em papeis_dimensao: [{dimensao, "
+                            "papel, coluna}]")
+            elif "__coluna__" in mapa:
+                if len(chave_dim) != 1:
+                    problemas.append(
+                        f"{cf}.papeis_dimensao: '{nd}' tem chave "
+                        f"composta {chave_dim!r}; ligue com colunas: "
+                        "{chave_da_dimensao: coluna_do_fato}, não "
+                        "com coluna única")
+                pares = [(chave_dim[0], mapa["__coluna__"])] \
+                    if chave_dim else []
+            else:
+                pares = [(parte, mapa.get(parte)) for parte in chave_dim]
+            for _parte, coluna_fato in pares:
+                if not coluna_fato:
+                    continue
+                if coluna_fato in coluna_ligacao:
+                    problemas.append(
+                        f"{cf}: a coluna '{coluna_fato}' de "
+                        f"'{fato['tabela']}' alimenta duas ligações "
+                        f"({coluna_ligacao[coluna_fato]} e {rotulo}) "
+                        "— as duas resolveriam do mesmo valor em "
+                        "silêncio; cada papel/dimensão precisa da "
+                        "sua coluna no fato (declare papeis_dimensao "
+                        "com colunas distintas) ou tire uma ligação")
+                coluna_ligacao[coluna_fato] = rotulo
+            scd_dim = dim.get("scd") if isinstance(
+                dim.get("scd"), dict) else {}
+            if scd_dim.get("tipo") == 2 and not data_col:
+                problemas.append(
+                    f"{cf}.data: '{nd}' é SCD tipo 2 e o fato não "
+                    "declara 'data' — sem a data do fato não há "
+                    "como escolher a versão vigente da dimensão")
         # datas de papel (role-playing: entrega/pagamento ao lado da data
         # ativa do pedido): relação INATIVA com o calendário, medida via
         # USERELATIONSHIP. Declarar a data ativa de novo aqui criaria duas
@@ -1113,7 +1391,122 @@ def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
                          | set(papeis)
                          | set(nomes_medidas) | ({"data", data_col} if data_col else set())
                          | {f"sk_{nd[4:] if str(nd).startswith('dim_') else nd}"
-                            for nd in _lista(fato.get("dimensoes"))})
+                            for nd in _lista(fato.get("dimensoes"))
+                            if isinstance(nd, str)}
+                         | {f"sk_{str(e.get('dimensao'))[4:] if str(e.get('dimensao')).startswith('dim_') else e.get('dimensao')}_{e.get('papel')}"
+                            for e in _lista(fato.get("papeis_dimensao"))
+                            if isinstance(e, dict) and e.get("papel")})
+    # Pontes muitos-para-muitos (modelo.pontes): tabela que liga o
+    # grão do fato à chave da dimensão (pedido × categorias). Sem
+    # declaração válida a ponte não existe — declarar e ignorar era
+    # o defeito; fato-fato direto reprova acima, nomeado.
+    pontes = modelo.get("pontes")
+    if pontes is not None and not isinstance(pontes, dict):
+        problemas.append(
+            f"{base}.modelo.pontes: mapa de pontes "
+            "{nome: {tabela, fato, dimensao}}")
+        pontes = {}
+    for np_, ponte in (pontes or {}).items():
+        cp = f"{base}.modelo.pontes.{np_}"
+        _checar_segmento(problemas, cp, np_, "nome de ponte")
+        if not isinstance(ponte, dict) or not ponte:
+            problemas.append(
+                f"{cp}: declare {{tabela: <tabela que liga>, fato: "
+                "<fato>, dimensao: <dimensão>}}")
+            continue
+        _typos(problemas, cp, ponte, "ponte", estrito=True)
+        tabela_ponte = ponte.get("tabela")
+        if tabela_ponte not in cols:
+            problemas.append(
+                f"{cp}.tabela: precisa apontar para uma tabela "
+                f"declarada (veio {tabela_ponte!r})")
+            continue
+        da_ponte = cols[tabela_ponte]
+        fato_ponte = fatos.get(ponte.get("fato")) \
+            if isinstance(fatos.get(ponte.get("fato")), dict) else None
+        if ponte.get("fato") in dimensoes:
+            problemas.append(
+                f"{cp}.fato: '{ponte.get('fato')}' é dimensão; a "
+                "ponte liga um FATO a uma dimensão")
+        elif fato_ponte is None:
+            problemas.append(
+                f"{cp}.fato: fato '{ponte.get('fato')}' não "
+                "declarado no modelo")
+        else:
+            for parte in _lista(fato_ponte.get("grao")):
+                if parte not in da_ponte:
+                    problemas.append(
+                        f"{cp}: a tabela '{tabela_ponte}' não tem "
+                        f"'{parte}' (grão de '{ponte['fato']}'), "
+                        "então a ponte não liga no fato")
+        dim_ponte = dimensoes.get(ponte.get("dimensao")) \
+            if isinstance(dimensoes.get(ponte.get("dimensao")),
+                          dict) else None
+        if ponte.get("dimensao") in fatos:
+            problemas.append(
+                f"{cp}.dimensao: '{ponte.get('dimensao')}' é outro "
+                "FATO — fato-fato direto não é suportado; a ponte "
+                "liga fato a dimensão (M:N fato×dimensão)")
+        elif dim_ponte is None:
+            problemas.append(
+                f"{cp}.dimensao: dimensão "
+                f"'{ponte.get('dimensao')}' não declarada")
+        else:
+            chave_dim = _lista(dim_ponte.get("chave"))
+            coluna_dim = ponte.get("coluna_dimensao")
+            colunas_dim = ponte.get("colunas_dimensao")
+            if bool(coluna_dim) == bool(colunas_dim) \
+                    and (coluna_dim or colunas_dim):
+                problemas.append(
+                    f"{cp}: declare UMA forma de ligar na "
+                    "dimensão: coluna_dimensao OU colunas_dimensao: "
+                    "{chave_da_dimensao: coluna_da_ponte}")
+            elif coluna_dim:
+                if len(chave_dim) != 1:
+                    problemas.append(
+                        f"{cp}.coluna_dimensao: "
+                        f"'{ponte['dimensao']}' tem chave composta "
+                        f"{chave_dim!r}; use colunas_dimensao")
+                elif coluna_dim not in da_ponte:
+                    problemas.append(
+                        f"{cp}.coluna_dimensao: '{coluna_dim}' não "
+                        f"é coluna de '{tabela_ponte}'")
+            elif colunas_dim:
+                if not isinstance(colunas_dim, dict) \
+                        or set(colunas_dim) != set(chave_dim):
+                    problemas.append(
+                        f"{cp}.colunas_dimensao: precisa mapear "
+                        f"toda a chave de '{ponte['dimensao']}' "
+                        f"{chave_dim!r}")
+                else:
+                    for de, para in colunas_dim.items():
+                        if para not in da_ponte:
+                            problemas.append(
+                                f"{cp}.colunas_dimensao.{de}: "
+                                f"'{para}' não é coluna de "
+                                f"'{tabela_ponte}'")
+            else:
+                for parte in chave_dim:
+                    if parte not in da_ponte:
+                        problemas.append(
+                            f"{cp}: a tabela '{tabela_ponte}' não "
+                            f"tem a chave '{parte}' de "
+                            f"'{ponte['dimensao']}'; declare "
+                            "coluna_dimensao com o nome que ela tem "
+                            "na ponte")
+            scd_ponte = dim_ponte.get("scd") if isinstance(
+                dim_ponte.get("scd"), dict) else {}
+            if scd_ponte.get("tipo") == 2:
+                problemas.append(
+                    f"{cp}.dimensao: '{ponte['dimensao']}' é SCD "
+                    "tipo 2 e a ponte não tem data para escolher a "
+                    "versão vigente; ligue a dimensão direto no "
+                    "fato (com data) ou declare tipo 1")
+        peso = ponte.get("peso")
+        if peso is not None and peso not in da_ponte:
+            problemas.append(
+                f"{cp}.peso: '{peso}' não é coluna de "
+                f"'{tabela_ponte}'")
     for nr, rel in (projeto.get("relatorios") or {}).items() \
             if isinstance(projeto.get("relatorios"), dict) else []:
         if not isinstance(rel, dict):
@@ -1139,9 +1532,25 @@ def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
                 elif prefixo in dim_cols:
                     if campo not in dim_cols[prefixo]:
                         problemas.append(f"{cr}.agrupar_por: '{texto}' não é atributo de '{prefixo}'")
+                elif any(prefixo == f"{e.get('dimensao')}_{e.get('papel')}"
+                         for e in _lista((fatos.get(rel["fato"]) or {})
+                                         .get("papeis_dimensao"))
+                         if isinstance(e, dict)):
+                    # papel: dim_cidade_origem.cidade_origem
+                    nd_papel = next(
+                        e["dimensao"] for e in _lista(
+                            (fatos.get(rel["fato"]) or {})
+                            .get("papeis_dimensao"))
+                        if isinstance(e, dict)
+                        and prefixo == f"{e.get('dimensao')}_"
+                        f"{e.get('papel')}")
+                    if campo not in dim_cols.get(nd_papel, set()):
+                        problemas.append(
+                            f"{cr}.agrupar_por: '{texto}' não é "
+                            f"atributo de '{nd_papel}' (papel)")
                 else:
                     problemas.append(f"{cr}.agrupar_por: '{texto}' — '{prefixo}' não é dimensão "
-                                     "declarada nem 'calendario'")
+                                     "declarada, papel dela nem 'calendario'")
             elif texto not in disponiveis:
                 problemas.append(f"{cr}.agrupar_por: '{texto}' não está no fato '{rel['fato']}'")
         if len(agrupar) != len(set(map(str, agrupar))):
@@ -5705,7 +6114,10 @@ def validar_projetos(projetos) -> list[str]:
             if not _lista(fato.get("grao")):
                 problemas.append(f"{cf}.grao: fato precisa declarar o grão (o que é uma linha)")
             for dim in _lista(fato.get("dimensoes")):
-                if dim not in dimensoes:
+                # nome de outro fato e entrada não-texto ganham a
+                # mensagem específica (fato-fato/papel) no cruzado
+                if isinstance(dim, str) and dim not in dimensoes \
+                        and dim not in fatos:
                     problemas.append(f"{cf}.dimensoes: dimensão '{dim}' não declarada")
             _checar_pct(problemas, f"{cf}.limite_orfas_pct", fato.get("limite_orfas_pct"))
         for nr, relatorio in _mapa(problemas, f"{base}.relatorios",
