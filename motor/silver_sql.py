@@ -54,6 +54,12 @@ def _sql_limpar_data(col_q: str) -> str:
     30/02/2026, 2026-13-01) vira NULL; quem conta/separa e a flag de
     construir_flags_data_invalida. O CASE aninhado garante que os casts
     de componente so rodam quando a regex de formato ja casou.
+
+    Competencia 'YYYY-MM' (folha de pagamento, mensalidade) e formato
+    legitimo sem dia: vira o primeiro dia do mes, como na esteira de
+    arquivos. Sem isso, a flag de data invalida mandava a tabela
+    inteira para a quarentena (folha_pagamento 27.262 -> 0 na rodada
+    do treino_rh). Mes fora de 1-12 continua invalido e contado.
     """
     t = f"BTRIM({col_q}::text)"
     ano_iso = f"SUBSTRING({t}, 1, 4)::integer"
@@ -71,6 +77,9 @@ def _sql_limpar_data(col_q: str) -> str:
         WHEN {t} ~ '^[0-9]{{2}}/[0-9]{{2}}/[0-9]{{4}}' THEN
             CASE WHEN {_sql_data_existe(ano_br, mes_br, dia_br)}
                  THEN make_date({ano_br}, {mes_br}, {dia_br}) ELSE NULL END
+        WHEN {t} ~ '^[0-9]{{4}}-[0-9]{{2}}$' THEN
+            CASE WHEN {_sql_data_existe(ano_iso, mes_iso, "1")}
+                 THEN make_date({ano_iso}, {mes_iso}, 1) ELSE NULL END
         ELSE NULL
     END
     """.strip()
@@ -123,6 +132,9 @@ def _sql_limpar_timestamp(col_q: str, com_fuso: bool = False) -> str:
         WHEN {t} ~ '^[0-9]{{2}}/[0-9]{{2}}/[0-9]{{4}}$' THEN
             CASE WHEN {_sql_data_existe(ano_br, mes_br, dia_br)}
                  THEN make_date({ano_br}, {mes_br}, {dia_br})::{tipo_alvo} ELSE NULL END
+        WHEN {t} ~ '^[0-9]{{4}}-[0-9]{{2}}$' THEN
+            CASE WHEN {_sql_data_existe(ano_iso, mes_iso, "1")}
+                 THEN make_date({ano_iso}, {mes_iso}, 1)::{tipo_alvo} ELSE NULL END
         ELSE NULL
     END
     """.strip()

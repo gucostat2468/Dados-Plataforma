@@ -140,3 +140,85 @@ def test_silver_postgres_data_invalida_vai_para_quarentena_contada(tmp_path: Pat
             conn.execute(text("DROP SCHEMA IF EXISTS treino_ecommerce CASCADE"))
             conn.execute(text("DROP SCHEMA IF EXISTS dw_silver_ecommerce CASCADE"))
         engine.dispose()
+
+
+def test_sql_competencia_ano_mes_e_formato_legitimo():
+    """Competencia 'YYYY-MM' (folha/mensalidade) nao e data invalida.
+
+    Na rodada do treino_rh, folha_pagamento foi inteira para a
+    quarentena (27.262 -> 0) porque a limpeza so aceitava data com
+    dia. Competencia vira o primeiro dia do mes, como na esteira de
+    arquivos; mes fora de 1-12 continua invalido e contado.
+    """
+    sql = _sql_limpar_data('"competencia"')
+    assert "'^[0-9]{4}-[0-9]{2}$'" in sql
+    assert "make_date(SUBSTRING" in sql and ", 1)" in sql
+    sql_ts = _sql_limpar_timestamp('"competencia"')
+    assert "'^[0-9]{4}-[0-9]{2}$'" in sql_ts
+
+
+@pytest.mark.skipif(
+    not os.getenv("PG_TESTE_URL"),
+    reason="sem PostgreSQL de teste (defina PG_TESTE_URL para provar no banco real)",
+)
+def test_silver_postgres_competencia_publica_e_mes_impossivel_quarentena(tmp_path: Path):
+    from sqlalchemy import create_engine, text
+
+    info = InfoTabela(
+        schema="treino_rh",
+        nome="folha_pagamento",
+        linhas_estimadas=5,
+        tamanho_mb=0.1,
+        colunas=[
+            InfoColuna("folha_id", "bigint", False, eh_pk=True),
+            InfoColuna("competencia", "text", True),
+            InfoColuna("salario_liquido", "numeric", True),
+        ],
+    )
+    regra = {
+        "chave": "folha_id",
+        "coluna_desempate": "folha_id",
+        "obrigatorias": ["folha_id"],
+        "positivas": ["salario_liquido"],
+        "colunas": {"competencia": {"semantica": "data_hora"}},
+    }
+    engine = create_engine(os.environ["PG_TESTE_URL"])
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("DROP SCHEMA IF EXISTS treino_rh CASCADE"))
+            conn.execute(text("DROP SCHEMA IF EXISTS dw_silver_rh CASCADE"))
+            conn.execute(text("CREATE SCHEMA treino_rh"))
+            conn.execute(text(
+                "CREATE TABLE treino_rh.folha_pagamento "
+                "(folha_id bigint, competencia text, salario_liquido numeric)"
+            ))
+            conn.execute(text(
+                "INSERT INTO treino_rh.folha_pagamento VALUES "
+                "(1, '2025-01', 1000), (2, '2025-12', 1100), "
+                "(3, '2026-02-30', 1200), (4, '2025-13', 1300), "
+                "(5, NULL, 1400)"
+            ))
+        cfg = {
+            "schema_origem": "treino_rh",
+            "schema_silver": "dw_silver_rh",
+            "_linhas_snapshot": {"folha_pagamento": 5},
+            "regras_tabelas": {"folha_pagamento": regra},
+        }
+        res = executar_silver_tabela(engine, "treino_rh", info, cfg, tmp_path)
+        # competencias validas publicam no dia 1; 30/02 e mes 13 quarentenam
+        assert res["linhas_silver"] == 3
+        assert res["linhas_data_invalida"] == 2
+        assert res["linhas_quarentena"] == 2
+        with engine.connect() as conn:
+            silver = conn.execute(text(
+                "SELECT folha_id, competencia FROM dw_silver_rh.folha_pagamento "
+                "ORDER BY folha_id"
+            )).all()
+        assert [(l[0], str(l[1]) if l[1] else None) for l in silver] == [
+            (1, "2025-01-01"), (2, "2025-12-01"), (5, None),
+        ]
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text("DROP SCHEMA IF EXISTS treino_rh CASCADE"))
+            conn.execute(text("DROP SCHEMA IF EXISTS dw_silver_rh CASCADE"))
+        engine.dispose()
