@@ -30,7 +30,11 @@ from motor.exportador_parquet import (
     publicar_parquets_atomico,
     salvar_controle_e_manifesto,
 )
-from motor.gold_sql import construir_gold_staging, publicar_silver_gold_atomico
+from motor.gold_sql import (
+    conferir_modelo_publicado,
+    construir_gold_staging,
+    publicar_silver_gold_atomico,
+)
 from motor.governanca_sql import gerar_relatorio_governanca
 from motor.painel_sql import publicar_painel_sql
 from motor.relatorio_analitico_sql import (
@@ -103,6 +107,26 @@ def limpar_staging_orfao(destino, schema_silver: str, schema_gold: str) -> list[
                     + str(nome).replace('"', '""') + '" CASCADE')
                 removidos.append(nome)
     return removidos
+
+
+def gerar_dicionario_dax_sql(nome_banco: str, gold_info: dict, pasta: Path) -> dict:
+    """Dicionário DAX da esteira SQL, na mesma pasta do HTML do modelo.
+
+    O HTML promete `<banco>_dicionario_dax.md` e `<banco>_medidas.dax`
+    ao lado dele; antes montar_catalogo_sql só era chamado por um
+    diagrama morto e os arquivos nunca existiam. O catálogo nasce do
+    gold_info publicado e validar_catalogo é trava: referência a
+    coluna inexistente barra a rodada antes de publicar.
+    """
+    from motor_lake.dicionario_dax import (
+        escrever_dicionario,
+        montar_catalogo_sql,
+    )
+
+    catalogo = montar_catalogo_sql(nome_banco, gold_info)
+    modelo = {t: list(m.get("colunas") or [])
+              for t, m in (gold_info.get("tabelas") or {}).items()}
+    return escrever_dicionario(catalogo, pasta, nome_banco, modelo=modelo)
 
 
 def _gravar_status_snapshot(pasta: Path, run_id: str, estado: str, erro: Exception | None = None) -> None:
@@ -249,6 +273,14 @@ def main() -> None:
                   f"{detalhe_data}".replace(",", "."))
 
         gold_info = construir_gold_staging(destino, infos, cfg_exec)
+        # Trava HTML = publicado = DAX = FKs reais: divergência entre o
+        # banco staging, o gold_info do guia e o catálogo DAX barra a
+        # publicação nomeando o problema, em vez de entregar guia errado.
+        divergencias_modelo = conferir_modelo_publicado(destino, gold_info)
+        if divergencias_modelo:
+            raise RuntimeError(
+                "Conferencia do modelo publicado reprovada: "
+                + "; ".join(divergencias_modelo[:10]))
         reconciliacao = auditar_sql_silver_vs_gold(destino, schema_silver_stg, gold_info["schema_staging"], gold_info)
         if not reconciliacao["aprovado"]:
             raise RuntimeError(f"Reconciliacao SQL reprovada: {[c for c in reconciliacao['checagens'] if not c['ok']]}")
@@ -269,6 +301,9 @@ def main() -> None:
         if not reconciliacao["aprovado"]:
             raise RuntimeError(f"Reconciliacao Parquet reprovada: {[c for c in reconciliacao['checagens'] if not c['ok']]}")
 
+        # DAX na mesma pasta onde o HTML do modelo promete os arquivos
+        # (report_tmp publica atomicamente junto com os relatórios)
+        dax_paths = gerar_dicionario_dax_sql(args.banco, gold_info, report_tmp)
         limite_amostra = int(cfg_banco.get("limite_amostra_relatorio", 20_000))
         relatorios_negocio, definicoes_relatorios = construir_relatorios_negocio(
             destino, cfg_exec, gold_info,
@@ -356,6 +391,7 @@ def main() -> None:
         print(f"   Excel governanca/rastreabilidade: {governanca['xlsx'].name} em {report_dir}")
         modelo_html = f"{args.banco}_{'guia_modelagem' if gold_info.get('modelo_analitico') == 'relacional' else 'star_schema'}.html"
         print(f"   Modelagem: {modelo_html}; Dicionario: {dic_paths['html'].name}")
+        print(f"   DAX: {dax_paths['md'].name} e {dax_paths['dax'].name} em {report_dir}")
         print(f"   Painel web: {painel_sql}; indice geral: {indice_paineis}")
         print(f"   Manifesto: {arqs_ctrl['manifesto']}; Auditoria: {arqs_ctrl['reconciliacao']}")
     except Exception as erro:

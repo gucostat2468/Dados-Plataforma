@@ -49,6 +49,65 @@ def _metadados_tabela(regra: dict, colunas_gold: list[str]) -> dict:
     }
 
 
+_AGREGACOES = {"soma", "media", "minimo", "maximo", "distintos",
+               "contagem", "unico", "semi_aditiva"}
+_TOKENS_MEDIA = {"nota", "nps", "csat", "satisfacao", "media", "preco",
+                 "taxa", "pct", "percentual", "idade", "avaliacao",
+                 "score", "rating", "price", "rate"}
+_TOKENS_SNAPSHOT = {"estoque", "saldo"}
+
+
+def _medidas_publicadas(regra: dict, colunas_gold: list[str]) -> dict:
+    """Medidas declaradas (uso_analitico=medida) que foram publicadas,
+    com a agregação que o DAX oficial deve usar.
+
+    `agregacao` declarada na coluna vence; percentual e nome de média
+    (nota/preço/taxa) viram média — nunca soma oficial; estoque/saldo
+    são snapshot semi-aditivo (somar no tempo erra em silêncio).
+    """
+    metadados = metadados_colunas_normalizados(regra)
+    medidas = {}
+    for nome in colunas_gold:
+        meta = metadados.get(normalizar_nome(nome), {})
+        if str(meta.get("uso_analitico", "")).strip().lower() != "medida":
+            continue
+        agg = str(meta.get("agregacao", "")).strip().lower()
+        if agg not in _AGREGACOES:
+            tokens = set(normalizar_nome(nome).split("_"))
+            if tokens & _TOKENS_SNAPSHOT:
+                agg = "semi_aditiva"
+            elif str(meta.get("semantica", "")).strip().lower() == "percentual" \
+                    or tokens & _TOKENS_MEDIA:
+                agg = "media"
+            else:
+                agg = "soma"
+        medidas[nome] = agg
+    return medidas
+
+
+def _enriquecer_relacoes(relacionamentos: list[dict]) -> list[dict]:
+    """Cardinalidade/direção/ativa por relação, para o guia do Power BI.
+
+    No Power BI só UMA relação entre o mesmo par de tabelas fica ativa;
+    role-playing (vendedor/gerente para a mesma dimensão) entra com a
+    segunda em diante INATIVA, ativada na medida com USERELATIONSHIP —
+    sem isso o guia mandava ativar tudo e o Power BI recusava/ambiguava.
+    """
+    pares_ativos: set[tuple[str, str]] = set()
+    for rel in relacionamentos:
+        rel.setdefault("cardinalidade", "muitos_para_um")
+        rel.setdefault("direcao_filtro", "unica_dimensao_para_fato")
+        par = (rel.get("fato"), rel.get("dim"))
+        if "ativa" not in rel:
+            rel["ativa"] = par not in pares_ativos
+        if rel["ativa"]:
+            pares_ativos.add(par)
+        rel.setdefault("colunas_fato", [rel.get("coluna_fato")])
+        rel.setdefault("colunas_dim", [rel.get("coluna_dim")])
+        rel.setdefault("papel", rel.get("coluna_origem") or rel.get("coluna_fato"))
+    return relacionamentos
+
+
 def construir_gold_staging(
     engine: Engine,
     infos: list[InfoTabela],
@@ -225,7 +284,20 @@ def construir_gold_staging(
             snow_rels = [r for r in _rels(t_norm, nomes_dim)
                          if r["tabela_destino"] != t_norm
                          and f"dim_{r['tabela_destino']}" in tabelas_criadas
-                         and r["coluna_origem"] in {c["column_name"] for c in cols_gold}]
+                         and r["coluna_origem"] in {c["column_name"] for c in cols_gold}
+                         and r["coluna_destino"] in tabelas_criadas[
+                             f"dim_{r['tabela_destino']}"]["colunas"]]
+            for r in _rels(t_norm, nomes_dim):
+                if r["tabela_destino"] != t_norm \
+                        and r["coluna_origem"] not in {c["column_name"] for c in cols_gold} \
+                        and r["coluna_origem"] in {c["column_name"] for c in cols}:
+                    relacionamentos_nao_publicados.append({
+                        "fato": dim_nome, "coluna_fato": r["coluna_origem"],
+                        "dim": f"dim_{r['tabela_destino']}",
+                        "coluna_dim": r["coluna_destino"],
+                        "motivo": "coluna de ligacao cortada da Gold por "
+                                  "classificacao/LGPD; relacao nao publicada",
+                    })
             contagem_destino: dict[str, int] = {}
             for r in snow_rels:
                 contagem_destino[r["tabela_destino"]] = contagem_destino.get(r["tabela_destino"], 0) + 1
@@ -326,6 +398,7 @@ def construir_gold_staging(
                     "chave_dimensao": snow["coluna_destino"],
                     "chaves_sem_correspondencia": nao_correspondidas,
                     "chaves_nulas": nulas_origem, "tipo_relacao": "dimensao_dimensao",
+                    "constraint": fk_name,
                 })
 
             # Dicionário de dados vivo no PostgreSQL
@@ -354,6 +427,9 @@ def construir_gold_staging(
                 "pk": sk_col,
                 "chave_negocio": [pk_neg],
                 "colunas": [sk_col] + cols_saida,
+                "tipos": {sk_col: "bigint", **{
+                    saida: c["data_type"] for c, saida in zip(cols_gold, cols_saida)}},
+                "medidas": _medidas_publicadas(regra, cols_saida),
                 "origem": f"{schema_sil}.{t_norm}",
             }
 
@@ -439,6 +515,15 @@ def construir_gold_staging(
                 "descricao": "Calendario continuo gerado para analise temporal; a data -1 representa data nao informada.",
                 "regra_negocio": "Uma linha por dia entre as datas observadas nos fatos.",
                 "metadados_colunas": {},
+                "tipos": {"sk_tempo": "integer", "data": "date", "ano": "integer",
+                          "semestre": "integer", "trimestre": "integer",
+                          "mes": "integer", "nome_mes": "text",
+                          "ano_mes": "text", "ano_mes_numero": "integer",
+                          "dia": "integer", "dia_semana_num": "integer",
+                          "dia_semana_numero": "integer",
+                          "nome_dia_semana": "text", "fim_de_semana": "boolean",
+                          "status_data": "text"},
+                "medidas": {},
             }
 
         # 3. Criar Tabelas Fato (FATO_*) com JOIN nas dimensões -> SKs (COALESCE(..., -1)) + FOREIGN KEYs reais
@@ -475,7 +560,9 @@ def construir_gold_staging(
             # entra em relacionamentos_nao_publicados para revisao humana.
             fato_rels = [r for r in _rels(t_norm, nomes_dim)
                          if f"dim_{r['tabela_destino']}" in tabelas_criadas
-                         and r["coluna_origem"] in {c["column_name"] for c in cols_gold}]
+                         and r["coluna_origem"] in {c["column_name"] for c in cols_gold}
+                         and r["coluna_destino"] in tabelas_criadas[
+                             f"dim_{r['tabela_destino']}"]["colunas"]]
             contagem_destino_f: dict[str, int] = {}
             for r in fato_rels:
                 contagem_destino_f[r["tabela_destino"]] = contagem_destino_f.get(r["tabela_destino"], 0) + 1
@@ -556,7 +643,8 @@ def construir_gold_staging(
                     "coluna_origem": coluna_origem,
                     "chave_dimensao": chave_dimensao,
                     "chaves_sem_correspondencia": nao_correspondidas,
-                    "chaves_nulas": nulas_origem,
+                    "chaves_nulas": nulas_origem, "constraint": fk_name,
+                    "tipo_relacao": "fato_dimensao",
                 })
 
             desc_fato = str(regra.get("descricao", "")).strip().replace("'", "''")
@@ -589,7 +677,8 @@ def construir_gold_staging(
                     f"COMMENT ON COLUMN {fato_fqn}.{quote_ident(alvo)} IS '{desc_c}'"
                 ))
 
-            cols_f_atu = [r["column_name"] for r in _colunas_silver(conn, schema_stg, fato_nome)]
+            _cols_f_dict = _colunas_silver(conn, schema_stg, fato_nome)
+            cols_f_atu = [r["column_name"] for r in _cols_f_dict]
             linhas_f = int(conn.execute(text(f"SELECT COUNT(*) FROM {fato_fqn}")).scalar() or 0)
             tabelas_criadas[fato_nome] = {
                 **_metadados_tabela(regra, cols_f_atu),
@@ -598,6 +687,8 @@ def construir_gold_staging(
                 "pk": "sk_id",
                 "colunas": cols_f_atu,
                 "coluna_data": dcol,
+                "tipos": {r["column_name"]: r["data_type"] for r in _cols_f_dict},
+                "medidas": _medidas_publicadas(regra, cols_f_atu),
                 "origem": f"{schema_sil}.{t_norm}",
                 # Nome publicado da chave: negocio_* quando a coluna virou
                 # sk_*; o unpack de metadados nao pode sobrescrever isto
@@ -616,6 +707,23 @@ def construir_gold_staging(
                     "coluna_dim": r["coluna_destino"],
                     "motivo": "fato_fato: chave degenerada no fato filho; nao ligar fato em fato no Power BI",
                 })
+            # relação declarada cuja coluna foi cortada da Gold (LGPD)
+            # não some em silêncio: fica registrada com o motivo
+            for r in _rels(t_norm, nomes_dim):
+                destino_cortado = (
+                    f"dim_{r['tabela_destino']}" in tabelas_criadas
+                    and r["coluna_destino"] not in tabelas_criadas[
+                        f"dim_{r['tabela_destino']}"]["colunas"])
+                if (r["coluna_origem"] not in {c["column_name"] for c in cols_gold}
+                        and r["coluna_origem"] in {c["column_name"] for c in cols}) \
+                        or destino_cortado:
+                    relacionamentos_nao_publicados.append({
+                        "fato": fato_nome, "coluna_fato": r["coluna_origem"],
+                        "dim": f"dim_{r['tabela_destino']}",
+                        "coluna_dim": r["coluna_destino"],
+                        "motivo": "coluna de ligacao cortada da Gold por "
+                                  "classificacao/LGPD; relacao nao publicada",
+                    })
             for c in cols_gold:
                 cn = c["column_name"]
                 if cn not in rel_por_coluna and cn in mapa_dim_pk:
@@ -631,27 +739,72 @@ def construir_gold_staging(
         "schema_staging": schema_stg,
         "schema_gold": schema_gold,
         "tabelas": tabelas_criadas,
-        "relacionamentos": relacionamentos,
+        "relacionamentos": _enriquecer_relacoes(relacionamentos),
         "relacionamentos_nao_publicados": relacionamentos_nao_publicados,
     }
+
+
+def _nome_constraint(prefixo: str, tabela: str, colunas: list[str]) -> str:
+    import hashlib
+
+    base = f"{prefixo}_{tabela}_{'_'.join(colunas)}"
+    if len(base) <= 63:
+        return base
+    return base[:54] + "_" + hashlib.sha1(base.encode()).hexdigest()[:8]
+
+
+def _violacoes_unicidade(conn, schema: str, tabela: str,
+                         colunas: list[str]) -> tuple[int, int]:
+    """(linhas com nulo na chave, linhas duplicadas além da primeira)."""
+    fqn = f"{quote_ident(schema)}.{quote_ident(tabela)}"
+    cols_sql = ", ".join(quote_ident(c) for c in colunas)
+    nulos = int(conn.execute(text(
+        f"SELECT COUNT(*) FROM {fqn} WHERE "
+        + " OR ".join(f"{quote_ident(c)} IS NULL" for c in colunas)
+    )).scalar() or 0)
+    duplicadas = int(conn.execute(text(
+        f"SELECT COALESCE(SUM(n - 1), 0) FROM ("
+        f"SELECT COUNT(*) AS n FROM {fqn} "
+        f"WHERE " + " AND ".join(f"{quote_ident(c)} IS NOT NULL" for c in colunas)
+        + f" GROUP BY {cols_sql} HAVING COUNT(*) > 1) d"
+    )).scalar() or 0)
+    return nulos, duplicadas
 
 
 def _construir_gold_relacional(
     engine: Engine, infos: list[InfoTabela], schema_sil: str, schema_gold: str, schema_stg: str,
     motivo_modelagem: str, relacoes_configuradas: list[dict], regras_tab: dict,
 ) -> dict:
-    """Copia as tabelas Silver limpas sem inventar fatos/dimensoes para esquemas operacionais."""
+    """Gold relacional com PK/FK/UNIQUE/índice REAIS, sem inventar fato/dim.
+
+    Antes era CREATE TABLE AS SELECT puro: conectar o Power BI não
+    trazia relação nenhuma, FK composta achatava em relações de coluna
+    única e relação cortada por LGPD sumia em silêncio. Agora:
+    - PK/UNIQUE da origem são recriadas quando as colunas foram
+      publicadas e os dados respeitam (senão ficam registradas com o
+      motivo e a contagem, nunca somem nem derrubam a rodada);
+    - FK (inclusive composta, role-playing e auto-relacionamento) vira
+      constraint real quando o lado destino é único e não há órfã;
+      órfã/destino não único ficam contados e nomeados no guia;
+    - cardinalidade, direção de filtro, ativa/inativa e órfãs são
+      calculados por relação a partir dos dados publicados.
+    """
     tabelas: dict[str, dict] = {}
     relacionamentos: list[dict] = []
+    nao_publicados: list[dict] = []
+    constraints_nao_publicadas: list[dict] = []
+    colunas_silver: dict[str, list[str]] = {}
     with engine.begin() as conn:
         conn.execute(text(f"DROP SCHEMA IF EXISTS {quote_ident(schema_stg)} CASCADE"))
         conn.execute(text(f"CREATE SCHEMA {quote_ident(schema_stg)}"))
         for info in infos:
             nome = normalizar_nome(info.nome)
-            cols = _colunas_silver(conn, schema_sil, nome)
+            cols_todas = _colunas_silver(conn, schema_sil, nome)
+            colunas_silver[nome] = [c["column_name"] for c in cols_todas]
             regra = regras_tab.get(info.nome, {})
             metadados_col = metadados_colunas_normalizados(regra)
-            cols = [c for c in cols if not _coluna_excluida_da_gold(c["column_name"], metadados_col)]
+            cols = [c for c in cols_todas
+                    if not _coluna_excluida_da_gold(c["column_name"], metadados_col)]
             if not cols:
                 raise ValueError(
                     f"Tabela relacional {info.nome} nao possui coluna publicavel na Gold; revise a classificacao."
@@ -675,55 +828,382 @@ def _construir_gold_relacional(
                     conn.execute(text(
                         f"COMMENT ON COLUMN {quote_ident(schema_stg)}.{nome_sql}.{quote_ident(coluna['column_name'])} IS '{desc_col}'"
                     ))
+            publicadas = [c["column_name"] for c in cols]
             tabelas[nome] = {
                 "tipo": "TABELA", "linhas": count,
-                "pk": [normalizar_nome(pk) for pk in info.pks],
-                "chave_negocio": [normalizar_nome(x) for x in (
-                    [regra.get("chave")] if isinstance(regra.get("chave"), str)
-                    else regra.get("chave") or info.pks
-                )],
-                "colunas": [c["column_name"] for c in cols],
+                "pk": [], "pk_origem": [normalizar_nome(pk) for pk in info.pks],
+                "uniques": [],
+                "chave_negocio": [c for c in (
+                    [normalizar_nome(regra.get("chave"))]
+                    if isinstance(regra.get("chave"), str)
+                    else [normalizar_nome(x) for x in (regra.get("chave") or info.pks)]
+                ) if c in publicadas],
+                "colunas": publicadas,
+                "tipos": {c["column_name"]: c["data_type"] for c in cols},
+                "medidas": _medidas_publicadas(regra, publicadas),
                 "origem": f"{schema_sil}.{nome}",
-                **_metadados_tabela(regra, [c["column_name"] for c in cols]),
+                **_metadados_tabela(regra, publicadas),
             }
+            # _metadados_tabela traz chave_negocio sem filtrar publicação
+            tabelas[nome]["chave_negocio"] = [
+                c for c in tabelas[nome]["chave_negocio"] if c in publicadas]
+
+        def registrar_constraint(tabela, tipo, colunas, motivo):
+            item = {"tabela": tabela, "tipo": tipo, "colunas": list(colunas),
+                    "motivo": motivo}
+            constraints_nao_publicadas.append(item)
+            tabelas[tabela].setdefault(
+                "constraints_nao_publicadas", []).append(item)
+
+        # PK e UNIQUE reais (quando publicadas e respeitadas pelos dados)
+        for info in infos:
+            nome = normalizar_nome(info.nome)
+            if nome not in tabelas:
+                continue
+            publicadas = tabelas[nome]["colunas"]
+            fqn = f"{quote_ident(schema_stg)}.{quote_ident(nome)}"
+            pk = [normalizar_nome(c) for c in info.pks]
+            if pk:
+                if not all(c in publicadas for c in pk):
+                    registrar_constraint(
+                        nome, "PRIMARY KEY", pk,
+                        "coluna da PK cortada da Gold por classificacao/LGPD")
+                else:
+                    nulos, duplicadas = _violacoes_unicidade(
+                        conn, schema_stg, nome, pk)
+                    if nulos or duplicadas:
+                        registrar_constraint(
+                            nome, "PRIMARY KEY", pk,
+                            f"dados publicados violam a PK: {nulos} linha(s) "
+                            f"com nulo e {duplicadas} duplicada(s)")
+                    else:
+                        conn.execute(text(
+                            f"ALTER TABLE {fqn} ADD CONSTRAINT "
+                            f"{quote_ident(_nome_constraint('pk', nome, pk))} "
+                            f"PRIMARY KEY ({', '.join(quote_ident(c) for c in pk)})"))
+                        tabelas[nome]["pk"] = pk
+            for unique in info.uniques or []:
+                ucols = [normalizar_nome(c) for c in unique]
+                if not ucols or ucols == tabelas[nome]["pk"]:
+                    continue
+                if not all(c in publicadas for c in ucols):
+                    registrar_constraint(
+                        nome, "UNIQUE", ucols,
+                        "coluna do UNIQUE cortada da Gold por classificacao/LGPD")
+                    continue
+                nulos, duplicadas = _violacoes_unicidade(
+                    conn, schema_stg, nome, ucols)
+                if duplicadas:
+                    registrar_constraint(
+                        nome, "UNIQUE", ucols,
+                        f"dados publicados violam o UNIQUE: {duplicadas} "
+                        "linha(s) duplicada(s)")
+                    continue
+                conn.execute(text(
+                    f"ALTER TABLE {fqn} ADD CONSTRAINT "
+                    f"{quote_ident(_nome_constraint('uq', nome, ucols))} "
+                    f"UNIQUE ({', '.join(quote_ident(c) for c in ucols)})"))
+                tabelas[nome]["uniques"].append(ucols)
+
+        # Relações: FKs reais da origem (agrupadas pela constraint, sem
+        # achatar composta) + relacionamentos declarados na config
+        # (coluna única ou colunas_origem/colunas_destino para composta)
+        relacoes_brutas: list[dict] = []
         for info in infos:
             origem = normalizar_nome(info.nome)
-            if origem not in tabelas:
+            grupos: dict[tuple, dict] = {}
+            for fk in sorted(info.fks, key=lambda f: f.get("posicao", 0)):
+                destino = normalizar_nome(fk.get("tabela_destino") or "")
+                chave = (fk.get("constraint") or
+                         f"{origem}->{destino}:{fk.get('coluna_origem')}")
+                grupo = grupos.setdefault(chave, {
+                    "origem": origem, "destino": destino,
+                    "colunas_origem": [], "colunas_destino": [],
+                    "constraint_origem": fk.get("constraint") or "",
+                    "declarada": False})
+                grupo["colunas_origem"].append(
+                    normalizar_nome(fk.get("coluna_origem", "")))
+                grupo["colunas_destino"].append(
+                    normalizar_nome(fk.get("coluna_destino", "")))
+            relacoes_brutas.extend(grupos.values())
+        for rel in relacoes_configuradas or []:
+            cols_o = rel.get("colunas_origem") or [rel.get("coluna_origem", "")]
+            cols_d = rel.get("colunas_destino") or [rel.get("coluna_destino", "")]
+            relacoes_brutas.append({
+                "origem": normalizar_nome(rel.get("tabela_origem", "")),
+                "destino": normalizar_nome(rel.get("tabela_destino", "")),
+                "colunas_origem": [normalizar_nome(c) for c in cols_o],
+                "colunas_destino": [normalizar_nome(c) for c in cols_d],
+                "constraint_origem": str(rel.get("nome") or ""),
+                "papel": str(rel.get("papel") or ""),
+                "declarada": True})
+
+        vistas: set[tuple] = set()
+        for rel in relacoes_brutas:
+            origem, destino = rel["origem"], rel["destino"]
+            cols_o, cols_d = rel["colunas_origem"], rel["colunas_destino"]
+            chave_vista = (origem, tuple(cols_o), destino, tuple(cols_d))
+            if chave_vista in vistas:
                 continue
-            for fk in info.fks:
-                destino_raw = fk.get("tabela_destino")
-                destino = normalizar_nome(destino_raw) if destino_raw else ""
-                col_origem = normalizar_nome(fk.get("coluna_origem", ""))
-                col_destino = normalizar_nome(fk.get("coluna_destino", ""))
-                if (destino not in tabelas or col_origem not in tabelas[origem]["colunas"]
-                        or col_destino not in tabelas[destino]["colunas"]):
-                    continue
-                relacionamentos.append({
-                    "fato": origem, "coluna_fato": col_origem,
-                    "dim": destino, "coluna_dim": col_destino, "orfaos": None,
-                })
-        for rel in relacoes_configuradas:
-            origem = normalizar_nome(rel.get("tabela_origem", ""))
-            destino = normalizar_nome(rel.get("tabela_destino", ""))
-            col_origem = normalizar_nome(rel.get("coluna_origem", ""))
-            col_destino = normalizar_nome(rel.get("coluna_destino", ""))
-            if (origem not in tabelas or destino not in tabelas
-                    or col_origem not in tabelas[origem]["colunas"]
-                    or col_destino not in tabelas[destino]["colunas"]):
-                raise ValueError(
-                    f"Relacionamento configurado invalido ou fora das tabelas Gold: "
-                    f"{origem}.{col_origem} -> {destino}.{col_destino}."
-                )
-            item = {"fato": origem, "coluna_fato": col_origem,
-                    "dim": destino, "coluna_dim": col_destino, "orfaos": None}
-            if item not in relacionamentos:
-                relacionamentos.append(item)
+            vistas.add(chave_vista)
+            base = {"fato": origem, "coluna_fato": cols_o[0] if cols_o else "",
+                    "colunas_fato": cols_o, "dim": destino,
+                    "coluna_dim": cols_d[0] if cols_d else "",
+                    "colunas_dim": cols_d,
+                    "papel": rel.get("papel") or "_".join(cols_o),
+                    "constraint_origem": rel.get("constraint_origem") or "",
+                    "tipo_relacao": "relacional"}
+            if origem not in tabelas or destino not in tabelas:
+                if rel["declarada"]:
+                    raise ValueError(
+                        "Relacionamento configurado fora das tabelas "
+                        f"selecionadas: {origem} -> {destino}.")
+                nao_publicados.append({**base, "motivo":
+                    "tabela destino fora do escopo selecionado; "
+                    "relacao nao publicada"})
+                continue
+            cortadas = ([c for c in cols_o
+                         if c not in tabelas[origem]["colunas"]]
+                        + [c for c in cols_d
+                           if c not in tabelas[destino]["colunas"]])
+            if cortadas or len(cols_o) != len(cols_d) or not cols_o:
+                inexistentes = (
+                    [c for c in cols_o if c not in colunas_silver.get(origem, [])]
+                    + [c for c in cols_d
+                       if c not in colunas_silver.get(destino, [])])
+                if rel["declarada"] and (inexistentes
+                                         or len(cols_o) != len(cols_d)
+                                         or not cols_o):
+                    raise ValueError(
+                        "Relacionamento configurado invalido: "
+                        f"{origem}.{cols_o} -> {destino}.{cols_d}.")
+                nao_publicados.append({**base, "motivo":
+                    "coluna de ligacao cortada da Gold por "
+                    "classificacao/LGPD (" + ", ".join(cortadas)
+                    + "); relacao nao publicada"})
+                continue
+
+            fqn_o = f"{quote_ident(schema_stg)}.{quote_ident(origem)}"
+            fqn_d = f"{quote_ident(schema_stg)}.{quote_ident(destino)}"
+            # órfãs e nulas contadas nos dados publicados
+            juncao = " AND ".join(
+                f"d.{quote_ident(cd)}::text = o.{quote_ident(co)}::text"
+                for co, cd in zip(cols_o, cols_d))
+            orfaos = int(conn.execute(text(
+                f"SELECT COUNT(*) FROM {fqn_o} o WHERE "
+                + " AND ".join(f"o.{quote_ident(c)} IS NOT NULL" for c in cols_o)
+                + f" AND NOT EXISTS (SELECT 1 FROM {fqn_d} d WHERE {juncao})"
+            )).scalar() or 0)
+            nulas = int(conn.execute(text(
+                f"SELECT COUNT(*) FROM {fqn_o} WHERE "
+                + " OR ".join(f"{quote_ident(c)} IS NULL" for c in cols_o)
+            )).scalar() or 0)
+
+            def lado_unico(tabela, colunas):
+                # cardinalidade é estrutural (PK/UNIQUE declarado):
+                # valor distinto por coincidência na amostra de hoje
+                # não faz a relação virar um-para-um no Power BI
+                meta = tabelas[tabela]
+                return colunas == meta["pk"] or colunas in meta["uniques"]
+
+            destino_unico = lado_unico(destino, cols_d)
+            origem_unico = lado_unico(origem, cols_o)
+            if not destino_unico:
+                # FK real ainda é viável se os dados provam unicidade:
+                # cria-se o UNIQUE no destino e ele passa a ser o lado 1
+                nulos_u, dup_u = _violacoes_unicidade(
+                    conn, schema_stg, destino, cols_d)
+                destino_unico = not nulos_u and not dup_u
+            if destino_unico and origem_unico:
+                cardinalidade = "um_para_um"
+                direcao = "unica_destino_para_origem"
+            elif destino_unico:
+                cardinalidade = "muitos_para_um"
+                direcao = "unica_destino_para_origem"
+            elif origem_unico:
+                cardinalidade = "um_para_muitos"
+                direcao = "unica_origem_para_destino"
+            else:
+                cardinalidade = "muitos_para_muitos"
+                direcao = "nenhuma_automatica"
+
+            # FK real: destino único (cria UNIQUE se os dados provam e
+            # ainda não há constraint) e nenhuma órfã
+            constraint = _nome_constraint("fk", origem, cols_o)
+            publicada = False
+            motivo_constraint = ""
+            if destino_unico and not orfaos:
+                if cols_d != tabelas[destino]["pk"] \
+                        and cols_d not in tabelas[destino]["uniques"]:
+                    conn.execute(text(
+                        f"ALTER TABLE {fqn_d} ADD CONSTRAINT "
+                        f"{quote_ident(_nome_constraint('uq', destino, cols_d))} "
+                        f"UNIQUE ({', '.join(quote_ident(c) for c in cols_d)})"))
+                    tabelas[destino]["uniques"].append(cols_d)
+                conn.execute(text(
+                    f"ALTER TABLE {fqn_o} ADD CONSTRAINT {quote_ident(constraint)} "
+                    f"FOREIGN KEY ({', '.join(quote_ident(c) for c in cols_o)}) "
+                    f"REFERENCES {fqn_d} "
+                    f"({', '.join(quote_ident(c) for c in cols_d)})"))
+                publicada = True
+            elif orfaos:
+                motivo_constraint = (
+                    f"{orfaos} linha(s) orfa(s) sem par em {destino}: "
+                    "FK real nao criada ate corrigir a origem")
+            else:
+                motivo_constraint = (
+                    f"lado destino {destino}({', '.join(cols_d)}) nao e "
+                    "unico nos dados publicados: FK real exige chave "
+                    "unica no destino")
+            conn.execute(text(
+                f"CREATE INDEX IF NOT EXISTS "
+                f"{quote_ident(_nome_constraint('idx', origem, cols_o))} "
+                f"ON {fqn_o} ({', '.join(quote_ident(c) for c in cols_o)})"))
+            relacionamentos.append({
+                **base, "orfaos": orfaos, "chaves_sem_correspondencia": orfaos,
+                "chaves_nulas": nulas, "cardinalidade": cardinalidade,
+                "direcao_filtro": direcao, "constraint": constraint,
+                "constraint_publicada": publicada,
+                "motivo_constraint": motivo_constraint,
+                "auto_relacionamento": origem == destino,
+            })
+        # ativa/inativa: uma ativa por par; auto-relacionamento não é
+        # relação direta no Power BI (exige tabela duplicada/ponte)
+        pares_ativos: set[tuple[str, str]] = set()
+        for rel in relacionamentos:
+            par = (rel["fato"], rel["dim"])
+            if rel["auto_relacionamento"]:
+                rel["ativa"] = False
+                rel["motivo_inativa"] = (
+                    "auto-relacionamento: no Power BI exige tabela "
+                    "duplicada ou ponte; a FK real fica no banco")
+            elif par in pares_ativos:
+                rel["ativa"] = False
+                rel["motivo_inativa"] = (
+                    "role-playing: ja existe relacao ativa entre as "
+                    "tabelas; ative esta na medida com USERELATIONSHIP")
+            else:
+                rel["ativa"] = True
+                rel["motivo_inativa"] = ""
+                pares_ativos.add(par)
     return {
         "modelo_analitico": "relacional", "motivo_modelagem": motivo_modelagem,
         "schema_staging": schema_stg,
         "schema_gold": schema_gold, "tabelas": tabelas,
         "relacionamentos": relacionamentos,
+        "relacionamentos_nao_publicados": nao_publicados,
+        "constraints_nao_publicadas": constraints_nao_publicadas,
     }
+
+def conferir_modelo_publicado(engine: Engine, gold_info: dict) -> list[str]:
+    """Trava HTML = publicado = DAX = FKs reais, conferida no banco.
+
+    Compara o schema staging de verdade (tabelas, colunas, PK, FK,
+    UNIQUE, índice) com o gold_info que alimenta HTML/manifesto e
+    valida o catálogo DAX contra as colunas publicadas. Divergência
+    vira lista de problemas nomeados — quem chama barra a publicação
+    em vez de entregar guia que mente sobre o modelo.
+    """
+    schema = gold_info["schema_staging"]
+    tabelas = gold_info.get("tabelas") or {}
+    problemas: list[str] = []
+    with engine.connect() as conn:
+        reais = {}
+        for r in conn.execute(text("""
+                SELECT table_name, column_name FROM information_schema.columns
+                WHERE table_schema = :s ORDER BY table_name, ordinal_position
+                """), {"s": schema}).mappings():
+            reais.setdefault(r["table_name"], []).append(r["column_name"])
+        for nome, meta in tabelas.items():
+            if nome not in reais:
+                problemas.append(f"tabela {nome} no gold_info nao existe no banco")
+            elif reais[nome] != list(meta.get("colunas") or []):
+                problemas.append(
+                    f"colunas de {nome} divergem: banco {reais[nome]} "
+                    f"!= gold_info {list(meta.get('colunas') or [])}")
+        for nome in reais:
+            if nome not in tabelas:
+                problemas.append(f"tabela {nome} no banco fora do gold_info")
+        constraints = {}
+        for r in conn.execute(text("""
+                SELECT c.conname AS nome, c.contype AS tipo,
+                       rel.relname AS tabela, ref.relname AS destino,
+                       (SELECT array_agg(a.attname ORDER BY k.ord)
+                          FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
+                          JOIN pg_attribute a ON a.attrelid = c.conrelid
+                           AND a.attnum = k.attnum) AS colunas,
+                       (SELECT array_agg(a.attname ORDER BY k.ord)
+                          FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, ord)
+                          JOIN pg_attribute a ON a.attrelid = c.confrelid
+                           AND a.attnum = k.attnum) AS colunas_destino
+                FROM pg_constraint c
+                JOIN pg_class rel ON rel.oid = c.conrelid
+                JOIN pg_namespace n ON n.oid = rel.relnamespace
+                LEFT JOIN pg_class ref ON ref.oid = c.confrelid
+                WHERE n.nspname = :s AND c.contype IN ('p', 'f', 'u')
+                """), {"s": schema}).mappings():
+            constraints[r["nome"]] = dict(r)
+        indices = {r[0] for r in conn.execute(text("""
+                SELECT indexname FROM pg_indexes WHERE schemaname = :s
+                """), {"s": schema})}
+    # PK/UNIQUE anunciadas existem de verdade
+    for nome, meta in tabelas.items():
+        pk = meta.get("pk")
+        pk_cols = [pk] if isinstance(pk, str) else list(pk or [])
+        if pk_cols and not any(
+                c["tipo"] == "p" and c["tabela"] == nome
+                and list(c["colunas"] or []) == pk_cols
+                for c in constraints.values()):
+            problemas.append(f"PK anunciada de {nome} {pk_cols} nao existe no banco")
+        for unique in meta.get("uniques") or []:
+            if not any(c["tipo"] in ("u", "p") and c["tabela"] == nome
+                       and list(c["colunas"] or []) == list(unique)
+                       for c in constraints.values()):
+                problemas.append(
+                    f"UNIQUE anunciado de {nome} {list(unique)} nao existe no banco")
+    # toda relação anunciada como FK real existe; toda FK real está anunciada
+    fks_reais = {nome: c for nome, c in constraints.items() if c["tipo"] == "f"}
+    anunciadas = set()
+    for rel in gold_info.get("relacionamentos") or []:
+        if rel.get("constraint_publicada") is False:
+            continue  # relacional sem FK real: motivo registrado no guia
+        nome_fk = rel.get("constraint")
+        if not nome_fk:
+            problemas.append(
+                f"relacao {rel.get('fato')}->{rel.get('dim')} sem nome de FK")
+            continue
+        anunciadas.add(nome_fk)
+        real = fks_reais.get(nome_fk)
+        if real is None:
+            problemas.append(f"FK anunciada {nome_fk} nao existe no banco")
+            continue
+        cols_o = rel.get("colunas_fato") or [rel.get("coluna_fato")]
+        cols_d = rel.get("colunas_dim") or [rel.get("coluna_dim")]
+        if (real["tabela"] != rel.get("fato") or real["destino"] != rel.get("dim")
+                or list(real["colunas"] or []) != list(cols_o)
+                or list(real["colunas_destino"] or []) != list(cols_d)):
+            problemas.append(f"FK {nome_fk} diverge do anunciado: {dict(real)}")
+        idx = _nome_constraint("idx", rel["fato"], list(cols_o))
+        if idx not in indices and idx[:60] not in indices and not any(
+                c["tabela"] == rel["fato"]
+                and list(c["colunas"] or [])[:len(cols_o)] == list(cols_o)
+                for c in constraints.values() if c["tipo"] in ("p", "u")):
+            problemas.append(f"indice da FK {nome_fk} ({idx}) nao existe no banco")
+    for nome_fk in fks_reais:
+        if nome_fk not in anunciadas:
+            problemas.append(f"FK real {nome_fk} fora das relacoes anunciadas")
+    # DAX só referencia o publicado (montar_catalogo_sql já trava;
+    # aqui a trava roda de novo sobre o mesmo gold_info da publicação)
+    from motor_lake.dicionario_dax import montar_catalogo_sql, validar_catalogo
+
+    try:
+        catalogo = montar_catalogo_sql("conferencia", gold_info)
+        problemas.extend(validar_catalogo(
+            catalogo, {t: list(m.get("colunas") or [])
+                       for t, m in tabelas.items()}))
+    except ValueError as erro:
+        problemas.append(str(erro))
+    return problemas
 
 
 def _conferir_schema_destino(conn, schema: str, schema_staging: str) -> None:

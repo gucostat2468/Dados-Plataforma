@@ -387,17 +387,22 @@ def test_rodada5_nomes_dificeis_e_literal():
 def test_rodada5_calendario_sql_outro_nome_e_maiusculas():
     from motor_lake.dicionario_dax import montar_catalogo_sql, validar_catalogo
 
+    # tempo oficial só com sk_tempo publicado e ligado ao calendário
     gold = {"tabelas": {
-                "fato_v": {"tipo": "FATO", "colunas": ["data", "VALOR_TOTAL"],
+                "fato_v": {"tipo": "FATO",
+                           "colunas": ["sk_tempo", "data", "VALOR_TOTAL"],
                            "coluna_data": "data"},
-                "dim_tempo": {"tipo": "CALENDARIO", "colunas": ["data", "ano"]}},
-            "relacionamentos": [{"fato": "fato_v", "dim": "dim_tempo"}]}
+                "dim_tempo": {"tipo": "CALENDARIO",
+                              "colunas": ["sk_tempo", "data", "ano"]}},
+            "relacionamentos": [{"fato": "fato_v", "dim": "dim_tempo",
+                                 "coluna_fato": "sk_tempo",
+                                 "coluna_dim": "sk_tempo"}]}
     cat = montar_catalogo_sql("sql", gold)
     mtd = [m for m in cat["medidas"] if "(MTD)" in m["nome"]]
     assert mtd and all("'dim_tempo'[data]" in m["dax"] for m in mtd)
     assert any(m["nome"].startswith("Total VALOR TOTAL") for m in cat["medidas"])
-    assert validar_catalogo(cat, {"fato_v": ["data", "VALOR_TOTAL"],
-                                  "dim_tempo": ["data", "ano"]}) == []
+    assert validar_catalogo(cat, {"fato_v": ["sk_tempo", "data", "VALOR_TOTAL"],
+                                  "dim_tempo": ["sk_tempo", "data", "ano"]}) == []
 
 
 def test_rodada5_validador_duro_e_render_seguro():

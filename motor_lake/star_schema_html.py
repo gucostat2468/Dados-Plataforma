@@ -77,7 +77,9 @@ def _montar_modelo_gold(contexto):
         if nome == "dim_calendario":
             tipo = "calendario"
         metadados = meta.get("metadados_colunas") or {}
-        medidas = [c for c in meta.get("colunas", [])
+        medidas_agg = {str(c): str(a) for c, a in (meta.get("medidas") or {}).items()
+                       if str(c) in (meta.get("colunas") or [])}
+        medidas = list(medidas_agg) or [c for c in meta.get("colunas", [])
                    if str((metadados.get(c) or {}).get("uso_analitico", "")).lower() == "medida"]
         amostra = amostras.get(nome)
         colunas = []
@@ -99,7 +101,8 @@ def _montar_modelo_gold(contexto):
             linhas = max(linhas - 1, 0)  # sem a linha -1 "Não informado"
         grao = str(meta.get("grao") or "").strip() or " + ".join(meta.get("chave_negocio") or []) or "–"
         tabelas.append({"nome": nome, "tipo": tipo, "linhas": linhas,
-                        "colunas": colunas, "grao": grao, "medidas": medidas})
+                        "colunas": colunas, "grao": grao, "medidas": medidas,
+                        "medidas_agg": medidas_agg})
     relacoes = []
     for r in gold.get("relacionamentos") or []:
         sem_par = int(r.get("chaves_sem_correspondencia") or 0) + int(r.get("chaves_nulas") or 0)
@@ -107,13 +110,18 @@ def _montar_modelo_gold(contexto):
         situacao, pct = _situacao(sem_par, int(fato_meta.get("linhas") or 0))
         relacoes.append({"fato": r["fato"], "dim": r["dim"],
                          "col_fato": r["coluna_fato"], "col_dim": r["coluna_dim"],
+                         "colunas_fato": r.get("colunas_fato") or [r["coluna_fato"]],
+                         "colunas_dim": r.get("colunas_dim") or [r["coluna_dim"]],
+                         "cardinalidade": r.get("cardinalidade") or "muitos_para_um",
+                         "direcao_filtro": r.get("direcao_filtro") or "unica_dimensao_para_fato",
+                         "ativa": r.get("ativa", True),
+                         "papel": r.get("papel") or r.get("coluna_origem") or r["coluna_fato"],
                          "sem_par": sem_par, "pct": pct, "situacao": situacao})
-    from motor_lake.dicionario_dax import montar_catalogo
-    dims, fatos = contexto["dims"], contexto["fatos"]
-    calendario = contexto.get("calendario")
-    catalogo = montar_catalogo(contexto.get("nome", ""), projeto, dims, fatos,
-                               calendario if calendario is not None and len(calendario) else None,
-                               silver=contexto.get("silver"))
+    # Mesmo catálogo dos arquivos _dicionario_dax.md/_medidas.dax:
+    # montar do gold_info publicado (não das amostras do relatório,
+    # que não têm medidas nem calendário e divergiam dos arquivos).
+    from motor_lake.dicionario_dax import montar_catalogo_sql
+    catalogo = montar_catalogo_sql(contexto.get("nome", ""), gold)
     return {"tabelas": tabelas, "relacoes": relacoes, "dax": catalogo,
             "relacoes_nao_publicadas": gold.get("relacionamentos_nao_publicados") or []}
 
@@ -218,43 +226,123 @@ def escrever_star_schema_html(contexto, caminho):
 
 
 def escrever_guia_modelagem_relacional(contexto, caminho):
-    """Gera guia navegavel sem representar tabelas transacionais como fatos/dimensoes."""
+    """Guia relacional fiel ao publicado: schema Gold, tipos, PK/UNIQUE,
+    cardinalidade/direção/ativa/órfãs por relação e DAX do catálogo.
+
+    Antes o guia mostrava a origem Silver, sem schema Gold, sem tipos,
+    sem DAX e sem dizer cardinalidade/direção/órfã de relação nenhuma —
+    julgamento manual total, com relação cortada por LGPD sumindo.
+    """
     gold = contexto.get("_gold_info") or {}
     tabelas = gold.get("tabelas") or {}
     relacoes = gold.get("relacionamentos") or []
+    nao_publicadas = gold.get("relacionamentos_nao_publicados") or []
+    constraints_fora = gold.get("constraints_nao_publicadas") or []
+    schema_gold = str(gold.get("schema_gold") or "dw_gold")
+    nome = contexto["nome"]
+    # DAX do mesmo catálogo dos arquivos ao lado do guia; catálogo
+    # reprovado contra o publicado levanta erro (trava), não vira guia
+    from motor_lake.dicionario_dax import montar_catalogo_sql
+    catalogo = montar_catalogo_sql(nome, gold) if tabelas else None
+
+    def esc(v):
+        return html.escape(str(v))
+
+    rot_card = {"muitos_para_um": "Muitos para um (*:1)",
+                "um_para_um": "Um para um (1:1)",
+                "um_para_muitos": "Um para muitos (1:*)",
+                "muitos_para_muitos": "Muitos para muitos (*:*)"}
+    rot_dir = {"unica_destino_para_origem": "Única (destino filtra origem)",
+               "unica_dimensao_para_fato": "Única (dimensão filtra fato)",
+               "unica_origem_para_destino": "Única (origem filtra destino)",
+               "nenhuma_automatica": "Nenhuma automática (muitos para muitos)"}
     cards = []
-    for nome, meta in tabelas.items():
-        cols = "".join(
-            f"<li><code>{html.escape(str(c))}</code>{' <b>PK</b>' if c in (meta.get('pk') or []) else ''}</li>"
-            for c in meta.get("colunas", [])
-        )
+    for tnome, meta in tabelas.items():
+        pk = meta.get("pk") or []
+        pk = [pk] if isinstance(pk, str) else list(pk)
+        uniques = [list(u) for u in meta.get("uniques") or []]
+        tipos = meta.get("tipos") or {}
+        medidas = meta.get("medidas") or {}
+        linhas_col = []
+        for c in meta.get("colunas", []):
+            selos = []
+            if c in pk:
+                selos.append("<b>PK</b>")
+            if any(c in u for u in uniques):
+                selos.append("<b>UNIQUE</b>")
+            if c in medidas:
+                selos.append(f"medida ({esc(medidas[c])})")
+            linhas_col.append(
+                f"<li><code>{esc(c)}</code> <small>{esc(tipos.get(c, 'tipo não registrado'))}</small>"
+                + (" " + " ".join(selos) if selos else "") + "</li>")
         cards.append(
-            f'<article class="card" data-search="{html.escape((nome + " " + " ".join(meta.get("colunas", []))).lower(), quote=True)}">'
-            f'<h2>{html.escape(nome)} <small>{int(meta.get("linhas", 0)):,} linhas</small></h2>'
-            f'<p>Origem: <code>{html.escape(str(meta.get("origem", "")))}</code></p><ul>{cols}</ul></article>'
+            f'<article class="card" data-search="{html.escape((tnome + " " + " ".join(meta.get("colunas", []))).lower(), quote=True)}">'
+            f'<h2>{esc(tnome)} <small>{int(meta.get("linhas", 0)):,} linhas</small></h2>'
+            f'<p>Gold: <code>{esc(schema_gold)}.{esc(tnome)}</code> · '
+            f'derivada de <code>{esc(meta.get("origem", ""))}</code></p>'
+            + (f'<p>Chave primária publicada: <code>{esc(", ".join(pk))}</code></p>'
+               if pk else '<p><b>Sem PK publicada</b> (ver constraints não publicadas).</p>')
+            + f"<ul>{''.join(linhas_col)}</ul></article>"
         )
     linhas_rel = "".join(
-        "<tr>" + "".join(f"<td><code>{html.escape(str(v))}</code></td>" for v in (
-            r.get("fato"), r.get("coluna_fato"), r.get("dim"), r.get("coluna_dim"))) + "</tr>"
+        "<tr>" + "".join(f"<td>{v}</td>" for v in (
+            f"<code>{esc(r.get('fato'))}[{esc(', '.join(r.get('colunas_fato') or [r.get('coluna_fato') or '']))}]</code>",
+            f"<code>{esc(r.get('dim'))}[{esc(', '.join(r.get('colunas_dim') or [r.get('coluna_dim') or '']))}]</code>",
+            esc(rot_card.get(r.get("cardinalidade"), r.get("cardinalidade") or "—")),
+            esc(rot_dir.get(r.get("direcao_filtro"), r.get("direcao_filtro") or "—")),
+            ("Sim" if r.get("ativa", True) else
+             f"Não — {esc(r.get('motivo_inativa') or 'inativa')}"),
+            esc(r.get("papel") or ""),
+            (f"{int(r.get('orfaos') or 0):,} órfã(s), "
+             f"{int(r.get('chaves_nulas') or 0):,} nula(s)").replace(",", "."),
+            ("FK real no banco: <code>" + esc(r.get("constraint")) + "</code>"
+             if r.get("constraint_publicada")
+             else "Sem FK real: " + esc(r.get("motivo_constraint") or "não criada")),
+        )) + "</tr>"
         for r in relacoes
-    ) or '<tr><td colspan="4">Nenhuma chave estrangeira entre as tabelas selecionadas foi identificada.</td></tr>'
+    ) or '<tr><td colspan="8">Nenhuma relação entre as tabelas selecionadas foi identificada.</td></tr>'
+    secao_fora = ""
+    if nao_publicadas or constraints_fora:
+        itens = "".join(
+            f"<li><code>{esc(r.get('fato'))}.{esc(', '.join(r.get('colunas_fato') or [r.get('coluna_fato') or '']))}</code>"
+            f" → <code>{esc(r.get('dim'))}.{esc(', '.join(r.get('colunas_dim') or [r.get('coluna_dim') or '']))}</code>: "
+            f"{esc(r.get('motivo'))}</li>" for r in nao_publicadas)
+        itens += "".join(
+            f"<li>{esc(c.get('tipo'))} de <code>{esc(c.get('tabela'))}"
+            f"({esc(', '.join(c.get('colunas') or []))})</code>: {esc(c.get('motivo'))}</li>"
+            for c in constraints_fora)
+        secao_fora = (f"<section><h2>Não publicado (registrado, não escondido)</h2>"
+                      f"<ul>{itens}</ul></section>")
+    if catalogo is not None:
+        avisos = "".join(f"<li>{esc(a)}</li>" for a in catalogo.get("avisos") or [])
+        secao_dax = f"""<section><h2>Medidas DAX deste modelo</h2>
+<p>{catalogo['oficiais']} medida(s) oficial(is) geradas só das tabelas/colunas publicadas
+{f"e {catalogo['sugestoes']} sugestão(ões) a confirmar" if catalogo['sugestoes'] else ""},
+nos arquivos <code>{esc(nome)}_dicionario_dax.md</code> e <code>{esc(nome)}_medidas.dax</code>,
+na mesma pasta deste guia. Medida não-aditiva (média, percentual, estoque/saldo) nunca
+ganha soma oficial; sem calendário publicado, nenhuma medida de tempo é oficial.</p>
+{f"<ul>{avisos}</ul>" if avisos else ""}</section>"""
+    else:
+        secao_dax = ("<section><h2>Medidas DAX</h2><p>Sem tabelas Gold "
+                     "publicadas nesta execução: nenhum DAX foi gerado.</p></section>")
     pasta_modelo = html.escape(str(contexto.get("_pasta_modelo") or "02_gold/modelo"))
     pagina = f'''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Guia de modelagem — {html.escape(contexto['nome'])}</title>
-<style>body{{font:16px system-ui;background:#f3f6fa;color:#182536;margin:0}}header{{background:#193b63;color:white;padding:28px max(5vw,20px)}}main{{max-width:1200px;margin:24px auto;padding:0 20px}}section,.card{{background:white;border:1px solid #d9e2ec;border-radius:12px;padding:20px;margin:16px 0}}.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px}}.card{{margin:0}}h1,h2{{margin-top:0}}small{{float:right;color:#53657a;font-weight:500}}code{{background:#edf2f7;padding:2px 5px;border-radius:4px}}li{{margin:6px 0}}table{{border-collapse:collapse;width:100%}}td,th{{text-align:left;padding:10px;border-bottom:1px solid #e1e7ef}}input{{padding:10px;width:min(100%,420px);border:1px solid #aab8c8;border-radius:8px}}.passos{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}}.passos div{{background:#edf4fb;padding:14px;border-radius:8px}}</style></head>
-<body><header><h1>Guia de modelagem de dados</h1><p>{html.escape(contexto['nome'])} · modelo relacional · tabelas da camada Gold</p></header><main>
-<section><h2>Como interpretar</h2><p>Este projeto mantém as entidades e relações do banco. Critério desta execução: {html.escape(str(gold.get('motivo_modelagem') or 'modelo relacional selecionado na configuração'))} Use este guia para decidir a modelagem necessária para cada análise.</p></section>
-<section><h2>Tabelas Gold</h2><label for="filtro">Filtrar tabela ou coluna:</label><br><input id="filtro" type="search" placeholder="Ex.: categoria, unidade, data"></section>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Guia de modelagem — {esc(nome)}</title>
+<style>body{{font:16px system-ui;background:#f3f6fa;color:#182536;margin:0}}header{{background:#193b63;color:white;padding:28px max(5vw,20px)}}main{{max-width:1200px;margin:24px auto;padding:0 20px}}section,.card{{background:white;border:1px solid #d9e2ec;border-radius:12px;padding:20px;margin:16px 0}}.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px}}.card{{margin:0}}h1,h2{{margin-top:0}}small{{color:#53657a}}code{{background:#edf2f7;padding:2px 5px;border-radius:4px}}li{{margin:6px 0}}table{{border-collapse:collapse;width:100%}}td,th{{text-align:left;padding:10px;border-bottom:1px solid #e1e7ef;vertical-align:top}}input{{padding:10px;width:min(100%,420px);border:1px solid #aab8c8;border-radius:8px}}.passos{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}}.passos div{{background:#edf4fb;padding:14px;border-radius:8px}}</style></head>
+<body><header><h1>Guia de modelagem de dados</h1><p>{esc(nome)} · modelo relacional · schema Gold <code>{esc(schema_gold)}</code></p></header><main>
+<section><h2>Como interpretar</h2><p>Este projeto mantém as entidades e relações do banco, com PK/FK/UNIQUE/índices reais no schema Gold quando os dados permitem. Critério desta execução: {esc(gold.get('motivo_modelagem') or 'modelo relacional selecionado na configuração')} Use este guia para decidir a modelagem necessária para cada análise.</p></section>
+<section><h2>Tabelas Gold (schema {esc(schema_gold)})</h2><label for="filtro">Filtrar tabela ou coluna:</label><br><input id="filtro" type="search" placeholder="Ex.: categoria, unidade, data"></section>
 <div class="grid">{''.join(cards)}</div>
-<section><h2>Relações encontradas</h2><p>As ligações abaixo vieram das chaves estrangeiras entre as tabelas selecionadas.</p><table><caption>Relações entre as tabelas</caption><thead><tr><th scope="col">Tabela de origem</th><th scope="col">Coluna</th><th scope="col">Tabela relacionada</th><th scope="col">Chave</th></tr></thead><tbody>{linhas_rel}</tbody></table></section>
-<section><h2>Como levar os dados ao Power BI</h2><p><b>Local dos Parquets publicados:</b> <code id="caminho-modelo">{pasta_modelo}</code> <button id="copiar-caminho" type="button">Copiar caminho</button></p><ol><li>No Power BI Desktop, escolha <b>Obter dados</b> e conecte ao PostgreSQL analítico para selecionar as tabelas do schema Gold; se usar Parquet, importe os arquivos da pasta correspondente a cada tabela acima.</li><li>Carregue as tabelas necessárias para responder às perguntas do relatório. Não precisa carregar tabelas que não serão usadas.</li><li>Na <b>Exibição de modelo</b>, revise as chaves e crie as relações indicadas nesta página. Confirme se a chave do lado relacionado é única antes de escolher cardinalidade 1 para muitos; não force essa cardinalidade se os dados não confirmarem.</li><li>Use a direção de filtro mais simples que atenda às análises. Relações muitos para muitos e filtros bidirecionais precisam de regra explícita para evitar totais ambíguos.</li><li>Crie medidas para os indicadores, confira totais com a planilha executiva e publique o modelo depois das validações.</li></ol></section>
+<section><h2>Relações publicadas</h2><p>Cardinalidade, direção, ativa/inativa e órfãs foram calculados dos dados publicados. FK composta é uma relação só, com todas as colunas; role-playing (duas ligações para a mesma tabela) e auto-relacionamento aparecem distinguíveis pelo papel.</p><table><caption>Relações entre as tabelas</caption><thead><tr><th scope="col">Origem (lado muitos)</th><th scope="col">Destino (lado um)</th><th scope="col">Cardinalidade</th><th scope="col">Direção do filtro</th><th scope="col">Ativa</th><th scope="col">Papel</th><th scope="col">Órfãs/nulas</th><th scope="col">Constraint no banco</th></tr></thead><tbody>{linhas_rel}</tbody></table></section>
+{secao_fora}
+{secao_dax}
+<section><h2>Como levar os dados ao Power BI</h2><p><b>Local dos Parquets publicados:</b> <code id="caminho-modelo">{pasta_modelo}</code> <button id="copiar-caminho" type="button">Copiar caminho</button></p><ol><li>No Power BI Desktop, escolha <b>Obter dados</b> e conecte ao PostgreSQL analítico, schema <code>{esc(schema_gold)}</code> — as FK reais trazem as relações; se usar Parquet, importe os arquivos da pasta correspondente a cada tabela acima e crie as relações da tabela de relações.</li><li>Confira cada relação com a cardinalidade, direção e ativa/inativa da tabela acima. Relação inativa (role-playing) é ativada na medida com <b>USERELATIONSHIP</b>; auto-relacionamento exige tabela duplicada ou ponte.</li><li>Não force muitos-para-um onde o guia diz muitos-para-muitos, nem filtro bidirecional sem regra explícita: total ambíguo nasce aí.</li><li>Crie as medidas do arquivo <code>{esc(nome)}_medidas.dax</code>, confira os totais com a planilha executiva e publique depois das validações.</li></ol></section>
 <section><h2>Quando criar uma camada dimensional</h2><p>Para relatórios recorrentes com eventos mensuráveis (acontecimentos com números) e atributos de contexto estáveis (categoria, unidade, calendário), modele fatos e dimensões explicitamente e documente o grão. Para exploração operacional ou entidades com relações específicas, mantenha o modelo relacional. A decisão depende das perguntas e das regras de negócio; este guia não transforma tabelas em fatos ou dimensões por nome.</p></section>
-<section><h2>Origem e rastreabilidade</h2><p>As tabelas foram derivadas da Silver analítica. A conexão de origem continua somente leitura. Consulte a planilha de governança desta execução para regras, validações e reconciliação.</p></section>
+<section><h2>Origem e rastreabilidade</h2><p>As tabelas Gold foram derivadas da Silver analítica. A conexão de origem continua somente leitura. Consulte a planilha de governança desta execução para regras, validações e reconciliação.</p></section>
 </main><script>const q=document.querySelector('#filtro');q.addEventListener('input',()=>{{const termo=q.value.toLocaleLowerCase('pt-BR');document.querySelectorAll('.card').forEach(c=>c.hidden=!c.dataset.search.includes(termo));}});document.querySelector('#copiar-caminho').addEventListener('click',async()=>{{const b=document.querySelector('#copiar-caminho');try{{await navigator.clipboard.writeText(document.querySelector('#caminho-modelo').textContent);b.textContent='Copiado';}}catch{{b.textContent='Selecione e copie o caminho';}}}});</script></body></html>'''
     Path(caminho).parent.mkdir(parents=True, exist_ok=True)
     Path(caminho).write_text(pagina, encoding="utf-8")
     return caminho
-
 
 MODELO_HTML = r"""<!doctype html>
 <html lang="pt-BR">
@@ -551,9 +639,11 @@ function painelLateral() {
   if (relSel !== null) {
     const r = D.relacoes[relSel];
     lado.innerHTML = `<h2>Relação</h2>
-      <p><b>${esc(r.dim)}[${esc(r.col_dim)}]</b> 1 ──▶ * <b>${esc(r.fato)}[${esc(r.col_fato)}]</b></p>
-      <ul><li><b>Cardinalidade:</b> Muitos para um (*:1): cada linha do fato aponta para UMA linha da dimensão.</li>
-      <li><b>Direção do filtro:</b> Única (a dimensão filtra o fato, a seta).</li>
+      <p><b>${esc(r.dim)}[${esc((r.colunas_dim || [r.col_dim]).join(", "))}]</b> 1 ──▶ * <b>${esc(r.fato)}[${esc((r.colunas_fato || [r.col_fato]).join(", "))}]</b></p>
+      <ul><li><b>Cardinalidade:</b> ${{muitos_para_um: "Muitos para um (*:1): cada linha do fato aponta para UMA linha da dimensão.", um_para_um: "Um para um (1:1).", um_para_muitos: "Um para muitos (1:*).", muitos_para_muitos: "Muitos para muitos (*:*): exige ponte ou regra explícita."}[r.cardinalidade] || "Muitos para um (*:1)."}</li>
+      <li><b>Direção do filtro:</b> ${r.direcao_filtro === "nenhuma_automatica" ? "Nenhuma automática (muitos para muitos): não ligue filtro bidirecional sem regra declarada." : "Única (a dimensão filtra o fato, a seta)."}</li>
+      <li><b>Ativa:</b> ${r.ativa === false ? "Não — role-playing: já existe relação ativa entre as tabelas; esta entra INATIVA (linha tracejada) e é ativada na medida com USERELATIONSHIP." : "Sim."}</li>
+      ${r.papel ? `<li><b>Papel da ligação:</b> ${esc(r.papel)}</li>` : ""}
       <li><b>Linhas do fato sem par:</b> ${fmt(r.sem_par)} (${pct(r.pct)}) <span class="selo ${r.situacao}">${{ok: "todas ligadas", aviso: "poucas sem par", erro: "revisar a fonte"}[r.situacao]}</span></li></ul>
       <p class="nota">${r.col_dim === "data" ? "Linha sem par aqui = data fora do calendário." : "Linha sem par vai para a linha −1 \"Não informado\" da dimensão: continua no total, nada some."}</p>`;
     return;
@@ -675,8 +765,16 @@ const guardar = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
 const ler = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 // nota, NPS, CSAT, tempo, preço, taxa: somar não tem sentido (a soma de notas não é nota). Média.
 const eMedia = m => /(^|_)(nota|nps|csat|ces|satisfacao|media|tempo|horas|minutos|dias|preco|taxa|pct|percentual|idade)(_|$)/.test(m);
-const dax = fatos.flatMap(f => { const n = f.nome.replace(/^fato_/, ""); return [`Linhas ${n} = COUNTROWS(${f.nome})`,
-  ...f.medidas.map(m => eMedia(m) ? `Média ${m} (${n}) = AVERAGE(${f.nome}[${m}])` : `Total ${m} (${n}) = SUM(${f.nome}[${m}])`)]; });
+const dax = fatos.flatMap(f => { const n = f.nome.replace(/^fato_/, ""); const agg = f.medidas_agg || {};
+  return [`Linhas ${n} = COUNTROWS('${f.nome}')`,
+  ...f.medidas.flatMap(m => { const a = agg[m] || (eMedia(m) ? "media" : "soma"); const ref = `'${f.nome}'[${m}]`;
+    if (a === "soma") return [`Total ${m} (${n}) = SUM(${ref})`];
+    if (a === "media" || a === "percentual") return [`Média ${m} (${n}) = AVERAGE(${ref})`];
+    if (a === "distintos") return [`${m} distintos (${n}) = DISTINCTCOUNT(${ref})`];
+    if (a === "contagem") return [`Contagem ${m} (${n}) = COUNT(${ref})`];
+    if (a === "minimo") return [`Menor ${m} (${n}) = MIN(${ref})`];
+    if (a === "maximo") return [`Maior ${m} (${n}) = MAX(${ref})`];
+    return []; })]; });
 const calendario = D.tabelas.some(t => t.tipo === "calendario");
 const calCols = (D.tabelas.find(t => t.tipo === "calendario") || {colunas: []}).colunas.map(c => c.nome);
 const calTemDesconhecido = calCols.includes("status_data");
@@ -703,9 +801,9 @@ const passos = [
     <ol class="cliques"><li>Barra da esquerda → terceiro ícone, <span class="botao-pbi">Exibição de modelo</span>.</li>
     <li>Arraste a <b>coluna da dimensão</b> (lado 1) e solte em cima da <b>coluna do fato</b> (lado *).</li>
     <li>Na janela que abre, confira: <b>Cardinalidade</b> = <span class="botao-pbi">Muitos para um (*:1)</span> · <b>Direção do filtro cruzado</b> = <span class="botao-pbi">Única</span> · <b>Tornar esta relação ativa</b> marcado → <span class="botao-pbi">OK</span>.</li></ol>
-    <table><caption>Relacionamentos para criar no Power BI</caption><tr><th scope="col">Arraste daqui (dimensão, lado 1)</th><th scope="col">para cá (fato, lado *)</th><th scope="col">Situação no gold</th></tr>
-    ${D.relacoes.map(r => `<tr><td>${esc(r.dim)}[${esc(r.col_dim)}]</td><td>${esc(r.fato)}[${esc(r.col_fato)}]</td><td><span class="selo ${r.situacao}">${r.sem_par ? fmt(r.sem_par) + " sem par" : "todas ligadas"}</span></td></tr>`).join("")}</table>
-    <div class="dica"><b>Nunca</b> ligue um fato a outro fato. Se o Power BI avisar de <b>relação ambígua</b> ou criar uma linha tracejada (inativa), algo foi ligado errado: confira com a tabela acima.</div>`],
+    <table><caption>Relacionamentos para criar no Power BI</caption><tr><th scope="col">Arraste daqui (dimensão, lado 1)</th><th scope="col">para cá (fato, lado *)</th><th scope="col">Cardinalidade</th><th scope="col">Direção</th><th scope="col">Ativa</th><th scope="col">Situação no gold</th></tr>
+    ${D.relacoes.map(r => `<tr><td>${esc(r.dim)}[${esc((r.colunas_dim || [r.col_dim]).join(", "))}]</td><td>${esc(r.fato)}[${esc((r.colunas_fato || [r.col_fato]).join(", "))}]</td><td>${{muitos_para_um: "Muitos para um (*:1)", um_para_um: "Um para um (1:1)", um_para_muitos: "Um para muitos (1:*)", muitos_para_muitos: "Muitos para muitos (*:*)"}[r.cardinalidade] || "Muitos para um (*:1)"}</td><td>${r.direcao_filtro === "nenhuma_automatica" ? "Nenhuma automática" : "Única"}</td><td>${r.ativa === false ? "Não (inativa, tracejada)" : "Sim"}</td><td><span class="selo ${r.situacao}">${r.sem_par ? fmt(r.sem_par) + " sem par" : "todas ligadas"}</span></td></tr>`).join("")}</table>
+    <div class="dica"><b>Nunca</b> ligue um fato a outro fato. Linha <b>tracejada (inativa)</b> só é esperada nas relações marcadas <b>Ativa = Não</b> (role-playing: duas ligações para a mesma dimensão, ex.: vendedor e gerente) — ative-as na medida com <b>USERELATIONSHIP</b>. Tracejada fora dessa lista, ou aviso de <b>relação ambígua</b>, é ligação errada: confira com a tabela acima.</div>`],
   ["Organizar o desenho como uma estrela", `
     <ol class="cliques"><li>Na <span class="botao-pbi">Exibição de modelo</span>, arraste ${fatos.length > 1 ? "os fatos" : "o fato"} para o <b>centro</b> e as dimensões em volta (como na aba <b>Desenho</b>).</li>
     ${fatos.length > 1 ? `<li><b>Com ${fatos.length} fatos, crie uma página de layout por estrela:</b> embaixo da tela, clique no <span class="botao-pbi">+</span> (ao lado de "Todas as tabelas") → arraste o fato para a página nova → botão direito no fato → <span class="botao-pbi">Adicionar tabelas relacionadas</span>. Renomeie a página com o nome do fato.</li>` : ""}

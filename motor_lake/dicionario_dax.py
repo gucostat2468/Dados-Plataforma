@@ -257,39 +257,107 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
             "Respeita todos os filtros da página: é o denominador das participações.", tabela=nf)
         principais[nf] = nome_linhas
         somas_por_fato[nf] = []
+        # Agregação declarada manda na medida oficial: soma só para
+        # medida aditiva. Média/distintos/único/mínimo/máximo somados
+        # dão número bonito e errado (somar notas, cupons distintos
+        # repetidos por linha, frete do pedido repetido por item).
+        # Lista simples de medidas não declara agregação: nome de
+        # média (nota, preço, taxa, percentual) nunca ganha SUM
+        # oficial; quem sabe que é total declara {coluna: soma}.
+        agregacao_explicita = isinstance(fcfg.get("medidas"), dict)
         for m in medidas:
             leg = _legivel(m)
-            soma = cat.add(
-                "Base", f"Total {leg} ({rotulo})", f"Total {leg} ({rotulo}) = SUM({_ref(nf, m)})",
-                f"Quanto {leg.lower()} soma no recorte escolhido.", formato(m), _ref(nf, m),
-                f"Cartão ou barra por dimensão: onde {leg.lower()} se concentra.",
-                "Somar média/nota/preço não tem sentido: para essas, use a medida de média.", tabela=nf)
-            cat.add(
-                "Base", f"Média {leg} ({rotulo})", f"Média {leg} ({rotulo}) = AVERAGE({_ref(nf, m)})",
-                f"Valor típico de {leg.lower()} por linha, no recorte escolhido.", formato(m), _ref(nf, m),
-                "Compare a média entre categorias para achar onde o valor por linha é maior.",
-                "Média simples por linha do fato; confira o grão antes de comparar.", tabela=nf)
-            cat.add(
-                "Base", f"Menor {leg} ({rotulo})", f"Menor {leg} ({rotulo}) = MIN({_ref(nf, m)})",
-                f"O menor {leg.lower()} encontrado no recorte.", formato(m), _ref(nf, m),
-                "Acha o piso: valor zerado ou negativo aqui costuma ser erro de origem.",
-                "Um único registro errado derruba o mínimo: confira no relatório de erros.", tabela=nf)
-            cat.add(
-                "Base", f"Maior {leg} ({rotulo})", f"Maior {leg} ({rotulo}) = MAX({_ref(nf, m)})",
-                f"O maior {leg.lower()} encontrado no recorte.", formato(m), _ref(nf, m),
-                "Acha o teto: valor gigante aqui pode ser erro de digitação na origem.",
-                "Um único registro errado infla o máximo: confira no relatório de erros.", tabela=nf)
-            cat.add(
-                "Base", f"Valores preenchidos {leg} ({rotulo})",
-                f"Valores preenchidos {leg} ({rotulo}) = COUNT({_ref(nf, m)})",
-                f"Em quantas linhas {leg.lower()} veio preenchido.", "Inteiro", _ref(nf, m),
-                "Compare com Linhas para enxergar buraco de preenchimento.",
-                "COUNT ignora vazio; COUNTROWS conta a linha mesmo vazia.", tabela=nf)
-            if declaradas.get(m) == "soma" and not _MEDIA.search(m):
+            agg = str(declaradas.get(m) or "soma").strip().lower()
+            if agg == "soma" and not agregacao_explicita and _MEDIA.search(m):
+                agg = "media"
+                cat.add(
+                    "Base", f"Total {leg} ({rotulo}) (sugestão)",
+                    f"// SUGESTÃO: {m} tem nome de média (nota/preço/taxa/"
+                    "percentual) e a agregação não foi declarada; somar "
+                    "não vira oficial. Se for total de verdade, declare "
+                    f"medidas: {{{m}: soma}} e rode de novo.",
+                    "Soma não gerada como oficial sem declaração explícita.",
+                    formato(m), _ref(nf, m),
+                    "Use a medida de média enquanto a regra não é declarada.",
+                    "Somar média/nota/preço não tem sentido de negócio.",
+                    status="sugestao", tabela=nf)
+            if agg == "soma":
+                soma = cat.add(
+                    "Base", f"Total {leg} ({rotulo})", f"Total {leg} ({rotulo}) = SUM({_ref(nf, m)})",
+                    f"Quanto {leg.lower()} soma no recorte escolhido.", formato(m), _ref(nf, m),
+                    f"Cartão ou barra por dimensão: onde {leg.lower()} se concentra.",
+                    "Só some medida aditiva: média/nota/preço usam a medida de média.", tabela=nf)
                 somas_por_fato[nf].append(soma)
                 if principais[nf] == nome_linhas:
-                    # a primeira medida de soma declarada é a principal do fato
                     principais[nf] = soma
+            elif agg in ("media", "percentual"):
+                cat.add(
+                    "Base", f"Média {leg} ({rotulo})", f"Média {leg} ({rotulo}) = AVERAGE({_ref(nf, m)})",
+                    f"Valor típico de {leg.lower()} por linha, no recorte escolhido.", formato(m), _ref(nf, m),
+                    "Compare a média entre categorias para achar onde o valor por linha é maior.",
+                    "Média simples por linha do fato, sem ponderação; confira o grão antes de comparar. Nunca some esta medida.", tabela=nf)
+            elif agg == "distintos":
+                cat.add(
+                    "Base", f"{leg} distintos ({rotulo})",
+                    f"{leg} distintos ({rotulo}) = DISTINCTCOUNT({_ref(nf, m)})",
+                    f"Quantos {leg.lower()} diferentes existem, sem contar repetido.",
+                    "Inteiro", _ref(nf, m), "Cartão de quantidade distinta no recorte.",
+                    "DISTINCTCOUNT conta o vazio como um valor; somar distintos de recortes conta o mesmo valor duas vezes.", tabela=nf)
+            elif agg == "contagem":
+                cat.add(
+                    "Base", f"Contagem {leg} ({rotulo})",
+                    f"Contagem {leg} ({rotulo}) = COUNT({_ref(nf, m)})",
+                    f"Em quantas linhas {leg.lower()} veio preenchido.", "Inteiro", _ref(nf, m),
+                    "Compare com Linhas para enxergar buraco de preenchimento.",
+                    "COUNT ignora vazio; COUNTROWS conta a linha mesmo vazia.", tabela=nf)
+            elif agg in ("unico", "semi_aditiva", "semi-aditiva", "estoque", "saldo"):
+                cat.add(
+                    "Base", f"{leg} ({rotulo}) (sugestão)",
+                    f"// SUGESTÃO: {m} é valor do grão/snapshot (agregação "
+                    f"{agg}); somar repete o mesmo valor por linha e no "
+                    "tempo. Declare a regra de leitura (ex.: último valor "
+                    "do período, valor por grão distinto) para gerar a "
+                    "medida oficial.",
+                    "Medida não-aditiva sem regra de leitura declarada não vira oficial.",
+                    formato(m), _ref(nf, m),
+                    "Declare a regra e rode de novo.",
+                    "Estoque/saldo somado no tempo e frete somado por item inflam o total em silêncio.",
+                    status="sugestao", tabela=nf)
+            elif agg not in ("minimo", "maximo"):
+                cat.add(
+                    "Base", f"{leg} ({rotulo}) (sugestão)",
+                    f"// SUGESTÃO: agregação declarada desconhecida ({agg!r}) "
+                    f"para {m}; use soma, media, minimo, maximo, distintos, "
+                    "contagem ou unico.",
+                    "Agregação desconhecida não vira medida oficial.",
+                    formato(m), _ref(nf, m), "Corrija a declaração e rode de novo.",
+                    "Adivinhar a agregação publica número errado como oficial.",
+                    status="sugestao", tabela=nf)
+            if agg == "soma":
+                cat.add(
+                    "Base", f"Média {leg} ({rotulo})", f"Média {leg} ({rotulo}) = AVERAGE({_ref(nf, m)})",
+                    f"Valor típico de {leg.lower()} por linha, no recorte escolhido.", formato(m), _ref(nf, m),
+                    "Compare a média entre categorias para achar onde o valor por linha é maior.",
+                    "Média simples por linha do fato; confira o grão antes de comparar.", tabela=nf)
+            if agg in ("soma", "media", "percentual", "minimo"):
+                cat.add(
+                    "Base", f"Menor {leg} ({rotulo})", f"Menor {leg} ({rotulo}) = MIN({_ref(nf, m)})",
+                    f"O menor {leg.lower()} encontrado no recorte.", formato(m), _ref(nf, m),
+                    "Acha o piso: valor zerado ou negativo aqui costuma ser erro de origem.",
+                    "Um único registro errado derruba o mínimo: confira no relatório de erros.", tabela=nf)
+            if agg in ("soma", "media", "percentual", "maximo"):
+                cat.add(
+                    "Base", f"Maior {leg} ({rotulo})", f"Maior {leg} ({rotulo}) = MAX({_ref(nf, m)})",
+                    f"O maior {leg.lower()} encontrado no recorte.", formato(m), _ref(nf, m),
+                    "Acha o teto: valor gigante aqui pode ser erro de digitação na origem.",
+                    "Um único registro errado infla o máximo: confira no relatório de erros.", tabela=nf)
+            if agg != "contagem":
+                cat.add(
+                    "Base", f"Valores preenchidos {leg} ({rotulo})",
+                    f"Valores preenchidos {leg} ({rotulo}) = COUNT({_ref(nf, m)})",
+                    f"Em quantas linhas {leg.lower()} veio preenchido.", "Inteiro", _ref(nf, m),
+                    "Compare com Linhas para enxergar buraco de preenchimento.",
+                    "COUNT ignora vazio; COUNTROWS conta a linha mesmo vazia.", tabela=nf)
         # distintos do grão (ex.: pedidos distintos)
         for g in cfg._lista(fcfg.get("grao")):
             if g in cols:
@@ -1757,14 +1825,19 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
                         if {"previsao"} & set(_colunas(df))), None)
     if tabela_prev:
         cols = _colunas(tabelas_modelo[tabela_prev])
+        # previsão de série de média (nota/preço/taxa) não se soma:
+        # a agregação segue a do valor declarado da série
+        valor_serie = str(((ml_cfg.get("serie") or {}).get("valor")
+                           if isinstance(ml_cfg.get("serie"), dict) else "") or "")
+        func_prev = "AVERAGE" if _MEDIA.search(valor_serie) else "SUM"
         cat.add("Machine Learning", "Previsão do modelo",
-                f"Previsão do modelo = SUM({_ref(tabela_prev, 'previsao')})",
+                f"Previsão do modelo = {func_prev}({_ref(tabela_prev, 'previsao')})",
                 "Valor previsto pelo modelo aprovado no teste com o passado (backtest), no recorte escolhido.",
                 "Número", _ref(tabela_prev, "previsao"), "Linha tracejada depois do realizado.",
                 "Previsão sem faixa engana: mostre sempre junto da faixa provável.", tabela=tabela_prev)
         for col, rot in (("min80", "Faixa provável mínima"), ("max80", "Faixa provável máxima")):
             if col in cols:
-                cat.add("Machine Learning", rot, f"{rot} = SUM({_ref(tabela_prev, col)})",
+                cat.add("Machine Learning", rot, f"{rot} = {func_prev}({_ref(tabela_prev, col)})",
                         "Limite da faixa onde o resultado real caiu em 80% dos testes com o passado.",
                         "Número", _ref(tabela_prev, col), "Sombra da faixa no gráfico de previsão.",
                         "Fora da faixa não é impossível: é o que aconteceu em 20% dos testes.", tabela=tabela_prev)
@@ -1859,47 +1932,121 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
 
 
 def montar_catalogo_sql(nome, gold_info):
-    """Catálogo a partir do gold_info da esteira SQL (tabelas/colunas publicadas)."""
+    """Catálogo da esteira SQL, só do modelo PUBLICADO (gold_info).
+
+    Trava de produção: o catálogo nasce validado contra as tabelas e
+    colunas publicadas — referência a coluna que não existe, medida
+    citada inexistente ou ciclo levantam erro aqui, antes de qualquer
+    arquivo/HTML prometer a medida. Time intelligence oficial só para
+    fato com sk_tempo publicado E relacionamento fato->calendário;
+    fato sem sk_tempo recebe sugestão nomeada, nunca MTD/YTD oficial
+    que devolveria número bonito e errado no Power BI.
+    """
     tabelas = (gold_info or {}).get("tabelas") or {}
     fatos, dims, calendario, nome_calendario = {}, {}, None, "dim_calendario"
     projeto = {"modelo": {"fatos": {}, "dimensoes": {}}}
     rels = (gold_info or {}).get("relacionamentos") or []
+    avisos: list[str] = []
+    fatos_sem_tempo: list[str] = []
     for tnome, meta in tabelas.items():
         cols = [str(c) for c in meta.get("colunas") or []]
         tipo = str(meta.get("tipo") or "").upper()
         if tnome == "dim_calendario" or tipo == "CALENDARIO":
             calendario, nome_calendario = cols, tnome
         elif tipo in ("FATO", "TABELA"):
-            # TABELA = modelo relacional sem star: entra como fato de si mesma,
-            # sem dimensão inventada; medidas declaradas vencem a heurística
+            # TABELA = modelo relacional sem star: entra como fato de si
+            # mesma, sem dimensão/calendário inventados
             fatos[tnome] = cols
             declaradas = meta.get("medidas")
-            if declaradas:
+            if isinstance(declaradas, dict) and declaradas:
+                medidas = {str(c): str(a) for c, a in declaradas.items()
+                           if str(c) in cols}
+            elif declaradas:
                 medidas = [str(c) for c in declaradas if str(c) in cols]
             else:
-                excluir = {str(meta.get("pk") or "")} | {str(c) for c in meta.get("chave_negocio") or []}
-                medidas = [c for c in cols
-                           if c not in excluir and not c.startswith("sk_") and c != "data"
-                           and (_MOEDA.search(c)
-                                or re.search(r"(quantidade|qtd|horas|nota|avaliacao)", c, re.IGNORECASE))]
+                # metadado declarado (uso_analitico=medida) vence a
+                # heurística de nome; sem nenhum dos dois, heurística
+                # conservadora de nome (média nunca soma: ver Base)
+                metadados = meta.get("metadados_colunas") or {}
+                medidas = {
+                    c: ("media" if str((metadados.get(c) or {}).get(
+                            "semantica", "")).lower() == "percentual"
+                        or _MEDIA.search(c) else "soma")
+                    for c in cols
+                    if str((metadados.get(c) or {}).get(
+                        "uso_analitico", "")).lower() == "medida"}
+                if not medidas:
+                    excluir = ({str(meta.get("pk") or "")}
+                               | {str(c) for c in meta.get("chave_negocio") or []}
+                               if not isinstance(meta.get("pk"), list)
+                               else {str(c) for c in meta.get("pk") or []}
+                               | {str(c) for c in meta.get("chave_negocio") or []})
+                    medidas = [c for c in cols
+                               if c not in excluir and not c.startswith("sk_")
+                               and c != "data"
+                               and (_MOEDA.search(c)
+                                    or re.search(r"(quantidade|qtd|horas|nota|avaliacao)",
+                                                 c, re.IGNORECASE))]
+            # tempo oficial só com sk_tempo publicado e ligado ao calendário
+            ligado_tempo = "sk_tempo" in cols and any(
+                r.get("fato") == tnome and r.get("dim") == nome_calendario
+                and r.get("coluna_fato") == "sk_tempo" for r in rels)
+            if ligado_tempo:
+                data_ativa = meta.get("coluna_data")
+                if not data_ativa or str(data_ativa) not in cols:
+                    data_ativa = "sk_tempo"
+            else:
+                data_ativa = None
+                fatos_sem_tempo.append(tnome)
             projeto["modelo"]["fatos"][tnome] = {
-                "medidas": medidas, "grao": meta.get("chave_negocio") or [],
-                "data": meta.get("coluna_data") or ("data" if "data" in cols else None),
-                "datas_papel": meta.get("datas_papel") or [],
-                "dimensoes": [r["dim"] for r in rels if r.get("fato") == tnome],
+                "medidas": medidas,
+                "grao": [c for c in (meta.get("chave_negocio") or [])
+                         if str(c) in cols],
+                "data": data_ativa,
+                "datas_papel": [d for d in (meta.get("datas_papel") or [])
+                                if str(d) in cols],
+                "dimensoes": [r["dim"] for r in rels
+                              if r.get("fato") == tnome
+                              and r.get("dim") in tabelas
+                              and str((tabelas[r["dim"]] or {}).get(
+                                  "tipo") or "").upper() == "DIM"],
             }
         elif tipo == "DIM":
             dims[tnome] = cols
             projeto["modelo"]["dimensoes"][tnome] = {}
-    # calendário SQL só é confiável com relacionamento fato-calendário declarado
-    if calendario and any(r.get("dim") == nome_calendario for r in rels):
+    if calendario and any(r.get("dim") == nome_calendario
+                          and r.get("coluna_fato") == "sk_tempo" for r in rels):
         projeto["modelo"]["calendario_relacionado"] = True
-    # regras do projeto SQL (metas/razoes/fluxo/ano fiscal) vêm do gold_info
+    if calendario and "status_data" in calendario:
+        avisos.append(
+            "dim_calendario tem a linha -1 (data vazia, status_data = "
+            "'Data nao informada'): NÃO marque como Tabela de Datas no "
+            "Power BI (a validação exige datas únicas, contínuas e sem "
+            "vazio). A relação por sk_tempo filtra o fato; nas análises "
+            "temporais filtre status_data = Valida.")
+    if fatos_sem_tempo and calendario:
+        avisos.append(
+            "Sem medidas de tempo oficiais (sem sk_tempo ligado ao "
+            "calendário): " + ", ".join(sorted(fatos_sem_tempo))
+            + ". Declare coluna_data na configuração para ligar.")
+    if not calendario:
+        avisos.append(
+            "Modelo sem dim_calendario publicado: nenhuma medida de "
+            "tempo (MTD/YTD/comparativos) foi gerada como oficial.")
     for chave in ("analise", "metas", "ml", "regional"):
         if (gold_info or {}).get(chave):
             projeto[chave] = gold_info[chave]
-    return montar_catalogo(nome, projeto, dims, fatos, calendario,
-                           nome_calendario=nome_calendario)
+    catalogo = montar_catalogo(nome, projeto, dims, fatos, calendario,
+                               nome_calendario=nome_calendario)
+    catalogo["avisos"] = avisos
+    modelo_publicado = {t: [str(c) for c in (meta.get("colunas") or [])]
+                        for t, meta in tabelas.items()}
+    problemas = validar_catalogo(catalogo, modelo_publicado)
+    if problemas:
+        raise ValueError(
+            "Dicionário DAX reprovado contra o modelo publicado "
+            f"({len(problemas)} problema(s)): " + "; ".join(problemas[:10]))
+    return catalogo
 
 
 _RE_REF = re.compile(r"'((?:[^']|'')+)'\[((?:[^\]]|\]\])+)\]")
@@ -2282,6 +2429,8 @@ def renderizar_md(catalogo) -> str:
                  if catalogo["sugestoes"] else "."),
               "", "Como usar: no Power BI, Ferramentas de tabela → Nova medida → cole o DAX. "
               "Ajuste o formato da medida para o formato sugerido.", ""]
+    for aviso in catalogo.get("avisos") or []:
+        linhas += [f"> ⚠ {_uma_linha(aviso)}", ""]
     for familia in FAMILIAS:
         itens = [m for m in catalogo["medidas"] if m["familia"] == familia]
         if not itens:
@@ -2318,9 +2467,18 @@ def renderizar_dax(catalogo) -> str:
     return "\n".join(linhas)
 
 
-def escrever_dicionario(catalogo, pasta, nome) -> dict:
+def escrever_dicionario(catalogo, pasta, nome, modelo=None) -> dict:
+    """Escreve .md/.dax; com `modelo` (tabela -> colunas publicadas),
+    validar_catalogo é trava: catálogo reprovado não vira arquivo."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", str(nome)) or ".." in str(nome):
         raise ValueError(f"nome de projeto inválido para arquivo: {nome!r}")
+    if modelo is not None:
+        problemas = validar_catalogo(catalogo, modelo)
+        if problemas:
+            raise ValueError(
+                "Dicionário DAX reprovado contra o modelo publicado "
+                f"({len(problemas)} problema(s)): "
+                + "; ".join(problemas[:10]))
     pasta = Path(pasta)
     pasta.mkdir(parents=True, exist_ok=True)
     md = pasta / f"{nome}_dicionario_dax.md"

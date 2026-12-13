@@ -4177,6 +4177,10 @@ def escrever_relatorio_completo(contexto, caminho):
         escrever_star_schema_html(contexto, Path(caminho).parent / nome_html)
         contexto = {**contexto, "_star_html": nome_html}
     except Exception as erro:  # noqa: BLE001
+        if contexto.get("_gold_info"):
+            # Esteira SQL: HTML divergente do publicado (ou DAX
+            # reprovado) não vira aviso escondido — barra a entrega
+            raise
         contexto["resultado"]["aviso_star_schema"] = f"{type(erro).__name__}: {erro}"
     # ML explicativo: só quando o projeto declara 'ml: {alvo: ...}'. Erro vira aviso na aba, nunca derruba o relatório
     ml_cfg = contexto["projeto"].get("ml")
