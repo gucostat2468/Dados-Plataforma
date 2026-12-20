@@ -55,6 +55,34 @@ BIBLIOTECAS = {
 }
 
 
+# Limiares dos recursos elevados (2026-12-20): recurso só entra onde o
+# dado justifica — série curta não ganha régua de zoom, mapa com poucas
+# cidades não ganha hexágono, e nada disso é forçado em todo projeto.
+LIMIAR_DATAZOOM_PERIODOS = 24      # linha com mais de 24 períodos
+LIMIAR_LTTB_PONTOS = 2000          # série grande: amostragem LTTB
+LIMIAR_PROGRESSIVO_PONTOS = 5000   # renderização progressiva
+LIMIAR_HEXAGONO_PONTOS = 300       # geo + volume p/ agregação hexagonal
+
+
+def recursos_echarts(grafico, *, periodos, pontos, meta_declarada=False):
+    """Recursos ECharts que ESTE relatório justifica, com motivo."""
+    linha = grafico == "linha"
+    return {
+        "dataset_encode": linha,
+        "data_zoom": bool(linha and periodos > LIMIAR_DATAZOOM_PERIODOS),
+        "amostragem_lttb": bool(linha and pontos > LIMIAR_LTTB_PONTOS),
+        "progressivo": bool(pontos > LIMIAR_PROGRESSIVO_PONTOS),
+        "meta_declarada": bool(meta_declarada),
+        "periodos": int(periodos), "pontos": int(pontos),
+    }
+
+
+def recursos_deckgl(pontos_geo):
+    """Hexágono só com geo + volume; bolha continua sendo o padrão."""
+    return {"hexagono": bool(pontos_geo >= LIMIAR_HEXAGONO_PONTOS),
+            "pontos_geo": int(pontos_geo)}
+
+
 def configuracao_visualizacao(projeto: dict | None) -> dict:
     """Lê ``visualizacao_web`` do projeto; padrão: as três habilitadas.
 
@@ -165,6 +193,17 @@ def conferir_visualizacao(manifesto: dict, html_painel: str) -> list:
             problemas.append(
                 f"painel web: {info['rotulo']} fora do painel sem motivo "
                 "declarado")
+    marcadores = {
+        "data_zoom": "dataZoom", "amostragem_lttb": "sampling",
+        "progressivo": "progressive", "meta_declarada": "markLine",
+        "dataset_encode": "dataset", "hexagono": "HexagonLayer",
+        "rede_fisica": "forceSimulation",
+    }
+    for nome, marcador in marcadores.items():
+        if (viz.get("recursos") or {}).get(nome) and marcador not in (html_painel or ""):
+            problemas.append(
+                f"painel web: recurso {nome} declarado no manifesto mas "
+                f"ausente no HTML ({marcador}) — promessa falsa")
     return problemas
 
 

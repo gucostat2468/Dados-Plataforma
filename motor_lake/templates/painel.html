@@ -331,26 +331,48 @@ function opcaoLinha(rel, linhas, medida, formato) {
   const parcela = parcelaNaoInformado(rel, linhas, medida, formato);
   const ocultarNaoInformado = Boolean(parcela) && parcela.pct < LIMITE_OCULTAR;
 
+  // dataset+encode: o dado entra uma vez (uma linha por período, uma
+  // coluna por grupo) e cada série só diz qual coluna desenha — trocar
+  // a medida não remonta a estrutura. Recurso por tamanho, declarado
+  // no manifesto: série longa ganha régua de zoom; série grande ganha
+  // amostragem LTTB (resume mantendo os picos) + desenho progressivo.
+  const rec = rel.recursos || {};
+  const fonte = eixoX.map(x => {
+    const linhaFonte = { [rel.x]: x };
+    grupos.forEach(grupo => {
+      const linha = acharLinha(x, grupo);
+      linhaFonte[grupo] = linha ? linha[medida] : null;
+    });
+    return linhaFonte;
+  });
   const series = grupos.map((grupo, i) => {
     const cor = grupo === NAO_INFORMADO ? CINZA : PALETA[i % PALETA.length];
     return {
       name: grupo,
       type: "line",
       smooth: false,
-      symbolSize: 6,
+      symbolSize: rec.amostragem_lttb ? 0 : 6,
+      showSymbol: !rec.amostragem_lttb,
+      sampling: rec.amostragem_lttb ? "lttb" : undefined,
+      progressive: rec.progressivo ? 400 : undefined,
+      progressiveThreshold: rec.progressivo ? 1000 : undefined,
+      encode: { x: rel.x, y: grupo },
       lineStyle: { width: grupo === NAO_INFORMADO ? 1.5 : 2.5, type: grupo === NAO_INFORMADO ? "dashed" : "solid" },
       itemStyle: { color: cor },
       emphasis: { focus: "series" },
-      // cada ponto é um objeto: além do valor, pode ter estilo próprio (base baixa = vazado)
-      data: eixoX.map(x => {
-        const linha = acharLinha(x, grupo);
-        if (!linha) return null;
-        return baseBaixa(rel, linha)
-          ? { value: linha[medida], symbol: "emptyCircle", symbolSize: 8, itemStyle: { color: cor, opacity: 0.6 } }
-          : linha[medida];
-      }),
     };
   });
+  // meta SÓ quando declarada no YAML (rel.meta): linha de referência
+  // explicada, nunca meta inventada em produção
+  if (rel.meta && (!rel.meta.medida || rel.meta.medida === medida) && series.length) {
+    series[0].markLine = {
+      silent: true, symbol: "none",
+      lineStyle: { color: "#7A3E00", type: "dashed", width: 1.5 },
+      label: { formatter: `${rel.meta.rotulo || "Meta declarada"}: ${formatar(rel.meta.valor, formato)}`,
+               color: "#7A3E00", fontSize: 11, position: "insideEndTop" },
+      data: [{ yAxis: rel.meta.valor }],
+    };
+  }
 
   if (usaZona(medida) && series.length) {
     // faixas de fundo bem claras: dá para ver em que zona cada ponto está
@@ -375,10 +397,19 @@ function opcaoLinha(rel, linhas, medida, formato) {
     legend: { show: Boolean(rel.serie), top: 0, right: 0, icon: "roundRect", itemWidth: 14, itemHeight: 4,
               textStyle: { color: "#3E4757" },
               selected: ocultarNaoInformado ? { [NAO_INFORMADO]: false } : {} },
-    grid: { left: 8, right: 24, top: rel.serie ? 40 : 16, bottom: 8, containLabel: true },
-    xAxis: eixoCategoria({ data: eixoX, boundaryGap: false,
+    dataset: { dimensions: [rel.x, ...grupos], source: fonte },
+    grid: { left: 8, right: 24, top: rel.serie ? 40 : 16,
+            bottom: rec.data_zoom ? 56 : 8, containLabel: true },
+    xAxis: eixoCategoria({ boundaryGap: false,
                            axisLabel: { color: "#3E4757", formatter: rotuloTempo, hideOverlap: true } }),
     yAxis: eixoValor(formato),
+    // série longa: régua para recortar o período + zoom interno;
+    // a tabela continua com todos os períodos publicados
+    dataZoom: rec.data_zoom ? [
+      { type: "slider", xAxisIndex: 0, bottom: 8, height: 18, brushSelect: false,
+        showDetail: false, borderColor: "transparent", fillerColor: "#C9D7E8" },
+      { type: "inside", xAxisIndex: 0, zoomOnMouseWheel: false, moveOnMouseWheel: true },
+    ] : [],
     series,
   };
 }
@@ -965,8 +996,16 @@ function desenharFluxo(area, fluxo) {
     .attr("viewBox", `0 0 ${largura} ${altura}`).attr("height", altura)
     .attr("role", "img").attr("aria-label", "Fluxo das linhas da origem ao gold. " +
       textoFluxo(fluxo).replace(/<[^>]*>/g, "") + " Detalhes no botão Ver tabela.");
+  const mundo = svg.append("g");
+  // zoom/pan do D3: roda do mouse aproxima, arrastar move (a tabela
+  // continua sendo a alternativa acessível com os mesmos números)
+  svg.call(d3.zoom().scaleExtent([0.6, 3]).on("zoom", e => mundo.attr("transform", e.transform)));
+  const detalhe = d3.select(area).append("p").attr("class", "detalhe-fluxo")
+    .attr("aria-live", "polite").text("Clique numa etapa para ver o detalhe aqui.");
+  const mostrarDetalhe = d => detalhe.html(
+    `<b>${esc(d.completo)}</b>: ${fmt(d.value)} linhas nesta etapa do fluxo.`);
 
-  svg.append("g").selectAll("path").data(links).join("path")
+  mundo.append("g").selectAll("path").data(links).join("path")
     .attr("class", "ligacao")
     .attr("d", d3.sankeyLinkHorizontal())
     .attr("stroke", d => CORES_FLUXO[d.target.papel])
@@ -974,7 +1013,11 @@ function desenharFluxo(area, fluxo) {
     .attr("stroke-width", d => Math.max(2, d.width))   // perdas pequenas continuam visíveis
     .append("title").text(d => `${d.source.nome} → ${d.target.nome}: ${fmt(d.value)} linhas`);
 
-  const grupo = svg.append("g").selectAll("g").data(nodes).join("g");
+  const grupo = mundo.append("g").selectAll("g").data(nodes).join("g")
+    .attr("tabindex", 0).attr("role", "button")
+    .attr("aria-label", d => `${d.completo}: ${fmt(d.value)} linhas`)
+    .on("click", (e, d) => mostrarDetalhe(d))
+    .on("keydown", (e, d) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); mostrarDetalhe(d); } });
   grupo.append("rect")
     .attr("x", d => d.x0).attr("y", d => d.y0)
     .attr("width", d => d.x1 - d.x0).attr("height", d => Math.max(2, d.y1 - d.y0))
@@ -1013,6 +1056,58 @@ function desenharFluxo(area, fluxo) {
   });
 }
 
+// VISTA REDE (D3 forceSimulation): os MESMOS nós/ligações do Sankey,
+// reorganizados por física (ligação puxa, repulsão afasta, colisão não
+// deixa sobrepor). Serve para enxergar quem se conecta com quem quando
+// há muitas tabelas; os números são os mesmos da tabela.
+function desenharRedeFluxo(area, fluxo) {
+  const { nos, ligacoes, fmt } = montarFluxo(fluxo);
+  const largura = Math.max(area.clientWidth, 320), altura = 420;
+  area.innerHTML = "";
+  const svg = d3.select(area).append("svg").attr("class", "fluxo-svg")
+    .attr("viewBox", `0 0 ${largura} ${altura}`).attr("height", altura)
+    .attr("role", "img").attr("aria-label", "Rede do fluxo da origem ao gold. " +
+      textoFluxo(fluxo).replace(/<[^>]*>/g, "") + " Detalhes no botão Ver tabela.");
+  const mundo = svg.append("g");
+  svg.call(d3.zoom().scaleExtent([0.5, 3]).on("zoom", e => mundo.attr("transform", e.transform)));
+  const detalhe = d3.select(area).append("p").attr("class", "detalhe-fluxo")
+    .attr("aria-live", "polite").text("Arraste uma etapa ou clique para ver o detalhe aqui.");
+  const nodes = nos.map(d => ({ ...d }));
+  const links = ligacoes.map(d => ({ ...d }));
+  const valorNo = {};
+  links.forEach(l => { valorNo[l.target] = (valorNo[l.target] || 0) + l.value;
+                       valorNo[l.source] = Math.max(valorNo[l.source] || 0, l.value); });
+  const raio = d => 7 + Math.sqrt(valorNo[d.index] || 0) / 60;
+  const linha = mundo.append("g").selectAll("line").data(links).join("line")
+    .attr("stroke", d => CORES_FLUXO[nodes[d.target].papel]).attr("stroke-opacity", 0.4)
+    .attr("stroke-width", d => Math.max(1, Math.sqrt(d.value) / 40));
+  linha.append("title").text(d => `${nodes[d.source].nome} → ${nodes[d.target].nome}: ${fmt(d.value)} linhas`);
+  const grupo = mundo.append("g").selectAll("g").data(nodes).join("g")
+    .attr("tabindex", 0).attr("role", "button")
+    .attr("aria-label", d => `${d.completo}: ${fmt(valorNo[d.index] || 0)} linhas`)
+    .on("click", (e, d) => detalhe.html(`<b>${esc(d.completo)}</b>: ${fmt(valorNo[d.index] || 0)} linhas nesta etapa.`))
+    .call(d3.drag()
+      .on("start", (e, d) => { if (!e.active) sim.alphaTarget(0.3).restart(); d.fx = d.x; d.fy = d.y; })
+      .on("drag", (e, d) => { d.fx = e.x; d.fy = e.y; })
+      .on("end", (e, d) => { if (!e.active) sim.alphaTarget(0); d.fx = null; d.fy = null; }));
+  grupo.append("circle").attr("r", raio).attr("fill", d => CORES_FLUXO[d.papel])
+    .attr("stroke", "#fff").attr("stroke-width", 1.5);
+  grupo.append("text").attr("x", d => raio(d) + 4).attr("dy", "0.35em")
+    .text(d => `${d.nome} ${fmt(valorNo[d.index] || 0)}`);
+  const sim = d3.forceSimulation(nodes)
+    .force("link", d3.forceLink(links).distance(110).strength(0.6))
+    .force("charge", d3.forceManyBody().strength(-260))
+    .force("collide", d3.forceCollide().radius(d => raio(d) + 26))
+    .force("center", d3.forceCenter(largura / 2, altura / 2))
+    .on("tick", () => {
+      nodes.forEach(d => { d.x = Math.max(30, Math.min(largura - 30, d.x));
+                           d.y = Math.max(20, Math.min(altura - 20, d.y)); });
+      linha.attr("x1", d => d.source.x).attr("y1", d => d.source.y)
+           .attr("x2", d => d.target.x).attr("y2", d => d.target.y);
+      grupo.attr("transform", d => `translate(${d.x},${d.y})`);
+    });
+}
+
 // o star schema do projeto (o mesmo desenho do gold, com o passo a passo do Power BI) num cartão largo
 function criarCartaoStarSchema(endereco, modelo = {}) {
   if (!/^[\w.-]+\.html$/.test(String(endereco || ""))) return;
@@ -1041,7 +1136,11 @@ function criarCartaoFluxo(fluxo) {
           A largura de cada faixa é a quantidade de linhas.</p>
         <p class="destaque">${textoFluxo(fluxo)}</p>
       </div>
-      <div class="controles"><button type="button" aria-expanded="false" aria-controls="tabela-fluxo">Ver tabela</button></div>
+      <div class="controles">
+        <button type="button" data-vista="fluxo" aria-pressed="true">Fluxo</button>
+        <button type="button" data-vista="rede" aria-pressed="false">Rede</button>
+        <button type="button" aria-expanded="false" aria-controls="tabela-fluxo">Ver tabela</button>
+      </div>
     </div>
     <div class="grafico-fluxo"></div>
     <div class="legenda-fluxo">${LEGENDA_FLUXO.map(([papel, texto]) =>
@@ -1050,7 +1149,7 @@ function criarCartaoFluxo(fluxo) {
   document.getElementById("grade").appendChild(cartao);
   const area = cartao.querySelector(".grafico-fluxo");
   const tabela = cartao.querySelector(".tabela-wrap");
-  const botao = cartao.querySelector("button");
+  const botao = cartao.querySelector('[aria-controls="tabela-fluxo"]');
   if (!window.d3 || !d3.sankey) {
     // D3 desligada/sem internet: a tabela é a entrega, declarada no cartão
     area.innerHTML = `<p class="sem-mapa">O desenho do fluxo (D3) não está ativo neste painel; os números estão na tabela abaixo.</p>`;
@@ -1066,12 +1165,23 @@ function criarCartaoFluxo(fluxo) {
     botao.textContent = mostrando ? "Ver tabela" : "Ver gráfico";
     botao.setAttribute("aria-expanded", String(!mostrando));
   });
+  let vista = "fluxo";
+  const desenharVista = () => (vista === "rede" ? desenharRedeFluxo : desenharFluxo)(area, fluxo);
+  cartao.querySelectorAll("[data-vista]").forEach(b => b.addEventListener("click", () => {
+    vista = b.dataset.vista;
+    cartao.querySelectorAll("[data-vista]").forEach(x =>
+      x.setAttribute("aria-pressed", String(x.dataset.vista === vista)));
+    // transição simples de entrada ao trocar de vista
+    area.style.opacity = "0";
+    desenharVista();
+    requestAnimationFrame(() => { area.style.transition = "opacity .3s"; area.style.opacity = "1"; });
+  }));
   // redesenha quando o cartão muda de largura (mesma lição dos gráficos do ECharts)
   let ultimaLargura = 0;
   new ResizeObserver(() => {
     if (area.clientWidth && Math.abs(area.clientWidth - ultimaLargura) > 4) {
       ultimaLargura = area.clientWidth;
-      desenharFluxo(area, fluxo);
+      desenharVista();
     }
   }).observe(area);
   return cartao;
@@ -1154,6 +1264,21 @@ function camadasDeck(camadas, contorno, vista, area) {
     }));
   }
   camadas.filter(c => c.visivel).forEach(c => {
+    // concentração hexagonal: só com geo + volume (declarado no
+    // manifesto). Coluna = soma dos lugares naquele pedaço do mapa;
+    // a bolha por lugar continua por cima p/ clique e nome.
+    if (c.recursos && c.recursos.hexagono && deck.HexagonLayer) {
+      lista.push(new deck.HexagonLayer({
+        id: `hexagono-${c.id}`, pickable: true, extruded: false,
+        data: c.linhas, radius: 30000, coverage: 0.85,
+        getPosition: l => [l[c.lon], l[c.lat]],
+        getColorWeight: l => l[c.principal] || 0,
+        colorAggregation: "SUM",
+        colorRange: [[234,240,247],[201,215,232],[143,176,211],[90,130,180],[31,78,120],[18,48,80]],
+        opacity: 0.55,
+        parameters: { depthTest: false },
+      }));
+    }
     const bolha = c.estilo === "bolha";
     lista.push(new deck.ScatterplotLayer({
       id: `camada-${c.id}`, pickable: true,
@@ -1187,6 +1312,17 @@ function camadasDeck(camadas, contorno, vista, area) {
 
 // dica: tudo o que se sabe do lugar, em TODAS as camadas (faturamento e chamados juntos)
 function dicaMapa(camadas, objeto, camadaId) {
+  if (objeto && camadaId && camadaId.startsWith("hexagono-")) {
+    const c = camadas.find(x => `hexagono-${x.id}` === camadaId);
+    if (!c) return null;
+    const n = (objeto.points || []).length;
+    return { html: `<b>Concentração neste pedaço do mapa</b><br>${esc(c.titulo)}: ` +
+      `<b>${formatar(objeto.colorValue, c.formato)}</b> somando ${n} ${n === 1 ? "lugar" : "lugares"}.` +
+      `<br><span style="color:#5F6B7A">Passe o mouse numa bolha para ver o lugar exato.</span>`,
+      style: { background: "#fff", color: "#1B2230", fontSize: "12px", lineHeight: "1.5",
+               padding: "10px 12px", borderRadius: "8px", boxShadow: "0 4px 16px rgba(16,24,40,.18)",
+               maxWidth: "280px" } };
+  }
   const origem = camadas.find(c => `camada-${c.id}` === camadaId);
   if (!objeto || !origem) return null;
   const chave = chaveLugar(origem, objeto);
@@ -1284,9 +1420,13 @@ function criarCartaoMapa(mapa, dados) {
   const titulo = camadas.length === 1 ? camadas[0].titulo
     : `Mapa: ${camadas.map(c => minusculo(c.rotulo)).join(" e ")} por lugar`;
   const subtitulo = camadas.map(c => c.descricao ? `${c.titulo}: ${minusculo(c.descricao)}` : c.titulo).join(". ");
-  const ajuda = camadas.length > 1
+  const comHexagono = camadas.some(c => c.recursos && c.recursos.hexagono);
+  const ajudaBase = comHexagono
+    ? "Fundo em hexágonos = concentração: quanto mais escuro, mais soma naquele pedaço do mapa. "
+    : "";
+  const ajuda = ajudaBase + (camadas.length > 1
     ? `Área da bolha e do anel = parte da cidade no total de cada camada. Anel maior que a bolha: a cidade pesa mais em ${minusculo(camadas[1].rotulo)} do que em ${minusculo(camadas[0].rotulo)}. Clique numa camada para ligar ou desligar.`
-    : "Área da bolha = parte da cidade no total.";
+    : "Área da bolha = parte da cidade no total.");
   cartao.innerHTML = `
     <div class="cabecalho-cartao">
       <div>

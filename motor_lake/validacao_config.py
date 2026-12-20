@@ -719,7 +719,7 @@ _CAMPOS = {
               "colunas_dimensao", "peso"},
     "relatorio": {"fato", "filtro", "agrupar_por", "medidas", "calculadas",
                   "titulo", "descricao", "aba", "grafico", "principal",
-                  "cores", "cor", "cor_por", "ordem", "base_minima"},
+                  "cores", "cor", "cor_por", "ordem", "base_minima", "meta"},
     "privacidade": {"mascarar_automatico", "mascarar"},
     "visualizacao_web": {"echarts", "d3", "deck_gl"},
     "eventos": {"herdar", "feriados_br", "feriados_pais", "remover", "eventos",
@@ -6150,6 +6150,14 @@ def validar_projetos(projetos) -> list[str]:
                 problemas.append(f"{cr}.fato: fato '{relatorio['fato']}' não declarado no modelo")
             if relatorio.get("grafico") and relatorio["grafico"] not in GRAFICOS:
                 problemas.append(f"{cr}.grafico: use um de {sorted(GRAFICOS)}")
+            meta = relatorio.get("meta")
+            if meta is not None:
+                valor = meta.get("valor") if isinstance(meta, dict) else None
+                if not isinstance(meta, dict) or not _eh_numero(valor) \
+                        or not math.isfinite(valor):
+                    problemas.append(
+                        f"{cr}.meta: declare {{medida, valor, rotulo}} com "
+                        f"valor numérico finito (meta do painel nunca é inventada)")
             for nm, medida in _mapa(problemas, f"{cr}.medidas",
                                     relatorio.get("medidas")).items():
                 if isinstance(medida, dict):

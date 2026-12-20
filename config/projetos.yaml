@@ -74,6 +74,8 @@
 #   só carrega a biblioteca aplicável ao projeto; ausência fica declarada no painel.
 #   visualizacao_web: {echarts: true, d3: false, deck_gl: true}  # desligar por projeto
 #   Guia: docs/visualizacao_web.md
+#   meta (opcional, no relatório): {medida: receita, valor: 500000, rotulo: "Meta mensal"}
+#            -> linha de referência no painel; sem declarar, nenhuma meta é inventada.
 #            Todos os relatórios 'mapa' do projeto viram camadas de UM mapa: a 1ª é bolha
 #            cheia, as outras são anéis. cor (opcional): "#RRGGBB" da camada
 #   base_minima (opcional): {medida: respostas, minimo: 30} -> marca com * as linhas
