@@ -67,6 +67,7 @@ def publicar_painel_sql(
         "descricao": projeto_sql.get("objetivo_analise") or projeto_sql.get("descricao") or f"Analise SQL: {nome}",
         "perguntas_negocio": projeto_sql.get("perguntas_negocio") or [],
         "relatorios": relatorios_cfg,
+        "visualizacao_web": projeto_sql.get("visualizacao_web"),
     }
     painel = gerar_painel(slug, projeto_painel, raiz)
     indice = gerar_indice_paineis(raiz)

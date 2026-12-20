@@ -5,6 +5,11 @@ from datetime import datetime
 from pathlib import Path
 
 from motor_lake.caminhos import GOLD, PAINEL, copiar_atomico, escrever_texto_atomico
+from motor_lake.visualizacao_web import (conferir_visualizacao,
+                                         configuracao_visualizacao,
+                                         decidir_visualizacao,
+                                         relatorio_tem_geo,
+                                         remover_scripts_inativos)
 
 TEMPLATES = Path(__file__).resolve().parent / "templates"
 
@@ -108,6 +113,13 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
             })
         principal = escolher_principal(raw, r_cfg)
         graf = _grafico_padrao(r_cfg, raw)
+        # detecção por tipo de dado: agrupamento com latitude+longitude
+        # reais vira mapa deck.gl mesmo sem 'grafico: mapa' declarado —
+        # mas só se a biblioteca estiver habilitada neste projeto
+        if (graf != "mapa" and not r_cfg.get("grafico")
+                and configuracao_visualizacao(projeto)["deck_gl"]
+                and relatorio_tem_geo(por, raw.get("linhas"))):
+            graf = "mapa"
 
         if graf == "mapa":
             rotulos = [c for c in por if c not in ("latitude", "longitude")]
@@ -157,6 +169,9 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
         "mapa": {"camadas": camadas_mapa} if camadas_mapa else None,
         "fluxo": fluxo_rel,
         "star_schema": star_rel,
+        "visualizacao_web": decidir_visualizacao(
+            projeto, relatorios=relatorios_man,
+            camadas_mapa=camadas_mapa, fluxo=bool(fluxo_rel)),
         "tipo_modelagem": projeto.get("tipo_modelagem", "estrela"),
         "titulo_modelagem": projeto.get("titulo_modelagem"),
         "descricao_modelagem": projeto.get("descricao_modelagem"),
@@ -167,6 +182,10 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
     escrever_texto_atomico(indice, indice.read_text(encoding="utf-8").replace(
         "<title>Painel</title>",
         f"<title>Painel — {html.escape(str(manifesto['titulo']))}</title>", 1))
+    # só carrega a biblioteca ativa neste projeto (decisão declarada
+    # no manifesto): CDN de mapa/fluxo não pesa em projeto sem geo/fluxo
+    escrever_texto_atomico(indice, remover_scripts_inativos(
+        indice.read_text(encoding="utf-8"), manifesto["visualizacao_web"]))
     # Relatório removido da configuração não deixa JSON órfão em dados/
     # (o painel antigo continuaria servindo número que não existe mais)
     referenciados = {Path(rel["arquivo"]).name
@@ -194,6 +213,8 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
     for rel in manifesto["relatorios"]:
         problemas_garantia += conferir_texto_entregue(
             pasta_dest / rel["arquivo"], "painel web")
+    problemas_garantia += conferir_visualizacao(
+        manifesto, (pasta_dest / "index.html").read_text(encoding="utf-8"))
     if problemas_garantia:
         raise ErroGarantiaEntrega(problemas_garantia,
                                   f"painel do projeto {nome!r}")

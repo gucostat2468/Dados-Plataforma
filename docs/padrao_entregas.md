@@ -60,3 +60,13 @@ Antes de publicar, em todas as esteiras (arquivos, SQL e fontes) e em qualquer p
 ## Organizacao de uma execucao sintetica
 
 Os exemplos de teste ficam em `testes_sinteticos/<projeto>/`, espelhando as camadas e os artefatos do projeto real. Para SQL, uma simulacao em SQLite pode testar regras e agregacoes locais, mas nao substitui uma execucao integral em PostgreSQL nem prova suporte a outro banco. Essa limitacao precisa constar junto aos resultados.
+
+
+## Visualização web (ECharts, D3, deck.gl)
+
+Biblioteca de visualização web só entra quando o dado do projeto pede
+(ECharts com gráfico, D3 com fluxo, deck.gl com latitude/longitude),
+pode ser desligada por projeto em `visualizacao_web:` e a ausência é
+declarada com motivo no manifesto e no painel. HTML carregando
+biblioteca inativa, ou ativa sem script, reprova na trava do painel.
+Detalhe: `docs/visualizacao_web.md`.

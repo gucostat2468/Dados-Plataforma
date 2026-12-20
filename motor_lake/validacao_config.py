@@ -666,7 +666,7 @@ _CAMPOS = {
                 "fontes", "tabelas", "modelo", "ml", "relatorios", "zonas",
                 "privacidade", "analise", "metas", "regras", "regional",
                 "seguranca", "retencao", "nuvem", "objetivo_analise",
-                "perguntas_negocio", "responsavel", "titulo_modelagem",
+                "perguntas_negocio", "responsavel", "titulo_modelagem", "visualizacao_web",
                 "tipo_modelagem", "descricao_modelagem"},
     "tabela": {"arquivos", "fonte", "chave", "colunas", "derivadas", "aba",
                "cabecalho_linha", "remover_linha_total", "lista", "regras",
@@ -721,6 +721,7 @@ _CAMPOS = {
                   "titulo", "descricao", "aba", "grafico", "principal",
                   "cores", "cor", "cor_por", "ordem", "base_minima"},
     "privacidade": {"mascarar_automatico", "mascarar"},
+    "visualizacao_web": {"echarts", "d3", "deck_gl"},
     "eventos": {"herdar", "feriados_br", "feriados_pais", "remover", "eventos",
                "regionais"},
     "analise": {"destaques", "fluxo", "qualidade", "descritiva", "decisao", "resultado",
@@ -741,7 +742,7 @@ _CAMPOS = {
               "tratamento_chaves_sem_correspondencia",
               "exigir_metadados_semanticos", "objetivo_analise",
               "perguntas_negocio", "responsavel", "privacidade",
-              "calendario", "hierarquias", "seguranca"},
+              "calendario", "hierarquias", "seguranca", "visualizacao_web"},
 }
 _COR_HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _CAMPOS_CALENDARIO = {"data", "ano", "semestre", "bimestre",
@@ -1002,6 +1003,23 @@ def _ligacoes_fato(fato):
             mapa = {}
         ligacoes.append((f"{nd} (papel {papel})", nd, mapa))
     return ligacoes
+
+
+def _validar_visualizacao_web(problemas, base, projeto):
+    viz = (projeto or {}).get("visualizacao_web")
+    if viz is None:
+        return
+    if not isinstance(viz, dict):
+        problemas.append(f"{base}.visualizacao_web: precisa ser um mapa "
+                         "(echarts, d3, deck_gl: true/false)")
+        return
+    _typos(problemas, f"{base}.visualizacao_web", viz,
+           "visualizacao_web", estrito=True)
+    for chave, valor in viz.items():
+        if chave in ("echarts", "d3", "deck_gl") and not isinstance(valor, bool):
+            problemas.append(
+                f"{base}.visualizacao_web.{chave}: true ou false "
+                f"(veio {valor!r})")
 
 
 def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
@@ -5989,6 +6007,7 @@ def validar_projetos(projetos) -> list[str]:
                 valor = serie_ml.get(campo) if isinstance(serie_ml, dict) else None
                 if valor is not None and (not isinstance(valor, int) or isinstance(valor, bool) or valor < 1):
                     problemas.append(f"{base}.ml.serie.{campo}: inteiro >= 1")
+        _validar_visualizacao_web(problemas, base, projeto)
         tabelas = projeto.get("tabelas")
         if not isinstance(tabelas, dict) or not tabelas:
             problemas.append(f"{base}.tabelas: projeto precisa declarar pelo menos uma tabela")
@@ -6211,6 +6230,7 @@ def validar_bancos(bancos) -> list[str]:
             continue
         problemas += problemas_segredos(banco, base)
         _typos(problemas, base, banco, "banco")
+        _validar_visualizacao_web(problemas, base, banco)
         if banco.get("schema_silver") and banco.get("schema_silver") == banco.get("schema_gold"):
             problemas.append(f"{base}: schema_silver e schema_gold iguais ({banco['schema_silver']!r}) "
                              "misturariam a camada tratada com a publicada")
