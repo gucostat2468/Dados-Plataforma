@@ -133,3 +133,109 @@ def test_config_visualizacao_web_validada():
                         "visualizacao_web": {"mapa3d": True}}}
     problemas = validar_projetos(projeto)
     assert any("mapa3d" in p for p in problemas)
+
+
+def _serie_longa(periodos, pontos_por_periodo=1):
+    linhas = []
+    for i in range(periodos):
+        for j in range(pontos_por_periodo):
+            linhas.append({"ano_mes": f"20{10 + i // 12:02d}-{i % 12 + 1:02d}",
+                           "canal": f"c{j}", "receita": 100.0 + i})
+    return {"agrupar_por": ["ano_mes", "canal"], "temporal": True,
+            "medidas": [{"nome": "receita", "formato": "moeda"}],
+            "linhas": linhas}
+
+
+def test_serie_longa_ganha_datazoom_e_meta_declarada(tmp_path):
+    projeto = {"descricao": "Loja", "relatorios": {
+        "tendencia": {"titulo": "Como a receita evolui mês a mês?",
+                      "grafico": "linha",
+                      "meta": {"medida": "receita", "valor": 500,
+                               "rotulo": "Meta mensal declarada"},
+                      "medidas": {"receita": {"soma": "valor"}}}}}
+    _, manifesto, html = _painel(tmp_path, projeto,
+                                 {"tendencia": _serie_longa(36)})
+    rel = manifesto["relatorios"][0]
+    assert rel["recursos"]["data_zoom"] is True
+    assert rel["recursos"]["dataset_encode"] is True
+    assert rel["recursos"]["amostragem_lttb"] is False
+    assert rel["meta"]["valor"] == 500
+    assert "dataset" in html and "dataZoom" in html and "markLine" in html
+    assert conferir_visualizacao(manifesto, html) == []
+
+
+def test_serie_curta_sem_meta_nao_forca_recurso(tmp_path):
+    projeto = {"descricao": "Loja", "relatorios": {
+        "tendencia": {"grafico": "linha",
+                      "medidas": {"receita": {"soma": "valor"}}}}}
+    _, manifesto, _ = _painel(tmp_path, projeto,
+                              {"tendencia": _serie_longa(6)})
+    rel = manifesto["relatorios"][0]
+    assert rel["recursos"]["data_zoom"] is False
+    assert rel["meta"] is None  # meta nunca inventada
+
+
+def test_serie_grande_ganha_lttb_e_progressivo(tmp_path):
+    projeto = {"descricao": "Loja", "relatorios": {
+        "tendencia": {"grafico": "linha",
+                      "medidas": {"receita": {"soma": "valor"}}}}}
+    _, manifesto, html = _painel(
+        tmp_path, projeto, {"tendencia": _serie_longa(120, 50)})  # 6000 pontos
+    rel = manifesto["relatorios"][0]
+    assert rel["recursos"]["amostragem_lttb"] is True
+    assert rel["recursos"]["progressivo"] is True
+    assert "sampling" in html and "progressive" in html
+
+
+def test_hexagono_so_com_geo_e_volume(tmp_path):
+    def rel_geo(n):
+        return {"agrupar_por": ["cidade", "latitude", "longitude"],
+                "medidas": [{"nome": "entregas", "formato": "inteiro"}],
+                "linhas": [{"cidade": f"c{i}", "latitude": -23.5 + i / 1000,
+                            "longitude": -46.6 + i / 1000, "entregas": 10}
+                           for i in range(n)]}
+    projeto = {"descricao": "Logística", "relatorios": {
+        "entregas_cidade": {"medidas": {"entregas": {"soma": "qtd"}}}}}
+    _, man_pouco, _ = _painel(tmp_path / "a", projeto,
+                              {"entregas_cidade": rel_geo(20)})
+    assert man_pouco["mapa"]["camadas"][0]["recursos"]["hexagono"] is False
+    _, man_muito, html = _painel(tmp_path / "b", projeto,
+                                 {"entregas_cidade": rel_geo(400)})
+    assert man_muito["mapa"]["camadas"][0]["recursos"]["hexagono"] is True
+    assert "HexagonLayer" in html
+    assert conferir_visualizacao(man_muito, html) == []
+
+
+def test_fluxo_ganha_rede_fisica_declarada(tmp_path):
+    fluxo = {"tabelas": [{"tabela": "pedidos", "origem": "planilha",
+                          "arquivos": 1, "linhas_bronze": 10,
+                          "duplicadas": 1, "quarentena": 1,
+                          "linhas_silver": 8}]}
+    projeto = {"descricao": "Loja", "relatorios": {
+        "por_estado": {"medidas": {"receita": {"soma": "valor"}}}}}
+    _, manifesto, html = _painel(tmp_path, projeto,
+                                 {"por_estado": _relatorio_categoria()},
+                                 fluxo=fluxo)
+    assert manifesto["visualizacao_web"]["recursos"]["rede_fisica"] is True
+    assert "forceSimulation" in html and "data-vista" in html
+
+
+def test_trava_reprova_recurso_declarado_ausente_no_html():
+    decisao = decidir_visualizacao({}, relatorios=[{"grafico": "linha"}],
+                                   camadas_mapa=[], fluxo=False)
+    decisao["recursos"] = {"hexagono": True}
+    manifesto = {"visualizacao_web": decisao}
+    html = ('<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/'
+            'dist/echarts.min.js"></script>')
+    problemas = conferir_visualizacao(manifesto, html)
+    assert any("hexagono" in p for p in problemas)
+
+
+def test_meta_invalida_reprova_na_config():
+    projeto = {"loja": {"tabelas": {"vendas": {"arquivos": "*.xlsx",
+                                                "chave": "id",
+                                                "colunas": {"id": {"tipo": "inteiro"}}}},
+                        "relatorios": {
+        "tendencia": {"grafico": "linha", "meta": {"valor": "muito"}}}}}
+    problemas = validar_projetos(projeto)
+    assert any(".meta" in p for p in problemas)

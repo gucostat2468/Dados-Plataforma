@@ -1270,6 +1270,9 @@
             "filtro": {
               "description": ""
             },
+            "meta": {
+              "description": "Meta declarada do relatório {medida, valor, rotulo}: vira linha de referência no painel; sem declarar, nenhuma meta é inventada"
+            },
             "grafico": {
               "description": "",
               "enum": [

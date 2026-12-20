@@ -8,6 +8,8 @@ from motor_lake.caminhos import GOLD, PAINEL, copiar_atomico, escrever_texto_ato
 from motor_lake.visualizacao_web import (conferir_visualizacao,
                                          configuracao_visualizacao,
                                          decidir_visualizacao,
+                                         recursos_deckgl,
+                                         recursos_echarts,
                                          relatorio_tem_geo,
                                          remover_scripts_inativos)
 
@@ -45,6 +47,47 @@ def _grafico_padrao(r_cfg: dict, rel_json: dict) -> str:
     if len(por) == 2 and not r_cfg.get("cor_por"):
         return "heatmap" if len(rel_json.get("linhas") or []) <= 40 else "barras"
     return "barras"
+
+
+def _meta_declarada(projeto: dict, r_cfg: dict, medidas_out: list):
+    """Meta declarada p/ markLine — nunca inventada.
+
+    Fontes, nesta ordem: ``meta`` do próprio relatório
+    ({medida, valor, rotulo}) e ``metas`` do projeto/analise casando
+    pelo nome da medida do painel. Sem declaração, None.
+    """
+    meta = r_cfg.get("meta")
+    if isinstance(meta, dict) and isinstance(meta.get("valor"), (int, float)) \
+            and not isinstance(meta.get("valor"), bool):
+        return {"medida": meta.get("medida"), "valor": meta["valor"],
+                "rotulo": meta.get("rotulo") or "Meta declarada"}
+    nomes = {m["nome"] for m in medidas_out}
+    for fonte in (projeto.get("metas"),
+                  (projeto.get("analise") or {}).get("metas")):
+        if isinstance(fonte, dict):
+            for alvo, valor in fonte.items():
+                numero = valor.get("valor") if isinstance(valor, dict) else valor
+                if alvo in nomes and isinstance(numero, (int, float)) \
+                        and not isinstance(numero, bool):
+                    return {"medida": alvo, "valor": numero,
+                            "rotulo": "Meta declarada"}
+    return None
+
+
+def _viz_com_recursos(projeto, relatorios_man, camadas_mapa, fluxo):
+    viz = decidir_visualizacao(projeto, relatorios=relatorios_man,
+                               camadas_mapa=camadas_mapa, fluxo=fluxo)
+    recursos = {}
+    for rel in relatorios_man:
+        for nome, ativo in (rel.get("recursos") or {}).items():
+            if isinstance(ativo, bool):
+                recursos[nome] = bool(recursos.get(nome) or ativo)
+    for camada in camadas_mapa:
+        recursos["hexagono"] = bool(recursos.get("hexagono")
+                                    or (camada.get("recursos") or {}).get("hexagono"))
+    recursos["rede_fisica"] = bool(fluxo)
+    viz["recursos"] = recursos
+    return viz
 
 
 def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
@@ -135,6 +178,11 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
                 "rotulos": rotulos,
                 "principal": principal,
                 "medidas": medidas_out,
+                "recursos": recursos_deckgl(sum(
+                    1 for l in (raw.get("linhas") or [])
+                    if isinstance(l, dict)
+                    and isinstance(l.get("latitude"), (int, float))
+                    and isinstance(l.get("longitude"), (int, float)))),
             })
             continue
 
@@ -155,6 +203,13 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
             "ordem": r_cfg.get("ordem"),
             "base_minima": r_cfg.get("base_minima"),
             "filtro": r_cfg.get("filtro"),
+            "meta": _meta_declarada(projeto, r_cfg, medidas_out),
+            "recursos": recursos_echarts(
+                graf,
+                periodos=len({l.get(por[0]) for l in (raw.get("linhas") or [])
+                              if isinstance(l, dict)}) if por else 0,
+                pontos=len(raw.get("linhas") or []),
+                meta_declarada=bool(_meta_declarada(projeto, r_cfg, medidas_out))),
         })
 
     manifesto = {
@@ -169,9 +224,8 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
         "mapa": {"camadas": camadas_mapa} if camadas_mapa else None,
         "fluxo": fluxo_rel,
         "star_schema": star_rel,
-        "visualizacao_web": decidir_visualizacao(
-            projeto, relatorios=relatorios_man,
-            camadas_mapa=camadas_mapa, fluxo=bool(fluxo_rel)),
+        "visualizacao_web": _viz_com_recursos(
+            projeto, relatorios_man, camadas_mapa, bool(fluxo_rel)),
         "tipo_modelagem": projeto.get("tipo_modelagem", "estrela"),
         "titulo_modelagem": projeto.get("titulo_modelagem"),
         "descricao_modelagem": projeto.get("descricao_modelagem"),

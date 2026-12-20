@@ -56,3 +56,24 @@ validação de configuração, nomeando o campo.
   negócio escondida.
 - Offline total (vendorizar as bibliotecas) é decisão por demanda,
   com tamanho/licença justificados, não padrão.
+
+## Recursos elevados por tamanho do dado (2026-12-20)
+
+Recurso só entra onde o dado justifica, declarado no manifesto
+(`recursos` por relatório/camada e agregado em
+`visualizacao_web.recursos`); a trava reprova recurso declarado
+ausente no HTML.
+
+| Recurso | Entra quando | Não entra quando |
+|---|---|---|
+| ECharts `dataset`+`encode` | gráfico de linha | outros gráficos |
+| ECharts `dataZoom` (régua + interno) | linha com mais de 24 períodos | série curta |
+| ECharts amostragem LTTB | linha com mais de 2.000 pontos | série menor (ponto a ponto) |
+| ECharts desenho progressivo | mais de 5.000 pontos | série menor |
+| ECharts `markLine` de meta | meta declarada (`meta: {medida, valor, rotulo}` no relatório, ou `metas` do projeto casando a medida) | sem declaração — meta nunca é inventada |
+| D3 vista Rede (`forceSimulation`) | há fluxo da esteira (mesmos nós/ligações do Sankey) | sem fluxo |
+| deck.gl `HexagonLayer` | geo com 300+ lugares (concentração) | poucas cidades (só bolha) |
+
+O fluxo D3 também ganhou zoom/pan e detalhe clicável/teclado por
+etapa; o mapa mantém bolha clicável e nome por cima do hexágono.
+Fallback continua: sem internet/CDN, tabela com os mesmos números.
