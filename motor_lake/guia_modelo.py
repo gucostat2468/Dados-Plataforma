@@ -22,7 +22,7 @@ from motor_lake.seguranca_modelo import (escrever_seguranca,
                                          montar_seguranca, papeis_declarados)
 
 
-def gerar_guia(nome, projeto, dims, fatos, calendario, relatorios, pasta_gold_final, caminho_md):
+def gerar_guia(nome, projeto, dims, fatos, calendario, relatorios, pasta_gold_final, caminho_md, pontes=None):
     linhas = [
         f"# Guia Power BI — {nome}",
         "",
@@ -34,8 +34,30 @@ def gerar_guia(nome, projeto, dims, fatos, calendario, relatorios, pasta_gold_fi
         linhas.append(f"- **Fato `{nf}`**: {len(df):,} linhas".replace(",", "."))
     for nd, df in dims.items():
         linhas.append(f"- **Dimensão `{nd}`**: {max(0, len(df)-1):,} linhas (+ linha `-1` Não informado)".replace(",", "."))
+    pontes = pontes or {}
+    pontes_cfg = (projeto.get("modelo") or {}).get("pontes") or {}
+    for np_, df in pontes.items():
+        pcfg = pontes_cfg.get(np_) or {}
+        linhas.append(
+            f"- **Ponte M:N `{np_}`**: {len(df):,} linhas ligando "
+            f"`{pcfg.get('fato')}` a `{pcfg.get('dimensao')}`"
+            + (f", peso de alocação `{pcfg['peso']}`"
+               if pcfg.get("peso") else ", sem peso")
+            + " (órfã cai no `-1` da dimensão, contada)".replace(
+                ",", "."))
     if len(calendario):
-        linhas.append(f"- **Calendário `dim_calendario`**: {len(calendario):,} dias (marcar como Tabela de Datas)".replace(",", "."))
+        # só manda marcar como Tabela de Datas com continuidade
+        # comprovada: amplitude > 40 anos sai com buracos e o Power
+        # BI recusaria a marcação
+        from motor_lake.star_schema_html import _info_calendario
+        info_cal = _info_calendario(calendario)
+        dias_fmt = f"{len(calendario):,}".replace(",", ".")
+        linhas.append(
+            f"- **Calendário `dim_calendario`**: {dias_fmt} dias "
+            + ("(marcar como Tabela de Datas)"
+               if info_cal["marcar"] else
+               f"(**não** marcar como Tabela de Datas: "
+               f"{info_cal['motivo']})"))
 
     linhas += ["", "## Relacionamentos (1 : N, direção única)"]
     fatos_cfg = (projeto.get("modelo") or {}).get("fatos") or {}
@@ -50,6 +72,53 @@ def gerar_guia(nome, projeto, dims, fatos, calendario, relatorios, pasta_gold_fi
             if len(calendario):
                 linhas.append(f"- `dim_calendario[data]` (1) → (*) `{nf}[{papel}]` "
                               "(INATIVA, linha tracejada — ativada na medida com USERELATIONSHIP)")
+        ja_ligadas = {nd for nd in cfg._lista(fcfg.get("dimensoes"))
+                      if nd in dims}
+        for entrada in cfg._lista(fcfg.get("papeis_dimensao")):
+            if not isinstance(entrada, dict):
+                continue
+            nd, papel = entrada.get("dimensao"), entrada.get("papel")
+            if nd not in dims or not papel:
+                linhas.append(
+                    f"- Papel `{papel}` de `{nd}` em `{nf}`: dimensão "
+                    "não publicada — relação NÃO criada (registrado, "
+                    "não some em silêncio)")
+                continue
+            sk_dim = dims[nd].columns[0]
+            ativa = nd not in ja_ligadas
+            ja_ligadas.add(nd)
+            linhas.append(
+                f"- `{nd}[{sk_dim}]` (1) → (*) "
+                f"`{nf}[{sk_dim}_{papel}]` (papel de dimensão "
+                f"`{papel}`"
+                + (", ATIVA — única ligação com esta dimensão)"
+                   if ativa else
+                   ", INATIVA, linha tracejada — só uma relação por "
+                   "par fato-dimensão pode ficar ativa; a medida "
+                   "oficial ativa com USERELATIONSHIP)"))
+    for np_, pcfg in pontes_cfg.items():
+        pcfg = pcfg if isinstance(pcfg, dict) else {}
+        nf_p, nd_p = pcfg.get("fato"), pcfg.get("dimensao")
+        if np_ not in pontes:
+            linhas.append(
+                f"- Ponte M:N `{np_}` ({nf_p} × {nd_p}): tabela não "
+                "publicada — relações NÃO criadas (registrado, não "
+                "some em silêncio)")
+            continue
+        grao_p = cfg._lista((fatos_cfg.get(nf_p) or {}).get("grao"))
+        sk_p = dims[nd_p].columns[0] if nd_p in dims else "sk"
+        orfas_p = int((pontes[np_][sk_p] == -1).sum()) \
+            if sk_p in pontes[np_] else 0
+        linhas.append(
+            f"- `{nf_p}[{' + '.join(grao_p)}]` (1) → (*) "
+            f"`{np_}[{' + '.join(grao_p)}]` e `{nd_p}[{sk_p}]` (1) "
+            f"→ (*) `{np_}[{sk_p}]` (ponte M:N, direção única nos "
+            "dois lados; nunca bidirecional — o recorte do fato "
+            "pela dimensão é pela medida oficial da ponte no "
+            "dicionário DAX"
+            + (f", ponderada pelo peso `{pcfg['peso']}`"
+               if pcfg.get("peso") else ", via TREATAS")
+            + f"; {orfas_p} linha(s) da ponte órfã(s) no `-1`)")
     analise_cfg = projeto.get("analise") or {}
     for bi in analise_cfg.get("bidirecionais") or []:
         if isinstance(bi, dict):
@@ -61,7 +130,7 @@ def gerar_guia(nome, projeto, dims, fatos, calendario, relatorios, pasta_gold_fi
                           f"filtra `{tr.get('fato')}[{tr.get('coluna_fato')}]` sem relacionamento")
 
     # dicionário DAX completo do projeto (.md para ler, .dax para colar)
-    catalogo = montar_catalogo(nome, projeto, dims, fatos, calendario)
+    catalogo = montar_catalogo(nome, projeto, dims, fatos, calendario, pontes=pontes)
     # segurança de linha/coluna declarada: papel gerado + aviso de que os
     # artefatos da esteira NÃO são filtrados por papel (vazamento clássico:
     # achar que o Excel/HTML também respeita o RLS)
@@ -784,7 +853,8 @@ def gerar_guia(nome, projeto, dims, fatos, calendario, relatorios, pasta_gold_fi
                    "só entram se declarados em `eventos` — o ciclo "
                    "não adivinha calendário escolar nem clima."]
     modelo_publicado = {t: [str(c) for c in df.columns]
-                        for t, df in {**fatos, **dims}.items()}
+                        for t, df in {**fatos, **dims,
+                                      **pontes}.items()}
     if len(calendario):
         modelo_publicado["dim_calendario"] = [str(c) for c in calendario.columns]
     arquivos = escrever_dicionario(catalogo, Path(caminho_md).parent, nome,

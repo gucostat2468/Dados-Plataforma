@@ -266,17 +266,19 @@ def _fim_ano_fiscal(projeto) -> str | None:
 
 
 def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml=None,
-                    nome_calendario="dim_calendario"):
+                    nome_calendario="dim_calendario", pontes=None):
     """Catálogo DAX do modelo publicado (fato/dimensões/calendário)."""
     projeto = projeto or {}
     modelo_cfg = projeto.get("modelo") or {}
     fatos_cfg = modelo_cfg.get("fatos") or {}
     dims_cfg = modelo_cfg.get("dimensoes") or {}
     dims, fatos = dims or {}, fatos or {}
+    pontes = pontes or {}
     tem_cal, motivo_cal = _calendario_confiavel(calendario, projeto)
     fim_fiscal = _fim_ano_fiscal(projeto)
-    reservados = [c for df in {**dims, **fatos}.values() for c in _colunas(df)]
-    reservados += list(dims) + list(fatos)
+    reservados = [c for df in {**dims, **fatos, **pontes}.values()
+                  for c in _colunas(df)]
+    reservados += list(dims) + list(fatos) + list(pontes)
     cat = _Catalogo(nome, reservados, (projeto.get("analise") or {}).get("personas"))
     analise_cfg = projeto.get("analise") if isinstance(projeto.get("analise"), dict) else {}
     simbolo = cfg.simbolo_moeda(projeto)
@@ -294,7 +296,8 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
     # produção (referência inexistente, soma de não-aditiva, time
     # intelligence de fato sem ligação com o calendário)
     modelo_publicado: dict[str, list[str]] = {
-        n: _colunas(df) for n, df in {**dims, **fatos}.items()}
+        n: _colunas(df)
+        for n, df in {**dims, **fatos, **pontes}.items()}
     if calendario is not None and _colunas(calendario):
         modelo_publicado[nome_calendario] = _colunas(calendario)
     agregacoes_meta: dict[str, dict[str, str]] = {}
@@ -1783,6 +1786,93 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
                         "Declare a coluna no fato e um calendário contínuo.",
                         "USERELATIONSHIP sem relação inativa criada devolve erro no Power BI.",
                         status="sugestao", tabela=nf)
+        # papel de dimensão (role-playing): sk_<dim>_<papel> é
+        # relação nomeada com a mesma dimensão. Só UMA relação por
+        # par fato-dimensão pode ficar ativa no Power BI: papel
+        # seguinte entra INATIVO e a medida oficial ativa com
+        # USERELATIONSHIP; papel único é a ligação ativa e a
+        # medida sai sem USERELATIONSHIP. Declarado sem coluna
+        # publicada vira sugestão nomeada, nunca some.
+        ja_ligadas = {nd for nd in cfg._lista(fcfg.get("dimensoes"))
+                      if nd in dims}
+        for entrada in cfg._lista(fcfg.get("papeis_dimensao")):
+            if not isinstance(entrada, dict):
+                continue
+            nd, papel = entrada.get("dimensao"), entrada.get("papel")
+            if not nd or not papel:
+                continue
+            rot_papel = _legivel(str(papel))
+            rot_dim = _legivel(str(nd).removeprefix("dim_"))
+            sk_dim = _colunas(dims[nd])[0] \
+                if nd in dims and _colunas(dims[nd]) else None
+            sk_papel = f"{sk_dim}_{papel}" if sk_dim else None
+            if sk_papel and sk_papel in cols:
+                ativa = nd not in ja_ligadas
+                ja_ligadas.add(nd)
+                nome_m = (f"{principal} por {rot_dim.lower()} "
+                          f"({rot_papel.lower()})")
+                dax_m = (f"{nome_m} = CALCULATE({_mref(principal)}"
+                         + (f", USERELATIONSHIP({_ref(nf, sk_papel)}, "
+                            f"{_ref(nd, sk_dim)}))" if not ativa
+                            else ")"))
+                cat.add(
+                    "Dimensões e papéis", nome_m, dax_m,
+                    f"O mesmo resultado, mas recortado por "
+                    f"{rot_dim.lower()} no papel de "
+                    f"{rot_papel.lower()} (coluna {sk_papel}), não "
+                    "pela ligação principal da dimensão.",
+                    formato(principal),
+                    f"{principal}; {_ref(nf, sk_papel)}; "
+                    f"{nd}[{sk_dim}]",
+                    f"Gráfico por {rot_dim.lower()} "
+                    f"({rot_papel.lower()}) ao lado do recorte "
+                    "principal, sem duplicar a dimensão.",
+                    ("Exige a relação INATIVA (linha tracejada) "
+                     f"{nf}[{sk_papel}] → {nd}[{sk_dim}] criada no "
+                     "modelo: só uma relação por par fato-dimensão "
+                     "pode ficar ativa, e USERELATIONSHIP sem a "
+                     "relação inativa dá erro no Power BI."
+                     if not ativa else
+                     "É a única ligação com esta dimensão: relação "
+                     "ATIVA, sem USERELATIONSHIP."),
+                    tabela=nf)
+                cat.add(
+                    "Qualidade",
+                    f"% sem {rot_dim} ({rot_papel.lower()}) "
+                    f"({rotulo})",
+                    f"% sem {rot_dim} ({rot_papel.lower()}) "
+                    f"({rotulo}) = DIVIDE(CALCULATE(COUNTROWS("
+                    f"{_tab(nf)}), {_ref(nf, sk_papel)} = -1), "
+                    f"COUNTROWS({_tab(nf)}))",
+                    f"Que fatia das linhas caiu no 'Não informado' "
+                    f"no papel de {rot_papel.lower()} por não achar "
+                    "par na dimensão (órfã ou chave nula).",
+                    "Percentual", _ref(nf, sk_papel),
+                    "Semáforo de qualidade do papel: acima de 5%, "
+                    "revisar a origem.",
+                    "A linha -1 é o membro 'Não informado' criado "
+                    "pela esteira.", tabela=nf)
+            else:
+                motivo = (f"dimensão {nd} não publicada"
+                          if nd not in dims else
+                          f"coluna {sk_papel} não está no fato "
+                          "publicado")
+                cat.add(
+                    "Dimensões e papéis",
+                    f"{principal} por {rot_dim.lower()} "
+                    f"({rot_papel.lower()}) (sugestão)",
+                    f"// SUGESTÃO: papel de dimensão declarado "
+                    f"({nd}, papel {papel}), mas {motivo}. Corrija "
+                    "e rode de novo para gerar a medida oficial "
+                    "do papel.",
+                    "Papel de dimensão declarado sem base válida "
+                    "neste modelo.",
+                    formato(principal), motivo,
+                    "Declare a ligação do papel e publique a "
+                    "coluna sk do papel.",
+                    "Medida de papel sem relação criada devolve "
+                    "erro ou recorte errado no Power BI.",
+                    status="sugestao", tabela=nf)
         fluxo_cfg = analise_cfg.get("fluxo") if isinstance(analise_cfg.get("fluxo"), dict) else {}
         extras_data = [c for c in colunas_data
                        if c not in ("data", data_ativa) and c not in papeis
@@ -2056,6 +2146,184 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
                     "Declare as medidas-base no modelo deste projeto.",
                     "Cada projeto é um projeto: regra de outro projeto não se aplica aqui.",
                     status="sugestao")
+
+    # ponte M:N declarada (modelo.pontes): fato 1:* ponte *:1
+    # dimensão. Somar o fato direto por essa dimensão duplicaria a
+    # linha em cada membro; a medida oficial recorta pela ponte —
+    # ponderada pelo peso quando declarado, TREATAS sem peso.
+    # Ponte declarada sem tabela publicada vira sugestão nomeada.
+    pontes_cfg = modelo_cfg.get("pontes") or {}
+    for np_, pcfg in pontes_cfg.items():
+        pcfg = pcfg if isinstance(pcfg, dict) else {}
+        nf_p, nd_p = pcfg.get("fato"), pcfg.get("dimensao")
+        peso_p = pcfg.get("peso")
+        rot_ponte = _legivel(str(np_).removeprefix("ponte_"))
+        rot_dim = _legivel(str(nd_p or "").removeprefix("dim_"))
+        df_p = pontes.get(np_)
+        principal_p = principais.get(nf_p)
+        sk_p = _colunas(dims[nd_p])[0] \
+            if nd_p in dims and _colunas(dims[nd_p]) else None
+        grao_p = [g for g in cfg._lista(
+            (fatos_cfg.get(nf_p) or {}).get("grao"))
+            if df_p is not None and g in _colunas(df_p)
+            and nf_p in fatos and g in _colunas(fatos[nf_p])]
+        if df_p is None or not principal_p or not sk_p \
+                or sk_p not in _colunas(df_p) or not grao_p:
+            motivo = ("tabela da ponte não publicada"
+                      if df_p is None else
+                      "fato/dimensão/grão da ponte não confere com "
+                      "o publicado")
+            cat.add(
+                "Ponte M:N", f"{rot_ponte} (sugestão)",
+                f"// SUGESTÃO: ponte M:N declarada ({np_}: "
+                f"{nf_p} × {nd_p}), mas {motivo}. Corrija e rode "
+                "de novo para gerar as medidas oficiais da ponte.",
+                "Ponte declarada sem base válida neste modelo.",
+                "Número", motivo,
+                "Publique a ponte com grão do fato + sk da "
+                "dimensão (+ peso, se houver alocação).",
+                "Recortar o fato por dimensão M:N sem ponte "
+                "duplica a linha em cada membro.",
+                status="sugestao", tabela=nf_p or "")
+            continue
+        cat.add(
+            "Ponte M:N", f"Linhas {rot_ponte}",
+            f"Linhas {rot_ponte} = COUNTROWS({_tab(np_)})",
+            f"Quantas ligações fato × {rot_dim.lower()} a ponte "
+            "publicou no recorte escolhido.",
+            "Inteiro", np_,
+            "Cartão de conferência da ponte contra o publicado.",
+            "Linha da ponte não é linha do fato: um fato com 3 "
+            f"{rot_dim.lower()} gera 3 linhas aqui.", tabela=np_)
+        cat.add(
+            "Ponte M:N", f"Membros {rot_dim} via {rot_ponte}",
+            f"Membros {rot_dim} via {rot_ponte} = CALCULATE("
+            f"DISTINCTCOUNT({_ref(np_, sk_p)}), "
+            f"{_ref(np_, sk_p)} <> -1)",
+            f"Quantos membros de {rot_dim.lower()} aparecem "
+            "ligados pela ponte no recorte (sem contar o -1 "
+            "'Não informado').",
+            "Inteiro", _ref(np_, sk_p),
+            f"Cartão de cobertura de {rot_dim.lower()} no "
+            "recorte.", "Membro órfão (-1) fica fora de propósito; "
+            "a fatia órfã é a medida de qualidade da ponte.",
+            tabela=np_)
+        cat.add(
+            "Qualidade", f"% órfã {rot_ponte}",
+            f"% órfã {rot_ponte} = DIVIDE(CALCULATE(COUNTROWS("
+            f"{_tab(np_)}), {_ref(np_, sk_p)} = -1), "
+            f"COUNTROWS({_tab(np_)}))",
+            "Que fatia das linhas da ponte caiu no -1 'Não "
+            "informado' por membro sem correspondência na "
+            "dimensão (órfã ou chave nula, contada).",
+            "Percentual", _ref(np_, sk_p),
+            "Semáforo de qualidade da ponte: acima de 5%, "
+            "revisar a origem.",
+            "Órfã continua no total geral; só não recorta por "
+            f"{rot_dim.lower()}.", tabela=np_)
+        if peso_p and peso_p in _colunas(df_p):
+            cat.add(
+                "Ponte M:N", f"Peso total {rot_ponte}",
+                f"Peso total {rot_ponte} = SUM({_ref(np_, peso_p)})",
+                "Soma dos pesos de alocação da ponte no recorte: "
+                "conferência de que a repartição fecha (peso por "
+                "linha do fato somando a fração declarada).",
+                "Decimal", _ref(np_, peso_p),
+                "Cartão de conferência da alocação por "
+                f"{rot_dim.lower()}.",
+                "Peso é fração de alocação, não medida de negócio: "
+                "não some peso como se fosse valor do fato.",
+                tabela=np_)
+            if len(grao_p) == 1:
+                g = grao_p[0]
+                nome_m = (f"{principal_p} ponderado por "
+                          f"{rot_dim.lower()} ({rot_ponte})")
+                cat.add(
+                    "Ponte M:N", nome_m,
+                    f"{nome_m} = SUMX({_tab(np_)}, "
+                    f"{_ref(np_, peso_p)} * CALCULATE("
+                    f"{_mref(principal_p)}, TREATAS("
+                    f"{{{_ref(np_, g)}}}, {_ref(nf_p, g)})))",
+                    f"{principal_p} repartido por "
+                    f"{rot_dim.lower()} pelo peso da ponte: cada "
+                    "linha do fato entra só na fração do peso, e "
+                    "a soma dos membros volta ao total.",
+                    formato(principal_p),
+                    f"{principal_p}; {_ref(np_, peso_p)}; "
+                    f"{_ref(np_, g)}; {_ref(nf_p, g)}",
+                    f"Gráfico por {rot_dim.lower()} sem duplicar "
+                    "o fato em cada membro.",
+                    "Exige as relações fato → ponte e dimensão → "
+                    "ponte criadas (direção única) e peso somando "
+                    "a fração declarada por linha do fato; peso "
+                    "errado reparte errado em silêncio.",
+                    tabela=nf_p)
+            else:
+                cat.add(
+                    "Ponte M:N",
+                    f"{principal_p} ponderado por "
+                    f"{rot_dim.lower()} ({rot_ponte}) (sugestão)",
+                    f"// SUGESTÃO: grão composto "
+                    f"({' + '.join(grao_p)}) com peso {peso_p}: "
+                    "monte a ponderada com SUMX sobre a ponte e "
+                    "TREATAS do grão composto conferindo o total "
+                    "contra a medida principal antes de oficializar.",
+                    "Ponderada de grão composto pede conferência "
+                    "manual do total.",
+                    formato(principal_p),
+                    f"{principal_p}; {_ref(np_, peso_p)}",
+                    "Confira a soma dos membros contra o total "
+                    "geral antes de usar.",
+                    "Grão composto errado no TREATAS reparte para "
+                    "a linha errada do fato.",
+                    status="sugestao", tabela=nf_p)
+        else:
+            if len(grao_p) == 1:
+                g = grao_p[0]
+                nome_m = (f"{principal_p} via {rot_ponte} "
+                          f"({rot_dim.lower()})")
+                cat.add(
+                    "Ponte M:N", nome_m,
+                    f"{nome_m} = CALCULATE({_mref(principal_p)}, "
+                    f"TREATAS(VALUES({_ref(np_, g)}), "
+                    f"{_ref(nf_p, g)}))",
+                    f"{principal_p} só das linhas do fato ligadas "
+                    f"ao recorte de {rot_dim.lower()} pela ponte, "
+                    "contando cada linha do fato uma vez.",
+                    formato(principal_p),
+                    f"{principal_p}; {_ref(np_, g)}; "
+                    f"{_ref(nf_p, g)}",
+                    f"Gráfico por {rot_dim.lower()} sem duplicar: "
+                    "a soma dos membros pode passar do total "
+                    "(linha em vários membros conta em cada um).",
+                    "Sem peso não há repartição: para a soma dos "
+                    "membros fechar no total, declare peso na "
+                    "ponte. Exige relações fato → ponte e "
+                    "dimensão → ponte (direção única).",
+                    tabela=nf_p)
+            else:
+                colunas_treatas = ", ".join(
+                    _ref(np_, g) for g in grao_p)
+                destino = ", ".join(_ref(nf_p, g) for g in grao_p)
+                nome_m = (f"{principal_p} via {rot_ponte} "
+                          f"({rot_dim.lower()})")
+                cat.add(
+                    "Ponte M:N", nome_m,
+                    f"{nome_m} = CALCULATE({_mref(principal_p)}, "
+                    f"TREATAS(SUMMARIZE({_tab(np_)}, "
+                    f"{colunas_treatas}), {destino}))",
+                    f"{principal_p} só das linhas do fato ligadas "
+                    f"ao recorte de {rot_dim.lower()} pela ponte "
+                    "(grão composto), cada linha uma vez.",
+                    formato(principal_p),
+                    f"{principal_p}; {colunas_treatas}; {destino}",
+                    f"Gráfico por {rot_dim.lower()} sem duplicar "
+                    "o fato.",
+                    "Sem peso a soma dos membros pode passar do "
+                    "total; declare peso para repartir. Exige "
+                    "relações fato → ponte e dimensão → ponte "
+                    "(direção única).",
+                    tabela=nf_p)
 
     # metas declaradas: por último, para valer também sobre medida de
     # razão/condição/fluxo/ML. Meta sem medida correspondente NÃO some em
