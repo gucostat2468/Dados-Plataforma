@@ -239,3 +239,121 @@ def test_meta_invalida_reprova_na_config():
         "tendencia": {"grafico": "linha", "meta": {"valor": "muito"}}}}}
     problemas = validar_projetos(projeto)
     assert any(".meta" in p for p in problemas)
+
+
+def test_origem_destino_vira_sankey_e_chord_declarado_ativa_d3(tmp_path):
+    rel = {"agrupar_por": ["origem", "destino"],
+           "medidas": [{"nome": "clientes", "formato": "inteiro"}],
+           "linhas": [{"origem": "Indicação", "destino": "Conversa", "clientes": 90},
+                      {"origem": "Conversa", "destino": "Cliente", "clientes": 60},
+                      {"origem": "Redes sociais", "destino": "Conversa", "clientes": 40}]}
+    projeto = {"descricao": "Canais sintéticos", "relatorios": {
+        "fluxo": {"titulo": "De onde para onde os clientes migram?",
+                  "medidas": {"clientes": {"soma": "qtd"}}}}}
+    _, manifesto, html = _painel(tmp_path / "a", projeto, {"fluxo": rel})
+    assert manifesto["relatorios"][0]["grafico"] == "sankey"
+    assert manifesto["visualizacao_web"]["recursos"]["sankey"] is True
+    assert manifesto["relatorios"][0]["visuais_avancados"]["chord"]["aplicavel"]
+    assert "sankey" in html
+    projeto["relatorios"]["fluxo"]["grafico"] = "chord"
+    _, man2, html2 = _painel(tmp_path / "b", projeto, {"fluxo": rel})
+    assert man2["visualizacao_web"]["bibliotecas"]["d3"]["ativa"]
+    assert man2["visualizacao_web"]["recursos"]["chord"] is True
+    assert conferir_visualizacao(man2, html2) == []
+
+
+def test_dia_a_dia_vira_calendario_e_curto_nao(tmp_path):
+    def rel_dias(n):
+        return {"agrupar_por": ["data"],
+                "medidas": [{"nome": "pedidos", "formato": "inteiro"}],
+                "linhas": [{"data": f"2025-{(i // 28) + 1:02d}-{(i % 28) + 1:02d}",
+                            "pedidos": 10 + i} for i in range(n)]}
+    projeto = {"descricao": "Pedidos", "relatorios": {
+        "por_dia": {"medidas": {"pedidos": {"soma": "qtd"}}}}}
+    _, man, html = _painel(tmp_path / "a", projeto, {"por_dia": rel_dias(90)})
+    assert man["relatorios"][0]["grafico"] == "calendario"
+    assert "calendar" in html
+    _, man2, _ = _painel(tmp_path / "b", projeto, {"por_dia": rel_dias(10)})
+    assert man2["relatorios"][0]["grafico"] != "calendario"
+    assert man2["relatorios"][0]["visuais_avancados"]["calendario"][
+        "motivo_ausencia"]
+
+
+def test_treemap_arvore_paralelas_declarados(tmp_path):
+    rel = {"agrupar_por": ["categoria", "subcategoria"],
+           "medidas": [{"nome": "receita", "formato": "moeda"},
+                       {"nome": "margem", "formato": "percentual"},
+                       {"nome": "giro", "formato": "decimal"},
+                       {"nome": "nota", "formato": "decimal"}],
+           "linhas": [{"categoria": "Eletrônicos", "subcategoria": "Celulares",
+                       "receita": 500.0, "margem": 0.2, "giro": 3.0, "nota": 4.5},
+                      {"categoria": "Casa", "subcategoria": "Cozinha",
+                       "receita": 300.0, "margem": 0.3, "giro": 2.0, "nota": 4.8},
+                      {"categoria": "Casa", "subcategoria": "Banho",
+                       "receita": 100.0, "margem": 0.25, "giro": 1.5, "nota": 4.2},
+                      {"categoria": "Esporte", "subcategoria": "Corrida",
+                       "receita": 200.0, "margem": 0.35, "giro": 2.5, "nota": 4.6},
+                      {"categoria": "Esporte", "subcategoria": "Futebol",
+                       "receita": 150.0, "margem": 0.3, "giro": 2.2, "nota": 4.4}]}
+    for grafico, bib in (("treemap", "echarts"), ("arvore", "d3"),
+                         ("paralelas", "d3")):
+        projeto = {"descricao": "Loja", "relatorios": {
+            "cats": {"grafico": grafico,
+                     "medidas": {"receita": {"soma": "valor"}}}}}
+        _, man, html = _painel(tmp_path / grafico, projeto, {"cats": rel})
+        assert man["visualizacao_web"]["bibliotecas"][bib]["ativa"]
+        assert man["visualizacao_web"]["recursos"][grafico] is True
+        assert man["relatorios"][0]["visuais_avancados"]["paralelas"]["aplicavel"]
+        assert conferir_visualizacao(man, html) == []
+
+
+def test_deck_recursos_por_volume_e_tempo(tmp_path):
+    def rel_geo(n, com_tempo=False):
+        por = ["cidade", "latitude", "longitude"] + (["horario"] if com_tempo else [])
+        return {"agrupar_por": por,
+                "medidas": [{"nome": "entregas", "formato": "inteiro"}],
+                "linhas": [{"cidade": f"c{i % 20}", "latitude": -23.5 + i / 10000,
+                            "longitude": -46.6 + i / 10000, "entregas": 5,
+                            **({"horario": i * 60} if com_tempo else {})}
+                           for i in range(n)]}
+    projeto = {"descricao": "Logística", "relatorios": {
+        "mapa": {"medidas": {"entregas": {"soma": "qtd"}}}}}
+    _, man, _ = _painel(tmp_path / "a", projeto, {"mapa": rel_geo(20)})
+    rec = man["mapa"]["camadas"][0]["recursos"]
+    assert rec["colunas3d"] is True and rec["heatmap_geo"] is False
+    _, man2, html2 = _painel(tmp_path / "b", projeto, {"mapa": rel_geo(1200)})
+    rec2 = man2["mapa"]["camadas"][0]["recursos"]
+    assert rec2["heatmap_geo"] is True and rec2["hexagono"] is True
+    assert "HeatmapLayer" in html2 and "ColumnLayer" in html2
+    projeto["relatorios"]["mapa"]["grafico"] = "trips"
+    _, man3, html3 = _painel(tmp_path / "c", projeto,
+                             {"mapa": rel_geo(60, com_tempo=True)})
+    assert man3["mapa"]["camadas"][0]["recursos"]["trips"] is True
+    assert "TripsLayer" in html3 and "ArcLayer" in html3
+    assert conferir_visualizacao(man3, html3) == []
+
+
+def test_sem_dado_avancado_ausencia_declarada(tmp_path):
+    projeto = {"descricao": "Loja", "relatorios": {
+        "por_estado": {"medidas": {"receita": {"soma": "valor"}}}}}
+    _, man, _ = _painel(tmp_path, projeto,
+                        {"por_estado": _relatorio_categoria()})
+    visuais = man["relatorios"][0]["visuais_avancados"]
+    assert not visuais["sankey"]["aplicavel"]
+    assert "origem" in visuais["sankey"]["motivo_ausencia"]
+    assert not visuais["heatmap_geo"]["aplicavel"]
+    assert man["visualizacao_web"]["visuais_por_relatorio"]["por_estado"]
+
+
+def test_migracao_com_ciclo_vira_chord_nao_sankey(tmp_path):
+    # Sankey é fluxo sem volta: migração que vai e volta tem ciclo e
+    # o ECharts recusa — a detecção manda para chord (D3)
+    rel = {"agrupar_por": ["origem", "destino"],
+           "medidas": [{"nome": "clientes", "formato": "inteiro"}],
+           "linhas": [{"origem": "Loja", "destino": "App", "clientes": 90},
+                      {"origem": "App", "destino": "Loja", "clientes": 20}]}
+    projeto = {"descricao": "Canais", "relatorios": {
+        "fluxo": {"medidas": {"clientes": {"soma": "qtd"}}}}}
+    _, man, _ = _painel(tmp_path, projeto, {"fluxo": rel})
+    assert man["relatorios"][0]["grafico"] == "chord"
+    assert not man["relatorios"][0]["visuais_avancados"]["sankey"]["aplicavel"]

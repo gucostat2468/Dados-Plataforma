@@ -61,7 +61,10 @@
 #   titulo / descricao (opcionais): o que aparece no cartão do painel, em linguagem de negócio
 #   aba         nome ou indice (comeca em 0) da aba lida; uma tabela por aba com dados
 #   sem agrupar_por: o relatório vira os cartões de KPI do painel
-#   grafico (opcional): linha | barras | heatmap | tabela (sem ele, o painel escolhe)
+#   grafico (opcional): linha | barras | heatmap | tabela | sankey | calendario |
+#            treemap | chord | paralelas | arvore | trips | heatmap_geo | colunas3d
+#            (sem ele, o painel escolhe pela forma do dado: origem+destino vira
+#            Sankey, dia a dia longo vira calendário, geo vira mapa)
 #   principal (opcional): a medida que o gráfico mostra (sem ela, o painel escolhe)
 #   cores (opcional): {valor: "#RRGGBB"} -> cor fixa de cada valor, com legenda (ex.: Promotor verde)
 #   cor_por (opcional): qual dos 2 agrupamentos dá a cor das barras (o outro dá o nome da barra)

@@ -1276,12 +1276,21 @@
             "grafico": {
               "description": "",
               "enum": [
+                "arvore",
                 "barras",
+                "calendario",
+                "chord",
+                "colunas3d",
                 "empilhado",
                 "heatmap",
+                "heatmap_geo",
                 "linha",
                 "mapa",
-                "tabela"
+                "paralelas",
+                "sankey",
+                "tabela",
+                "treemap",
+                "trips"
               ]
             },
             "medidas": {

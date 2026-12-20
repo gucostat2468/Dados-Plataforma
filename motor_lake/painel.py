@@ -9,6 +9,7 @@ from motor_lake.visualizacao_web import (conferir_visualizacao,
                                          configuracao_visualizacao,
                                          decidir_visualizacao,
                                          recursos_deckgl,
+                                         detectar_visuais,
                                          recursos_echarts,
                                          relatorio_tem_geo,
                                          remover_scripts_inativos)
@@ -42,6 +43,18 @@ def _grafico_padrao(r_cfg: dict, rel_json: dict) -> str:
     if r_cfg.get("grafico"):
         return r_cfg["grafico"]
     por = rel_json.get("agrupar_por") or []
+    # forma do dado manda: fluxo origem→destino vira Sankey;
+    # dia a dia longo vira calendário (detecção declarada no manifesto)
+    visuais = detectar_visuais(por, rel_json.get("linhas"),
+                               rel_json.get("medidas"))
+    if visuais["sankey"]["aplicavel"]:
+        return "sankey"
+    if visuais["chord"]["aplicavel"]:
+        # origem→destino com ciclo (migração que vai e volta):
+        # Sankey recusaria; chord é o visual certo
+        return "chord"
+    if visuais["calendario"]["aplicavel"]:
+        return "calendario"
     if rel_json.get("temporal"):
         return "linha"
     if len(por) == 2 and not r_cfg.get("cor_por"):
@@ -83,10 +96,21 @@ def _viz_com_recursos(projeto, relatorios_man, camadas_mapa, fluxo):
             if isinstance(ativo, bool):
                 recursos[nome] = bool(recursos.get(nome) or ativo)
     for camada in camadas_mapa:
-        recursos["hexagono"] = bool(recursos.get("hexagono")
-                                    or (camada.get("recursos") or {}).get("hexagono"))
+        for nome, ativo in (camada.get("recursos") or {}).items():
+            if isinstance(ativo, bool):
+                recursos[nome] = bool(recursos.get(nome) or ativo)
+    # visual avançado declarado no gráfico também é recurso do painel
+    for rel in relatorios_man:
+        if rel.get("grafico") in ("sankey", "calendario", "treemap",
+                                  "chord", "paralelas", "arvore"):
+            recursos[rel["grafico"]] = True
     recursos["rede_fisica"] = bool(fluxo)
     viz["recursos"] = recursos
+    # inventário por relatório: o que o dado justifica e o que ficou
+    # fora com motivo — ausência declarada, nunca visual inventado
+    viz["visuais_por_relatorio"] = {
+        rel["id"]: rel.get("visuais_avancados") or {}
+        for rel in relatorios_man}
     return viz
 
 
@@ -164,7 +188,7 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
                 and relatorio_tem_geo(por, raw.get("linhas"))):
             graf = "mapa"
 
-        if graf == "mapa":
+        if graf in ("mapa", "trips", "heatmap_geo", "colunas3d"):
             rotulos = [c for c in por if c not in ("latitude", "longitude")]
             camadas_mapa.append({
                 "id": nr,
@@ -178,11 +202,18 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
                 "rotulos": rotulos,
                 "principal": principal,
                 "medidas": medidas_out,
-                "recursos": recursos_deckgl(sum(
-                    1 for l in (raw.get("linhas") or [])
-                    if isinstance(l, dict)
-                    and isinstance(l.get("latitude"), (int, float))
-                    and isinstance(l.get("longitude"), (int, float)))),
+                "grafico": graf,
+                "recursos": recursos_deckgl(
+                    sum(1 for l in (raw.get("linhas") or [])
+                        if isinstance(l, dict)
+                        and isinstance(l.get("latitude"), (int, float))
+                        and isinstance(l.get("longitude"), (int, float))),
+                    grafico=graf,
+                    tem_tempo=any(c in por for c in
+                                  ("horario", "hora", "timestamp",
+                                   "data_hora", "momento"))),
+                "visuais_avancados": detectar_visuais(
+                    por, raw.get("linhas"), raw.get("medidas")),
             })
             continue
 
@@ -192,7 +223,8 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
             "descricao": r_cfg.get("descricao") or "",
             "arquivo": f"dados/{nr}.json",
             "grafico": graf,
-            "largo": graf == "linha",
+            "largo": graf in ("linha", "sankey", "calendario", "treemap",
+                              "chord", "paralelas", "arvore"),
             "agrupar_por": por,
             "x": por[0] if por else None,
             "serie": por[1] if len(por) > 1 else None,
@@ -210,6 +242,8 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
                               if isinstance(l, dict)}) if por else 0,
                 pontos=len(raw.get("linhas") or []),
                 meta_declarada=bool(_meta_declarada(projeto, r_cfg, medidas_out))),
+            "visuais_avancados": detectar_visuais(
+                por, raw.get("linhas"), raw.get("medidas")),
         })
 
     manifesto = {

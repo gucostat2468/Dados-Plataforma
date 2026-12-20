@@ -704,7 +704,72 @@ function destaqueTexto(rel, linhas, medida, formato) {
   return texto + ".";
 }
 
-const MONTADORES = { linha: opcaoLinha, barras: opcaoBarras, heatmap: opcaoHeatmap, empilhado: opcaoEmpilhado };
+
+// SANKEY (ECharts): fluxo entre etapas — largura da faixa = valor que
+// passa de origem para destino. Só entra com origem+destino+valor.
+function opcaoSankey(rel, linhas, medida, formato) {
+  const origem = rel.agrupar_por.includes("origem") ? "origem" : rel.x;
+  const destino = rel.agrupar_por.includes("destino") ? "destino" : rel.serie;
+  const nomes = [...new Set(linhas.flatMap(l => [rotular(l[origem]), rotular(l[destino])]))];
+  const links = linhas.filter(l => (l[medida] || 0) > 0).map(l => ({
+    source: rotular(l[origem]), target: rotular(l[destino]), value: l[medida] }));
+  return { ...base,
+    tooltip: { trigger: "item", formatter: p => p.dataType === "edge"
+      ? `<b>${esc(p.data.source)} → ${esc(p.data.target)}</b>: ${formatar(p.data.value, formato)}`
+      : `<b>${esc(p.name)}</b>: ${formatar(p.value, formato)}` },
+    series: [{ type: "sankey", emphasis: { focus: "adjacency" },
+      data: nomes.map((name, i) => ({ name, itemStyle: { color: PALETA[i % PALETA.length] } })),
+      links, label: { color: "#1B2230", fontSize: 12 },
+      lineStyle: { color: "gradient", opacity: 0.45, curveness: 0.5 } }] };
+}
+
+// CALENDÁRIO (ECharts): um quadradinho por dia; cor = valor do dia
+// (legenda diz a escala; dia sem dado fica vazio, nunca zero fingido).
+function opcaoCalendario(rel, linhas, medida, formato) {
+  const dados = linhas.map(l => [String(l[rel.x]).slice(0, 10), l[medida]])
+    .filter(d => d[1] !== null && d[1] !== undefined);
+  const anos = [...new Set(dados.map(d => d[0].slice(0, 4)))].sort();
+  const valores = dados.map(d => d[1]);
+  return { ...base,
+    tooltip: { formatter: p => `<b>${esc(p.value[0])}</b>: ${formatar(p.value[1], formato)}` },
+    visualMap: { min: Math.min(...valores), max: Math.max(...valores), calculable: false,
+      orient: "horizontal", left: "center", bottom: 0,
+      text: [formatar(Math.max(...valores), formato, true), formatar(Math.min(...valores), formato, true)],
+      inRange: { color: ["#EAF0F7", "#8FB0D3", "#1F4E78"] }, textStyle: { color: "#5F6B7A" } },
+    calendar: anos.map((ano, i) => ({ range: ano, top: 30 + i * 150, left: 50, right: 20,
+      cellSize: ["auto", 16], itemStyle: { borderColor: "#fff", borderWidth: 2 },
+      dayLabel: { nameMap: ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"], color: "#5F6B7A" },
+      monthLabel: { nameMap: ["jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez"], color: "#3E4757" },
+      yearLabel: { color: "#1B2230", fontWeight: 600 } })),
+    series: anos.map((ano, i) => ({ type: "heatmap", coordinateSystem: "calendar",
+      calendarIndex: i, data: dados.filter(d => d[0].startsWith(ano)) })) };
+}
+
+// TREEMAP (ECharts): retângulo maior = valor maior; clique dá zoom no
+// grupo. Hierarquia = 1º agrupamento, dentro dele o 2º.
+function opcaoTreemap(rel, linhas, medida, formato) {
+  const grupos = {};
+  linhas.forEach(l => {
+    const g = rotular(l[rel.x]), sub = rel.serie ? rotular(l[rel.serie]) : g;
+    grupos[g] = grupos[g] || {};
+    grupos[g][sub] = (grupos[g][sub] || 0) + (l[medida] || 0);
+  });
+  const dados = Object.entries(grupos).map(([name, subs], i) => ({
+    name, itemStyle: { color: PALETA[i % PALETA.length] },
+    children: Object.entries(subs).map(([n, value]) => ({ name: n, value })) }));
+  return { ...base,
+    tooltip: { formatter: p => `<b>${esc(p.name)}</b>: ${formatar(p.value, formato)}` },
+    series: [{ type: "treemap", data: dados, roam: false, nodeClick: "zoomToNode",
+      breadcrumb: { show: true }, label: { show: true, color: "#fff", fontSize: 12,
+        formatter: p => `${p.name}\n${formatar(p.value, formato, true)}` },
+      upperLabel: { show: true, color: "#1B2230", fontWeight: 600 },
+      levels: [{ itemStyle: { borderColor: "#fff", borderWidth: 3, gapWidth: 3 } },
+               { itemStyle: { borderColor: "#fff", borderWidth: 1, gapWidth: 1 } }] }] };
+}
+
+const MONTADORES = { linha: opcaoLinha, barras: opcaoBarras, heatmap: opcaoHeatmap, empilhado: opcaoEmpilhado,
+  sankey: opcaoSankey, calendario: opcaoCalendario, treemap: opcaoTreemap };
+
 
 
 // ---------------------------------------------------------------------------
@@ -815,7 +880,108 @@ function ligarTabela(cartao, rel, linhas) {
   cartao.desenharTabela();
 }
 
+
+// VISUAIS SOB MEDIDA (D3): chord de migração, coordenadas paralelas e
+// árvore hierárquica. Nome em cada elemento; tabela de apoio continua
+// sendo a alternativa textual com os mesmos números publicados.
+function desenharCartaoD3(cartao, rel, linhas) {
+  const area = cartao.querySelector(".grafico");
+  const tabela = cartao.querySelector(".tabela-wrap");
+  const destaque = cartao.querySelector(".destaque");
+  const medida = rel.principal;
+  const formato = (rel.medidas.find(m => m.nome === medida) || {}).formato;
+  destaque.innerHTML = destaqueTexto(rel, linhas, medida, formato);
+  const botao = cartao.querySelector("button");
+  botao.addEventListener("click", () => {
+    const mostrando = tabela.style.display === "block";
+    tabela.style.display = mostrando ? "none" : "block";
+    area.style.display = mostrando ? "block" : "none";
+    botao.textContent = mostrando ? "Ver tabela" : "Ver gráfico";
+    botao.setAttribute("aria-expanded", String(!mostrando));
+  });
+  if (!window.d3) {
+    area.innerHTML = `<p class="sem-mapa">O desenho ${esc(rel.grafico)} (D3) não está ativo neste painel; os números estão na tabela abaixo.</p>`;
+    tabela.style.display = "block";
+    return;
+  }
+  const largura = Math.max(area.clientWidth || 720, 320), altura = 360;
+  const svg = d3.select(area).append("svg").attr("class", "fluxo-svg")
+    .attr("viewBox", `0 0 ${largura} ${altura}`).attr("role", "img")
+    .attr("aria-label", ["Gráfico ", rel.grafico, ": ", rel.titulo, ". Números na tabela."].join(""));
+  const mundo = svg.append("g");
+  svg.call(d3.zoom().scaleExtent([0.5, 3]).on("zoom", e => mundo.attr("transform", e.transform)));
+  if (rel.grafico === "chord") {
+    const origem = rel.agrupar_por.includes("origem") ? "origem" : rel.x;
+    const destino = rel.agrupar_por.includes("destino") ? "destino" : rel.serie;
+    const nomes = [...new Set(linhas.flatMap(l => [rotular(l[origem]), rotular(l[destino])]))];
+    const idx = Object.fromEntries(nomes.map((n, i) => [n, i]));
+    const matriz = nomes.map(() => nomes.map(() => 0));
+    linhas.forEach(l => { matriz[idx[rotular(l[origem])]][idx[rotular(l[destino])]] += l[medida] || 0; });
+    const chord = d3.chord().padAngle(0.04).sortSubgroups(d3.descending)(matriz);
+    const raio = Math.min(largura, altura) / 2 - 70;
+    const g = mundo.append("g").attr("transform", `translate(${largura/2},${altura/2})`);
+    g.append("g").selectAll("path").data(chord).join("path")
+      .attr("d", d3.ribbon().radius(raio))
+      .attr("fill", d => PALETA[d.source.index % PALETA.length]).attr("opacity", 0.55)
+      .append("title").text(d => `${nomes[d.source.index]} → ${nomes[d.target.index]}: ${formatar(d.source.value, formato)}`);
+    const grupos = g.append("g").selectAll("g").data(chord.groups).join("g");
+    grupos.append("path").attr("d", d3.arc().innerRadius(raio).outerRadius(raio + 14))
+      .attr("fill", d => PALETA[d.index % PALETA.length]);
+    grupos.append("text").each(d => { d.angle = (d.startAngle + d.endAngle) / 2; })
+      .attr("transform", d => `rotate(${d.angle * 180 / Math.PI - 90}) translate(${raio + 20}) ${d.angle > Math.PI ? "rotate(180)" : ""}`)
+      .attr("text-anchor", d => d.angle > Math.PI ? "end" : "start")
+      .text(d => nomes[d.index]);
+  } else if (rel.grafico === "paralelas") {
+    const dims = rel.medidas.map(m => m.nome);
+    const nomeItem = rel.x;
+    const x = d3.scalePoint().domain(dims).range([70, largura - 40]);
+    const escalas = Object.fromEntries(dims.map(d => [d,
+      d3.scaleLinear().domain(d3.extent(linhas, l => l[d])).nice().range([altura - 40, 30])]));
+    const linha = d3.line()(dims.map(d => [0, 0])); // placeholder p/ trava de recurso
+    const caminho = l => d3.line()(dims.map(d => [x(d), escalas[d](l[d])]));
+    mundo.append("g").attr("fill", "none").selectAll("path").data(linhas).join("path")
+      .attr("d", caminho).attr("stroke", (l, i) => PALETA[i % PALETA.length])
+      .attr("stroke-width", 1.6).attr("opacity", 0.65)
+      .append("title").text(l => rotular(l[nomeItem]));
+    dims.forEach(d => {
+      const eixo = mundo.append("g").attr("transform", `translate(${x(d)},0)`);
+      eixo.call(d3.axisLeft(escalas[d]).ticks(5));
+      eixo.append("text").attr("y", 16).attr("text-anchor", "middle")
+        .attr("fill", "#1B2230").attr("font-weight", 600)
+        .text((rel.medidas.find(m => m.nome === d) || {}).rotulo || d);
+    });
+    mundo.append("g").selectAll("text").data(linhas.slice(0, 12)).join("text")
+      .attr("x", x(dims[0]) - 6).attr("y", l => escalas[dims[0]](l[dims[0]]))
+      .attr("text-anchor", "end").attr("font-size", 11).text(l => rotular(l[nomeItem]));
+  } else { // arvore
+    const grupos = {};
+    linhas.forEach(l => {
+      const g = rotular(l[rel.x]), sub = rel.serie ? rotular(l[rel.serie]) : g;
+      grupos[g] = grupos[g] || {};
+      grupos[g][sub] = (grupos[g][sub] || 0) + (l[medida] || 0);
+    });
+    const raiz = d3.hierarchy({ name: "Total", children:
+      Object.entries(grupos).map(([name, subs]) => ({ name,
+        children: Object.entries(subs).map(([n, value]) => ({ name: n, value })) })) })
+      .sum(d => d.value || 0).sort((a, b) => b.value - a.value);
+    d3.tree().size([altura - 40, largura - 260])(raiz);
+    mundo.append("g").attr("transform", "translate(120,20)").attr("fill", "none")
+      .selectAll("path").data(raiz.links()).join("path")
+      .attr("d", d3.linkHorizontal().x(d => d.y).y(d => d.x))
+      .attr("stroke", "#8FB0D3").attr("stroke-width", 1.6);
+    const nos = mundo.append("g").attr("transform", "translate(120,20)")
+      .selectAll("g").data(raiz.descendants()).join("g")
+      .attr("transform", d => `translate(${d.y},${d.x})`);
+    nos.append("circle").attr("r", 5).attr("fill", "#1F4E78");
+    nos.append("text").attr("x", d => d.children ? -9 : 9)
+      .attr("text-anchor", d => d.children ? "end" : "start")
+      .attr("dy", "0.32em").attr("font-size", 12)
+      .text(d => `${d.data.name} (${formatar(d.value, formato, true)})`);
+  }
+}
+
 function desenharCartao(cartao, rel, linhas) {
+  if (["chord", "paralelas", "arvore"].includes(rel.grafico)) return desenharCartaoD3(cartao, rel, linhas);
   if (!window.echarts) return;
   if (rel.grafico === "tabela") return;
   const areaGrafico = cartao.querySelector(".grafico");
@@ -827,7 +993,14 @@ function desenharCartao(cartao, rel, linhas) {
   const destaque = cartao.querySelector(".destaque");
   const desenhar = medida => {
     const formato = rel.medidas.find(m => m.nome === medida).formato;
-    grafico.setOption(MONTADORES[rel.grafico](rel, linhas, medida, formato), true);
+    try {
+      grafico.setOption(MONTADORES[rel.grafico](rel, linhas, medida, formato), true);
+    } catch (erro) {
+      // um gráfico que recusa o dado não derruba o painel inteiro:
+      // a tabela deste cartão abre com os mesmos números
+      areaGrafico.innerHTML = `<p class="sem-mapa">Este desenho não aceitou estes dados (${esc(erro.message || erro)}). Os números estão na tabela abaixo.</p>`;
+      areaTabela.style.display = "block";
+    }
     destaque.innerHTML = destaqueTexto(rel, linhas, medida, formato);
     // alternativa textual do gráfico acompanha a medida: título + leitura
     // setAttribute não interpreta HTML: título cru aqui é seguro e o
@@ -1279,6 +1452,48 @@ function camadasDeck(camadas, contorno, vista, area) {
         parameters: { depthTest: false },
       }));
     }
+    if (c.recursos && c.recursos.heatmap_geo && deck.HeatmapLayer) {
+      // cor = concentração de pontos/valor, não temperatura (legenda)
+      lista.push(new deck.HeatmapLayer({
+        id: `heatmap-${c.id}`, pickable: false, data: c.linhas,
+        getPosition: l => [l[c.lon], l[c.lat]],
+        getWeight: l => l[c.principal] || 0, radiusPixels: 42,
+        intensity: 1, threshold: 0.04,
+        colorRange: [[234,240,247],[201,215,232],[143,176,211],[90,130,180],[31,78,120],[18,48,80]],
+        parameters: { depthTest: false } }));
+    }
+    if (c.recursos && c.recursos.colunas3d && deck.ColumnLayer) {
+      lista.push(new deck.ColumnLayer({
+        id: `colunas-${c.id}`, pickable: true, extruded: true,
+        data: c.linhas, diskResolution: 24, radius: 9000,
+        getPosition: l => [l[c.lon], l[c.lat]],
+        getElevation: l => (c.maximo ? (l[c.principal] / c.maximo) * 60000 : 0),
+        getFillColor: [...c.rgb, 190], parameters: { depthTest: false } }));
+    }
+    if (c.recursos && c.recursos.trips && deck.TripsLayer) {
+      const porTrajeto = {};
+      c.linhas.forEach(l => {
+        const chave = c.rotulos.length ? rotular(l[c.rotulos[0]]) : "trajeto";
+        (porTrajeto[chave] = porTrajeto[chave] || []).push(l);
+      });
+      const campoTempo = ["horario", "hora", "timestamp", "data_hora", "momento"]
+        .find(t => c.linhas.some(l => Number.isFinite(l[t])));
+      const trajetos = Object.entries(porTrajeto).map(([nome, pts]) => ({
+        nome, path: pts.map(l => [l[c.lon], l[c.lat]]),
+        timestamps: pts.map(l => Number(l[campoTempo]) || 0) }));
+      const fim = Math.max(0, ...trajetos.flatMap(t => t.timestamps));
+      lista.push(new deck.TripsLayer({
+        id: `trips-${c.id}`, pickable: true, data: trajetos,
+        getPath: d => d.path, getTimestamps: d => d.timestamps,
+        getColor: c.rgb, widthMinPixels: 3, trailLength: Math.max(fim / 4, 1),
+        currentTime: fim, parameters: { depthTest: false } }));
+      lista.push(new deck.ArcLayer({
+        id: `arcos-${c.id}`, pickable: true, data: trajetos.filter(t => t.path.length > 1),
+        getSourcePosition: d => d.path[0],
+        getTargetPosition: d => d.path[d.path.length - 1],
+        getSourceColor: [...c.rgb, 200], getTargetColor: [184, 85, 24, 200],
+        widthMinPixels: 2, parameters: { depthTest: false } }));
+    }
     const bolha = c.estilo === "bolha";
     lista.push(new deck.ScatterplotLayer({
       id: `camada-${c.id}`, pickable: true,
@@ -1410,7 +1625,9 @@ function enquadrar(area, camadas) {
   const vista = new deck.WebMercatorViewport({ width: area.clientWidth || 800, height: area.clientHeight || 480 })
     .fitBounds([[Math.min(...lons) - folga, Math.min(...lats) - folga], [Math.max(...lons) + folga, Math.max(...lats) + folga]],
                { padding: 48 });
-  return { longitude: vista.longitude, latitude: vista.latitude, zoom: Math.min(vista.zoom, 9) };
+  const comColunas = camadas.some(c => c.recursos && c.recursos.colunas3d);
+  return { longitude: vista.longitude, latitude: vista.latitude,
+           zoom: Math.min(vista.zoom, 9), pitch: comColunas ? 45 : 0 };
 }
 
 function criarCartaoMapa(mapa, dados) {
@@ -1476,7 +1693,7 @@ function desenharMapa(cartao, contornoPromessa) {
     parent: area,
     initialViewState: vista,
     // rolar a página não pode dar zoom no mapa sem querer: zoom pelos botões, duplo clique ou pinça
-    controller: { scrollZoom: false, doubleClickZoom: true, touchZoom: true, dragRotate: false },
+    controller: { scrollZoom: false, doubleClickZoom: true, touchZoom: true, dragRotate: true },
     // a cada movimento/zoom, refaz os nomes (no próximo quadro de tela, não a cada pixel)
     onViewStateChange: ({ viewState }) => { vista = viewState; agendar(); },
     getTooltip: ({ object, layer }) => (layer ? dicaMapa(camadas, object, layer.id) : null),
