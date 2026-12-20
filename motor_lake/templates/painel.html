@@ -18,12 +18,12 @@
     3. tendência no tempo: largura inteira
     4. comparações: dois cartões por linha
 -->
-<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script data-biblioteca="echarts" src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
 <!-- D3.js: o diagrama de fluxo (Sankey) do caminho de cada linha, da origem ao gold -->
-<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/d3-sankey@0.12.3/dist/d3-sankey.min.js"></script>
+<script data-biblioteca="d3" src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script data-biblioteca="d3" src="https://cdn.jsdelivr.net/npm/d3-sankey@0.12.3/dist/d3-sankey.min.js"></script>
 <!-- deck.gl: o mapa (WebGL), com uma camada por relatório 'mapa' do projeto -->
-<script src="https://cdn.jsdelivr.net/npm/deck.gl@9.2.11/dist.min.js"></script>
+<script data-biblioteca="deck_gl" src="https://cdn.jsdelivr.net/npm/deck.gl@9.2.11/dist.min.js"></script>
 <style>
   :root {
     --azul: #1F4E78;
@@ -149,6 +149,9 @@
 
   .aviso { background: #FFF6EA; border: 1px solid #F3C98B; border-radius: 10px; padding: 18px; line-height: 1.5; }
   footer { color: var(--texto-fraco); font-size: 12px; margin-top: 28px; }
+  .viz-web { color: var(--texto-suave); font-size: 12px; margin-top: 24px; line-height: 1.6; }
+  .viz-web h2 { font-size: 13px; color: var(--texto); margin: 0 0 4px; }
+  .viz-web ul { margin: 0; padding-left: 18px; }
 
   @media (max-width: 900px) {
     .grade { grid-template-columns: minmax(0, 1fr); }
@@ -180,6 +183,7 @@
   <section class="regua" id="regua" hidden></section>
   <section class="grade" id="grade"></section>
 </main>
+<section class="viz-web" id="viz-web" aria-label="Visualização web deste projeto"></section>
 <footer id="rodape"></footer>
 
 <script>
@@ -1047,6 +1051,14 @@ function criarCartaoFluxo(fluxo) {
   const area = cartao.querySelector(".grafico-fluxo");
   const tabela = cartao.querySelector(".tabela-wrap");
   const botao = cartao.querySelector("button");
+  if (!window.d3 || !d3.sankey) {
+    // D3 desligada/sem internet: a tabela é a entrega, declarada no cartão
+    area.innerHTML = `<p class="sem-mapa">O desenho do fluxo (D3) não está ativo neste painel; os números estão na tabela abaixo.</p>`;
+    tabela.style.display = "block";
+    botao.textContent = "Tabela aberta (fluxo sem desenho)";
+    botao.disabled = true;
+    return cartao;
+  }
   botao.addEventListener("click", () => {
     const mostrando = tabela.style.display === "block";
     tabela.style.display = mostrando ? "none" : "block";
@@ -1365,6 +1377,12 @@ async function iniciar() {
       return `<div class="kpi"><span>${esc(k.titulo)}</span><strong>${formatar(k.valor, k.formato)}</strong>${selo}</div>`;
     }).join("");
 
+    const viz = (manifesto.visualizacao_web || {}).bibliotecas || {};
+    const itensViz = Object.values(viz).map(b => b.ativa
+      ? `<li><b>${esc(b.rotulo)}</b> ativo: ${esc(b.uso)}. Fonte: ${esc(b.fonte)}; ${esc(b.fallback)}.</li>`
+      : `<li><b>${esc(b.rotulo)}</b> fora deste painel: ${esc(b.motivo_ausencia)}.</li>`).join("");
+    if (itensViz) document.getElementById("viz-web").innerHTML =
+      `<h2>Visualização web deste projeto</h2><ul>${itensViz}</ul>`;
     // 1º: busca todos os dados ao mesmo tempo (mais rápido que um por um)
     const dados = EMB ? manifesto.relatorios.map(r => EMB.relatorios[r.id] || {linhas: []})
       : await Promise.all(manifesto.relatorios.map(r => fetch(r.arquivo).then(x => x.json())));
@@ -1381,7 +1399,7 @@ async function iniciar() {
       document.getElementById("grade").insertBefore(cartaoMapa, depois);
     }
     // o fluxo da esteira (D3) fecha o painel: é a prova da qualidade do que está acima
-    if (manifesto.fluxo && window.d3 && d3.sankey) {
+    if (manifesto.fluxo) {
       criarCartaoFluxo(EMB && EMB.fluxo ? EMB.fluxo : await (await fetch(manifesto.fluxo)).json());
     }
     // o modelo (star schema) fecha o painel: de onde os números vêm, para quem vai montar no Power BI
@@ -1390,17 +1408,20 @@ async function iniciar() {
       descricao: manifesto.descricao_modelagem,
     });
     // 3º: só então desenha os gráficos, no próximo quadro de tela
-    if (!window.echarts) {
+    const vizEcharts = ((manifesto.visualizacao_web || {}).bibliotecas || {}).echarts || {};
+    if (!window.echarts && manifesto.relatorios.some(r => r.grafico !== "tabela")) {
       const aviso = document.createElement("div");
       aviso.className = "aviso";
-      aviso.innerHTML = "<b>Sem internet, os gráficos não desenham</b> (a biblioteca vem de CDN), mas os números estão todos aqui: use o botão <b>Tabela</b> de cada cartão. Com internet, recarregue a página.";
+      aviso.innerHTML = vizEcharts.ativa
+        ? "<b>Sem internet, os gráficos não desenham</b> (a biblioteca vem de CDN), mas os números estão todos aqui: use o botão <b>Tabela</b> de cada cartão. Com internet, recarregue a página."
+        : "<b>Gráficos desligados neste projeto</b> (visualizacao_web no YAML): os números estão todos aqui, na tabela de cada cartão.";
       document.querySelector("main").prepend(aviso);
       document.querySelectorAll(".tabela-wrap").forEach(t => t.style.display = "block");
       // sem gráficos, o botão "Ver tabela" não tem o que alternar:
       // desativa com rótulo honesto em vez de botão morto
       document.querySelectorAll(".cartao button:not([data-acao])").forEach(b => {
         if (b.textContent === "Ver tabela") {
-          b.textContent = "Tabela aberta (gráficos sem internet)";
+          b.textContent = vizEcharts.ativa ? "Tabela aberta (gráficos sem internet)" : "Tabela aberta (gráficos desligados)";
           b.disabled = true;
         }
       });

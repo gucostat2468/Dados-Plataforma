@@ -68,6 +68,12 @@
 #   ordem (opcional): valor (padrão, maior em cima) | categoria (ordem natural: notas 0 a 10, A a Z)
 #   grafico: empilhado -> barras 100% com a composição (2 agrupamentos: a barra e as partes)
 #   grafico: mapa -> bolhas no mapa (deck.gl); precisa de latitude e longitude em agrupar_por.
+#            Agrupamento com latitude+longitude reais vira mapa mesmo sem declarar.
+# VISUALIZAÇÃO WEB (opcional, no nível do projeto): ECharts (gráficos), D3 (fluxo
+#   Sankey origem->gold) e deck.gl (mapa) são camada opcional por tipo de dado:
+#   só carrega a biblioteca aplicável ao projeto; ausência fica declarada no painel.
+#   visualizacao_web: {echarts: true, d3: false, deck_gl: true}  # desligar por projeto
+#   Guia: docs/visualizacao_web.md
 #            Todos os relatórios 'mapa' do projeto viram camadas de UM mapa: a 1ª é bolha
 #            cheia, as outras são anéis. cor (opcional): "#RRGGBB" da camada
 #   base_minima (opcional): {medida: respostas, minimo: 30} -> marca com * as linhas

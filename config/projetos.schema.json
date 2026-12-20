@@ -1460,6 +1460,22 @@
       },
       "descricao_modelagem": {
         "description": "Descrição da modelagem"
+      },
+      "visualizacao_web": {
+        "type": "object",
+        "description": "Bibliotecas de visualização web do painel por projeto (padrão: todas habilitadas; só carrega a aplicável ao dado)",
+        "properties": {
+          "echarts": {
+            "type": "boolean"
+          },
+          "d3": {
+            "type": "boolean"
+          },
+          "deck_gl": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       }
     },
     "additionalProperties": true
