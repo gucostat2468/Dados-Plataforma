@@ -77,3 +77,33 @@ ausente no HTML.
 O fluxo D3 também ganhou zoom/pan e detalhe clicável/teclado por
 etapa; o mapa mantém bolha clicável e nome por cima do hexágono.
 Fallback continua: sem internet/CDN, tabela com os mesmos números.
+
+## Máximo em todos os projetos (2026-12-20)
+
+Regra do Gustavo: máximo de performance e de recursos das três
+bibliotecas em todos os projetos, sempre que o dado justificar. O
+motor decide pela **forma do dado** (colunas e volume), não pelo nome
+do domínio — vale para e-commerce, RH, NPS, hospital, logística,
+educação e domínio nunca visto. O manifesto traz
+`visualizacao_web.visuais_por_relatorio`: para cada relatório, quais
+visuais avançados o dado justifica e o motivo da ausência dos outros.
+
+| Visual | Biblioteca | Entra quando | Não entra quando |
+|---|---|---|---|
+| Sankey | ECharts | agrupamento `origem`+`destino` com valor (detectado) ou `grafico: sankey` | sem fluxo entre etapas |
+| Calendário | ECharts | dia a dia com 60+ dias (detectado) ou `grafico: calendario` | só agregado mensal; dia sem cobertura não vira zero |
+| Treemap | ECharts | `grafico: treemap` com hierarquia de 2+ níveis | hierarquia rasa (barra lê melhor) |
+| Chord | D3 | `grafico: chord` com origem→destino da mesma entidade | sem entidade rastreável |
+| Coordenadas paralelas | D3 | `grafico: paralelas` com 4+ medidas comparáveis | poucas dimensões/itens (tabela) |
+| Árvore | D3 | `grafico: arvore` com hierarquia navegável | hierarquia que é só lista |
+| Rede com física | D3 | fluxo da esteira publicado | sem fluxo |
+| Trips + arcos | deck.gl | `grafico: trips` com latitude, longitude e horário | sem carimbo de tempo |
+| Heatmap geo | deck.gl | 1.000+ pontos com coordenada (ou `grafico: heatmap_geo`) | poucos pontos (bolha) |
+| Colunas 3D | deck.gl | até 50 lugares agregados com coordenada | muitos lugares (hexágono/heatmap) |
+| Hexágono | deck.gl | 300+ lugares | poucas cidades |
+
+Performance: só a biblioteca ativa carrega; ECharts com
+dataset/encode, dataZoom, LTTB e desenho progressivo por tamanho;
+deck.gl com agregação GPU (hexágono/heatmap) e nome nunca escondido;
+D3 com zoom e tabela de apoio. Recurso declarado no manifesto e
+ausente no HTML reprova a publicação (trava HTML × manifesto).

@@ -25,7 +25,9 @@ import math
 import re
 
 TIPOS_COLUNA = {"texto", "numero", "inteiro", "data", "email", "telefone", "cpf", "booleano"}
-GRAFICOS = {"linha", "barras", "heatmap", "tabela", "empilhado", "mapa"}
+GRAFICOS = {"linha", "barras", "heatmap", "tabela", "empilhado", "mapa",
+            "sankey", "calendario", "treemap", "chord", "paralelas",
+            "arvore", "trips", "heatmap_geo", "colunas3d"}
 FORMATOS = {"moeda", "percentual", "inteiro", "decimal"}
 AGREGACOES = {"soma", "media", "minimo", "maximo", "contagem", "distintos", "percentual",
               "unico", "semiaditiva"}
