@@ -106,7 +106,7 @@ def test_painel_embute_dados_para_abrir_com_dois_cliques(tmp_path):
     assert "__PAINEL_EMBUTIDO__" in html
     assert '"uf": "SP"' in html
     assert "Ã" not in html.split("Não consegui")[0][-200:]  # sem mojibake no texto visível
-    assert "Sem internet, os gráficos não desenham" in html
+    assert "vendor/echarts.min.js" in html  # offline: biblioteca vendorizada
 
 
 def test_star_schema_tem_busca_zoom_e_impressao():

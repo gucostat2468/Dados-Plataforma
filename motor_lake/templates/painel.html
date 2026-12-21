@@ -18,12 +18,12 @@
     3. tendência no tempo: largura inteira
     4. comparações: dois cartões por linha
 -->
-<script data-biblioteca="echarts" src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script data-biblioteca="echarts" src="vendor/echarts.min.js"></script>
 <!-- D3.js: o diagrama de fluxo (Sankey) do caminho de cada linha, da origem ao gold -->
-<script data-biblioteca="d3" src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
-<script data-biblioteca="d3" src="https://cdn.jsdelivr.net/npm/d3-sankey@0.12.3/dist/d3-sankey.min.js"></script>
+<script data-biblioteca="d3" src="vendor/d3.min.js"></script>
+<script data-biblioteca="d3" src="vendor/d3-sankey.min.js"></script>
 <!-- deck.gl: o mapa (WebGL), com uma camada por relatório 'mapa' do projeto -->
-<script data-biblioteca="deck_gl" src="https://cdn.jsdelivr.net/npm/deck.gl@9.2.11/dist.min.js"></script>
+<script data-biblioteca="deck_gl" src="vendor/deck.gl.min.js"></script>
 <style>
   :root {
     --azul: #1F4E78;
@@ -152,6 +152,21 @@
   .viz-web { color: var(--texto-suave); font-size: 12px; margin-top: 24px; line-height: 1.6; }
   .viz-web h2 { font-size: 13px; color: var(--texto); margin: 0 0 4px; }
   .viz-web ul { margin: 0; padding-left: 18px; }
+  .logo-empresa { max-height: 52px; max-width: 220px; object-fit: contain; display: block; margin-bottom: 8px; }
+  .logo-reservado { font-size: 11px; color: #C8DAEE; border: 1px dashed rgba(255,255,255,.5);
+                    border-radius: 6px; padding: 6px 10px; display: inline-block; margin-bottom: 8px; }
+  .acoes-topo { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .acoes-topo button { background: rgba(255,255,255,.14); color: #fff; border-color: rgba(255,255,255,.45); }
+  .filtro-cruzado { display: none; align-items: center; gap: 10px; flex-wrap: wrap;
+                    background: #FFF6EA; border: 1px solid #F3C98B; border-radius: 10px;
+                    padding: 10px 14px; margin-bottom: 16px; font-size: 13px; }
+  .filtro-cruzado.ativo { display: flex; }
+  .atribuicao-mapa { font-size: 11px; color: var(--texto-suave); margin-top: 6px; }
+  @media print {
+    .controles, .acoes-topo, .filtro-cruzado button, .pular { display: none !important; }
+    body { background: #fff; } .cartao, .kpi, .regua { box-shadow: none; border: 1px solid #ddd; break-inside: avoid; }
+    header { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
 
   @media (max-width: 900px) {
     .grade { grid-template-columns: minmax(0, 1fr); }
@@ -172,13 +187,19 @@
   <div class="topo">
     <div>
       <a href="../index.html">&larr; Todos os painéis</a>
+      <div id="logo-empresa"></div>
       <h1 id="titulo">Carregando...</h1>
       <p id="descricao"></p>
+      <div class="acoes-topo">
+        <button type="button" id="exportar-print">Exportar print (PNG)</button>
+        <button type="button" id="exportar-pdf">Exportar PDF</button>
+      </div>
     </div>
     <div class="atualizado" id="atualizado"></div>
   </div>
 </header>
 <main id="conteudo" tabindex="-1">
+  <div class="filtro-cruzado" id="filtro-cruzado" role="status"></div>
   <section class="kpis" id="kpis" aria-label="Indicadores principais"></section>
   <section class="regua" id="regua" hidden></section>
   <section class="grade" id="grade"></section>
@@ -866,7 +887,7 @@ function criarCartao(rel, linhas) {
 function ligarTabela(cartao, rel, linhas) {
   const area = cartao.querySelector(".tabela-wrap");
   cartao.ordem = ordemPadrao(rel, rel.principal);
-  cartao.desenharTabela = () => { area.innerHTML = tabelaHTML(rel, linhas, cartao.ordem); };
+  cartao.desenharTabela = () => { area.innerHTML = tabelaHTML(rel, cartao.linhasAtuais || linhas, cartao.ordem); };
   area.addEventListener("click", e => {
     const botao = e.target.closest("button[data-coluna]");
     if (!botao) return;
@@ -884,7 +905,12 @@ function ligarTabela(cartao, rel, linhas) {
 // VISUAIS SOB MEDIDA (D3): chord de migração, coordenadas paralelas e
 // árvore hierárquica. Nome em cada elemento; tabela de apoio continua
 // sendo a alternativa textual com os mesmos números publicados.
-function desenharCartaoD3(cartao, rel, linhas) {
+function desenharCartaoD3(cartao, rel, linhas, jaRegistrado) {
+  if (!jaRegistrado) registrarCartaoFiltro(rel.id, rel.agrupar_por, linhas,
+    filtradas => { cartao.querySelector(".grafico").innerHTML = "";
+                   cartao.linhasAtuais = filtradas;
+                   desenharCartaoD3(cartao, rel, filtradas, true); });
+  cartao.linhasAtuais = linhas;
   const area = cartao.querySelector(".grafico");
   const tabela = cartao.querySelector(".tabela-wrap");
   const destaque = cartao.querySelector(".destaque");
@@ -892,7 +918,7 @@ function desenharCartaoD3(cartao, rel, linhas) {
   const formato = (rel.medidas.find(m => m.nome === medida) || {}).formato;
   destaque.innerHTML = destaqueTexto(rel, linhas, medida, formato);
   const botao = cartao.querySelector("button");
-  botao.addEventListener("click", () => {
+  if (!jaRegistrado) botao.addEventListener("click", () => {
     const mostrando = tabela.style.display === "block";
     tabela.style.display = mostrando ? "none" : "block";
     area.style.display = mostrando ? "block" : "none";
@@ -926,7 +952,9 @@ function desenharCartaoD3(cartao, rel, linhas) {
       .append("title").text(d => `${nomes[d.source.index]} → ${nomes[d.target.index]}: ${formatar(d.source.value, formato)}`);
     const grupos = g.append("g").selectAll("g").data(chord.groups).join("g");
     grupos.append("path").attr("d", d3.arc().innerRadius(raio).outerRadius(raio + 14))
-      .attr("fill", d => PALETA[d.index % PALETA.length]);
+      .attr("fill", d => PALETA[d.index % PALETA.length])
+      .style("cursor", "pointer")
+      .on("click", (e, d) => aplicarFiltroCruzado(origem, nomes[d.index]));
     grupos.append("text").each(d => { d.angle = (d.startAngle + d.endAngle) / 2; })
       .attr("transform", d => `rotate(${d.angle * 180 / Math.PI - 90}) translate(${raio + 20}) ${d.angle > Math.PI ? "rotate(180)" : ""}`)
       .attr("text-anchor", d => d.angle > Math.PI ? "end" : "start")
@@ -972,7 +1000,9 @@ function desenharCartaoD3(cartao, rel, linhas) {
     const nos = mundo.append("g").attr("transform", "translate(120,20)")
       .selectAll("g").data(raiz.descendants()).join("g")
       .attr("transform", d => `translate(${d.y},${d.x})`);
-    nos.append("circle").attr("r", 5).attr("fill", "#1F4E78");
+    nos.append("circle").attr("r", 5).attr("fill", "#1F4E78")
+      .style("cursor", "pointer")
+      .on("click", (e, d) => { if (d.depth === 1) aplicarFiltroCruzado(rel.x, d.data.name); });
     nos.append("text").attr("x", d => d.children ? -9 : 9)
       .attr("text-anchor", d => d.children ? "end" : "start")
       .attr("dy", "0.32em").attr("font-size", 12)
@@ -989,9 +1019,14 @@ function desenharCartao(cartao, rel, linhas) {
   const grafico = echarts.init(areaGrafico, null, { renderer: "canvas" });
   new ResizeObserver(() => grafico.resize()).observe(areaGrafico);
 
+  const linhasOriginais = linhas;
   const notaCinza = cartao.querySelector(".nota-cinza");
   const destaque = cartao.querySelector(".destaque");
-  const desenhar = medida => {
+  let medidaAtual = rel.principal;
+  const desenhar = (medida, linhasAtuais) => {
+    medidaAtual = medida;
+    const linhas = linhasAtuais || cartao.linhasAtuais || linhasOriginais;
+    cartao.linhasAtuais = linhas;
     const formato = rel.medidas.find(m => m.nome === medida).formato;
     try {
       grafico.setOption(MONTADORES[rel.grafico](rel, linhas, medida, formato), true);
@@ -1018,6 +1053,12 @@ function desenharCartao(cartao, rel, linhas) {
       : "";
   };
   desenhar(rel.principal);
+  grafico.on("click", params => {
+    const dim = rel.agrupar_por.includes("origem") ? "origem" : rel.x;
+    if (params && params.name) aplicarFiltroCruzado(dim, params.name);
+  });
+  registrarCartaoFiltro(rel.id, rel.agrupar_por, linhasOriginais,
+    filtradas => desenhar(medidaAtual, filtradas));
 
   cartao.querySelector("select").addEventListener("change", e => desenhar(e.target.value));
   const botao = cartao.querySelector("button");
@@ -1427,6 +1468,24 @@ function nomesQueCabem(base, vista, area) {
 
 function camadasDeck(camadas, contorno, vista, area) {
   const lista = [];
+  // mapa de ruas de verdade: tiles abertos do OpenStreetMap (sem token).
+  // Sem internet os tiles não vêm e o fundo simples + contorno seguram;
+  // atribuição obrigatória fica na legenda do cartão.
+  if (deck.TileLayer && deck.BitmapLayer) {
+    lista.push(new deck.TileLayer({
+      id: "ruas-osm", pickable: false, opacity: 0.85,
+      data: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+      minZoom: 0, maxZoom: 19, tileSize: 256,
+      renderSubLayers: props => {
+        const { boundingBox } = props.tile;
+        return new deck.BitmapLayer(props, {
+          data: null, image: props.data,
+          bounds: [boundingBox[0][0], boundingBox[0][1],
+                   boundingBox[1][0], boundingBox[1][1]],
+        });
+      },
+    }));
+  }
   if (contorno) {
     const ufs = new Set(camadas.flatMap(c => c.linhas.map(l => l.uf)).filter(Boolean));
     lista.push(new deck.GeoJsonLayer({
@@ -1664,7 +1723,8 @@ function criarCartaoMapa(mapa, dados) {
       ${camadas.map(c => `<button type="button" class="chip" aria-pressed="true" data-camada="${esc(c.id)}">
         <span class="simbolo ${c.estilo === "anel" ? "anel" : "bolha"}" style="--cor:${corSegura(c.cor)}"></span>${esc(c.titulo)}
         <small>tamanho = ${esc(minusculo(c.rotulo))}</small></button>`).join("")}
-      <span class="ajuda">${esc(ajuda)} Arraste para mover; passe o mouse num ponto para ver os números.</span>
+      <span class="ajuda">${esc(ajuda)} Arraste para mover; passe o mouse num ponto para ver os números; clique num lugar para filtrar os outros gráficos.</span>
+      <span class="atribuicao-mapa">Mapa de ruas: © contribuidores do OpenStreetMap (tiles abertos, sem token). Sem internet, fundo simples declarado e números na tabela.</span>
     </div>
     <div class="tabela-wrap" id="tabela-mapa">${tabelaMapa(camadas)}</div>`;
   cartao.camadas = camadas;
@@ -1684,7 +1744,7 @@ function desenharMapa(cartao, contornoPromessa) {
     botaoTabela.setAttribute("aria-expanded", String(!mostrando));
   });
   if (!window.deck) {   // sem internet, o deck.gl não carrega: a tabela continua servindo
-    area.innerHTML = `<p class="sem-mapa">O mapa não carregou (a biblioteca deck.gl vem da internet). Os números estão em "Ver tabela".</p>`;
+    area.innerHTML = `<p class="sem-mapa">O mapa não carregou (biblioteca deck.gl desligada neste projeto). Os números estão em "Ver tabela".</p>`;
     return;
   }
   let contorno = null;
@@ -1697,10 +1757,18 @@ function desenharMapa(cartao, contornoPromessa) {
     // a cada movimento/zoom, refaz os nomes (no próximo quadro de tela, não a cada pixel)
     onViewStateChange: ({ viewState }) => { vista = viewState; agendar(); },
     getTooltip: ({ object, layer }) => (layer ? dicaMapa(camadas, object, layer.id) : null),
+    onClick: ({ object, layer }) => {
+      const c = camadas.find(x => layer && `camada-${x.id}` === layer.id);
+      if (c && object && c.rotulos.length)
+        aplicarFiltroCruzado(c.rotulos[0], rotular(object[c.rotulos[0]]));
+    },
     layers: camadasDeck(camadas, contorno, vista, area),
   });
   cartao.deck = mapa;
   const redesenhar = () => mapa.setProps({ layers: camadasDeck(camadas, contorno, vista, area) });
+  camadas.forEach(c => registrarCartaoFiltro(c.id, c.rotulos, c.linhas, filtradas => {
+    c.linhas = filtradas; redesenhar();
+  }));
   let pedido = 0;
   function agendar() { cancelAnimationFrame(pedido); pedido = requestAnimationFrame(redesenhar); }
   const irPara = nova => { vista = { ...vista, ...nova, transitionDuration: 300 }; mapa.setProps({ initialViewState: vista }); };
@@ -1717,6 +1785,87 @@ function desenharMapa(cartao, contornoPromessa) {
   contornoPromessa.then(geo => { if (geo) { contorno = geo; redesenhar(); } });
 }
 
+
+// ---------------------------------------------------------------------------
+// PAINEL PRODUTO: identidade, filtro cruzado e exportação
+// ---------------------------------------------------------------------------
+const CARTOES_FILTRO = [];
+let FILTRO_ATUAL = null;
+function registrarCartaoFiltro(id, dimensoes, linhas, redesenhar) {
+  CARTOES_FILTRO.push({ id, dimensoes, linhas, redesenhar });
+}
+function aplicarFiltroCruzado(dimensao, valor) {
+  if (!dimensao || valor === undefined || valor === null || valor === "") return;
+  FILTRO_ATUAL = { dimensao, valor: String(valor) };
+  const banner = document.getElementById("filtro-cruzado");
+  banner.className = "filtro-cruzado ativo";
+  banner.innerHTML = `<span>Filtro ativo: <b>${esc(dimensao.replaceAll("_", " "))} = ${esc(valor)}</b> ` +
+    `(clique num gráfico filtra os outros; números são os publicados, só recortados)</span>` +
+    `<button type="button" id="limpar-filtro">Limpar filtro</button>`;
+  document.getElementById("limpar-filtro").addEventListener("click", limparFiltroCruzado);
+  CARTOES_FILTRO.forEach(c => {
+    const filtradas = c.dimensoes.includes(dimensao)
+      ? c.linhas.filter(l => String(rotular(l[dimensao])) === String(valor))
+      : c.linhas;
+    c.redesenhar(filtradas.length ? filtradas : c.linhas);
+  });
+}
+function limparFiltroCruzado() {
+  FILTRO_ATUAL = null;
+  const banner = document.getElementById("filtro-cruzado");
+  banner.className = "filtro-cruzado"; banner.innerHTML = "";
+  CARTOES_FILTRO.forEach(c => c.redesenhar(c.linhas));
+}
+function aplicarIdentidade(manifesto) {
+  const ident = manifesto.identidade || {};
+  if (ident.cor_primaria) {
+    document.documentElement.style.setProperty("--azul", ident.cor_primaria);
+    document.documentElement.style.setProperty("--azul-escuro", ident.cor_primaria);
+  }
+  if (ident.cor_secundaria)
+    document.documentElement.style.setProperty("--alerta", ident.cor_secundaria);
+  const caixa = document.getElementById("logo-empresa");
+  if (ident.logo) {
+    caixa.innerHTML = `<img class="logo-empresa" src="${esc(ident.logo)}" ` +
+      `alt="Logo da empresa (fonte: ${esc(ident.logo_origem || "declarada no YAML")})">`;
+  } else {
+    caixa.innerHTML = `<span class="logo-reservado" title="${esc(ident.logo_motivo_ausencia || "")}">` +
+      `Espaço do logo da empresa</span>`;
+  }
+}
+function nomeArquivoExportacao(manifesto, ext) {
+  const base = String(manifesto.titulo || manifesto.projeto || "painel")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase();
+  return `${base}-${new Date().toISOString().slice(0, 10)}.${ext}`;
+}
+function exportarPainel(manifesto, formato) {
+  if (formato === "pdf") { window.print(); return; }
+  // PNG: compõe os canvases dos gráficos num print com título/período/fonte
+  const canvases = [...document.querySelectorAll("canvas")].filter(c => c.width > 0);
+  const largura = 1280, alturaCab = 110;
+  const alturas = canvases.map(c => Math.round(c.height * (largura - 64) / c.width));
+  const altura = alturaCab + alturas.reduce((a, b) => a + b + 24, 40);
+  const tela = document.createElement("canvas");
+  tela.width = largura; tela.height = Math.min(altura, 12000);
+  const ctx = tela.getContext("2d");
+  ctx.fillStyle = "#FFFFFF"; ctx.fillRect(0, 0, tela.width, tela.height);
+  ctx.fillStyle = (manifesto.identidade || {}).cor_primaria || "#1F4E78";
+  ctx.fillRect(0, 0, tela.width, alturaCab);
+  ctx.fillStyle = "#FFFFFF"; ctx.font = "600 30px sans-serif";
+  ctx.fillText(manifesto.titulo || "Painel", 32, 48);
+  ctx.font = "16px sans-serif";
+  ctx.fillText(`Atualizado em ${manifesto.gerado_em || ""} · Fonte: datalake/3_gold/${manifesto.projeto || ""}` +
+    (FILTRO_ATUAL ? ` · Filtro: ${FILTRO_ATUAL.dimensao} = ${FILTRO_ATUAL.valor}` : ""), 32, 80);
+  let y = alturaCab + 24;
+  canvases.forEach((c, i) => {
+    ctx.drawImage(c, 32, y, largura - 64, alturas[i]); y += alturas[i] + 24;
+  });
+  const a = document.createElement("a");
+  a.download = nomeArquivoExportacao(manifesto, "png");
+  a.href = tela.toDataURL("image/png"); a.click();
+}
+
 async function iniciar() {
   try {
     const EMB = window.__PAINEL_EMBUTIDO__ || null;
@@ -1726,6 +1875,9 @@ async function iniciar() {
     document.getElementById("descricao").textContent = manifesto.descricao;
     document.getElementById("atualizado").textContent = `Atualizado em ${manifesto.gerado_em}`;
     document.getElementById("rodape").textContent = `Fonte: datalake/3_gold/${manifesto.projeto}`;
+    aplicarIdentidade(manifesto);
+    document.getElementById("exportar-print").addEventListener("click", () => exportarPainel(manifesto, "png"));
+    document.getElementById("exportar-pdf").addEventListener("click", () => exportarPainel(manifesto, "pdf"));
 
     ZONAS = manifesto.zonas || null;
     document.getElementById("kpis").innerHTML = manifesto.kpis.map(k => {
@@ -1770,7 +1922,7 @@ async function iniciar() {
       const aviso = document.createElement("div");
       aviso.className = "aviso";
       aviso.innerHTML = vizEcharts.ativa
-        ? "<b>Sem internet, os gráficos não desenham</b> (a biblioteca vem de CDN), mas os números estão todos aqui: use o botão <b>Tabela</b> de cada cartão. Com internet, recarregue a página."
+        ? "<b>Biblioteca de gráficos não carregou</b> (vendorizada em vendor/; confira se a pasta acompanhou o painel), mas os números estão todos aqui: use o botão <b>Tabela</b> de cada cartão."
         : "<b>Gráficos desligados neste projeto</b> (visualizacao_web no YAML): os números estão todos aqui, na tabela de cada cartão.";
       document.querySelector("main").prepend(aviso);
       document.querySelectorAll(".tabela-wrap").forEach(t => t.style.display = "block");
@@ -1778,7 +1930,7 @@ async function iniciar() {
       // desativa com rótulo honesto em vez de botão morto
       document.querySelectorAll(".cartao button:not([data-acao])").forEach(b => {
         if (b.textContent === "Ver tabela") {
-          b.textContent = vizEcharts.ativa ? "Tabela aberta (gráficos sem internet)" : "Tabela aberta (gráficos desligados)";
+          b.textContent = vizEcharts.ativa ? "Tabela aberta (biblioteca não carregou)" : "Tabela aberta (gráficos desligados)";
           b.disabled = true;
         }
       });

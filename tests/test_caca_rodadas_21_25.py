@@ -68,7 +68,7 @@ def test_rodada22_excel_acima_do_limite_de_linhas_nao_quebra(tmp_path):
     # Painel offline: botão sem função é desativado com rótulo honesto.
     painel = (RAIZ / "motor_lake/templates/painel.html").read_text(
         encoding="utf-8")
-    assert "Tabela aberta (gráficos sem internet)" in painel
+    assert "Tabela aberta (biblioteca não carregou)" in painel
 
 
 # --- Rodada 23: ataque adversarial combinado ---

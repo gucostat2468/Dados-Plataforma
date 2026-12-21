@@ -18,12 +18,12 @@ vazio nem visual inventado. Cada biblioteca pode ser desligada por
 projeto em ``visualizacao_web: {echarts: false, d3: false,
 deck_gl: false}`` no projetos.yaml/bancos.yaml.
 
-Fonte das bibliotecas: CDN pública (jsDelivr), versão fixada abaixo.
-Não vendorizamos: são centenas de KB por biblioteca e o painel já
-declara o fallback honesto — sem internet, os números continuam nas
-tabelas de apoio de cada cartão. Limite declarado: empresa que
-bloqueia CDN externa vê as tabelas, não os gráficos; o caminho para
-offline total é vendorizar sob demanda, não por padrão.
+Fonte das bibliotecas: vendorizadas no repositório
+(``motor_lake/templates/vendor/``, com licenças ao lado) e copiadas
+para a pasta do painel só quando ativas — o painel desenha sem
+internet e em empresa que bloqueia CDN. O mapa de ruas usa tiles
+abertos do OpenStreetMap quando há internet; sem internet, cai para
+o fundo simples declarado e os números continuam na tabela.
 """
 from __future__ import annotations
 
@@ -34,22 +34,22 @@ BIBLIOTECAS = {
     "echarts": {
         "rotulo": "Apache ECharts",
         "uso": "gráficos do painel (linha, barras, heatmap, empilhado, Sankey, calendário e treemap)",
-        "scripts": ["https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"],
+        "scripts": ["vendor/echarts.min.js"],
+        "versao": "6.1.0", "licenca": "Apache-2.0",
         "fallback": "sem a biblioteca, cada cartão abre na tabela de valores",
     },
     "d3": {
         "rotulo": "D3.js",
         "uso": "fluxo da esteira e visuais sob medida (chord, coordenadas paralelas, árvore e rede)",
-        "scripts": [
-            "https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js",
-            "https://cdn.jsdelivr.net/npm/d3-sankey@0.12.3/dist/d3-sankey.min.js",
-        ],
+        "scripts": ["vendor/d3.min.js", "vendor/d3-sankey.min.js"],
+        "versao": "7.9.0 + d3-sankey 0.12.3", "licenca": "ISC/BSD-3-Clause",
         "fallback": "sem a biblioteca, o fluxo abre na tabela por tabela da esteira",
     },
     "deck_gl": {
         "rotulo": "deck.gl",
         "uso": "mapa em WebGL (bolha, hexágono, heatmap, colunas 3D, arcos e trips)",
-        "scripts": ["https://cdn.jsdelivr.net/npm/deck.gl@9.2.11/dist.min.js"],
+        "scripts": ["vendor/deck.gl.min.js"],
+        "versao": "9.2.11", "licenca": "MIT",
         "fallback": "sem a biblioteca, o mapa abre na tabela de valores por lugar",
     },
 }
@@ -256,7 +256,7 @@ def decidir_visualizacao(projeto: dict | None, *, relatorios, camadas_mapa,
             "aplicavel": apl,
             "ativa": bool(hab and apl),
             "motivo_ausencia": motivo,
-            "fonte": "CDN pública (jsDelivr), versão fixada",
+            "fonte": f"vendorizada no painel (vendor/, versão {info['versao']}, licença {info['licenca']}) — desenha sem internet",
             "fallback": info["fallback"],
         }
     return {"bibliotecas": bibliotecas}
@@ -304,6 +304,11 @@ def conferir_visualizacao(manifesto: dict, html_painel: str) -> list:
         "chord": "chord", "paralelas": "paralelas", "arvore": "arvore",
         "trips": "TripsLayer", "heatmap_geo": "HeatmapLayer",
         "colunas3d": "ColumnLayer", "arco": "ArcLayer",
+        "filtro_cruzado": "aplicarFiltroCruzado",
+        "mapa_ruas": "TileLayer",
+        "exportacao": "exportarPainel",
+        "offline": "vendor/",
+        "identidade_visual": "aplicarIdentidade",
     }
     for nome, marcador in marcadores.items():
         if (viz.get("recursos") or {}).get(nome) and marcador not in (html_painel or ""):
@@ -327,3 +332,52 @@ def remover_scripts_inativos(html_painel: str, decisao: dict) -> str:
         return m.group(0) if m.group("nome") in ativas else ""
 
     return _SCRIPT_BIBLIOTECA.sub(_troca, html_painel)
+
+
+_COR_HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def identidade_visual(projeto: dict | None) -> dict:
+    """Identidade do painel declarada no YAML — nunca inventada.
+
+    ``identidade: {cor_primaria, cor_secundaria, logo_arquivo,
+    logo_origem}``. Cor inválida cai para o padrão declarado; logo só
+    entra se o arquivo existir (conferido em painel.py) e a origem
+    for declarada (biblioteca de originais/brand center) — sem isso,
+    espaço reservado e ausência declarada, nunca logo desenhado.
+    """
+    cfg = (projeto or {}).get("identidade") or {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    def cor(chave, padrao):
+        v = cfg.get(chave)
+        return v if isinstance(v, str) and _COR_HEX.match(v) else padrao
+    return {
+        "cor_primaria": cor("cor_primaria", "#1F4E78"),
+        "cor_secundaria": cor("cor_secundaria", "#B85518"),
+        "logo_arquivo": cfg.get("logo_arquivo") or None,
+        "logo_origem": cfg.get("logo_origem") or None,
+        "logo": None,
+        "logo_motivo_ausencia": (
+            "sem logo declarado no YAML (identidade.logo_arquivo + "
+            "logo_origem da biblioteca de originais): espaço reservado, "
+            "nenhum logo inventado"),
+    }
+
+
+def recursos_produto(relatorios, camadas_mapa, bibliotecas) -> dict:
+    """Os cinco níveis de produto, só onde o dado justifica."""
+    dims = []
+    for r in relatorios or []:
+        dims += list(r.get("agrupar_por") or [])
+    for c in camadas_mapa or []:
+        dims += list(c.get("rotulos") or [])
+    compartilhada = len(dims) != len(set(dims))
+    total_cartoes = len(relatorios or []) + (1 if camadas_mapa else 0)
+    return {
+        "filtro_cruzado": bool(total_cartoes >= 2 and compartilhada),
+        "mapa_ruas": bool((bibliotecas.get("deck_gl") or {}).get("ativa")),
+        "identidade_visual": True,
+        "exportacao": True,
+        "offline": True,
+    }
