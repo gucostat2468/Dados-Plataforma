@@ -37,7 +37,8 @@ import pandas as pd
 
 from ingestao.leitor import ArquivoIlegivel, ler_planilha
 from ingestao.linhagem import gravar_linhagem, registro_de_leitura
-from motor_lake.privacidade import colunas_sensiveis, mascarar_tabelas, mascarar_valor
+from motor_lake.privacidade import (colunas_sensiveis, mascarar_tabelas,
+                                    mascarar_valor, sensiveis_para_relatorio)
 from motor_lake import config as cfg
 from motor_lake.caminhos import BRONZE, CONTROLE, GOLD, SILVER, migrar_pastas_antigas
 from motor_lake.design import FORMATO_EXCEL, NAVY, configurar_pagina, tipo_sem_milhar
@@ -1568,7 +1569,18 @@ def construir_relatorio(r, fatos, dims, dims_cfg, fatos_cfg, calendario):
     if r.get("filtro"):
         largo = largo.query(r["filtro"], engine="python")
 
-    por = cfg._lista(r.get("agrupar_por"))
+    # calendario.data é a própria data do fato (o merge acima não cria
+    # coluna 'calendario.data'): validar aprovava e rodar quebrava com
+    # KeyError cru (A4). Mapeia para 'data' e nomeia o que faltar.
+    por = ["data" if str(c) == "calendario.data" else c
+           for c in cfg._lista(r.get("agrupar_por"))]
+    faltantes = [c for c in por if c not in largo.columns]
+    if faltantes:
+        raise ValueError(
+            f"relatório do fato {r.get('fato')!r}: agrupar_por "
+            f"{faltantes} não existe no fato/dimensões/calendário "
+            f"(colunas: {', '.join(map(str, largo.columns))}). "
+            "Corrija a declaração em config/projetos.yaml.")
     grupos = largo.groupby(por, dropna=False, sort=True) if por else None
     resultado = pd.DataFrame(index=grupos.size().index) if por else pd.DataFrame(index=[0])
     formatos = {}
@@ -1773,6 +1785,27 @@ def ordenar_relatorio(df, r, formatos):
     primeiro = str(cfg._lista(r.get("agrupar_por"))[0]) if por else ""
     if not por or (primeiro.startswith("calendario.") and por[0] in ("ano_mes", "data", "ano")):
         return df
+    if r.get("ordem") == "categoria":
+        # ordem declarada da categoria (temporada 2003, 2004...; prazo
+        # 1, 2, 3...): Excel/JSON saíam pela medida e divergiam do
+        # painel, que já respeitava (C-05). Natural: número como
+        # número, texto de A a Z; "Não informado" (vazio) no fim.
+        colunas = [c for c in por if c in df.columns]
+        if not colunas:
+            return df
+        def chave_categoria(valor):
+            if valor is None or (not isinstance(valor, str)
+                                 and pd.isna(valor)):
+                return (2, 0.0, "")
+            try:
+                return (0, float(valor), "")
+            except (TypeError, ValueError):
+                return (1, 0.0, str(valor).casefold())
+        ordem_linhas = sorted(
+            range(len(df)),
+            key=lambda i: tuple(chave_categoria(df.iloc[i][c])
+                                for c in colunas))
+        return df.iloc[ordem_linhas].reset_index(drop=True)
     medidas = [{"nome": c, "formato": formatos.get(c, "decimal")} for c in df.columns if c not in por]
     principal = escolher_principal({"medidas": medidas}, r)
     if principal not in df.columns:
@@ -2048,7 +2081,8 @@ def _qualidade_planilha(nome, projeto, resultado, silver, dims, fatos, violacoes
         linhagem_etapas=etapas, catalogo=montar_catalogo(declaradas, silver),
         mascaramento=[{"Coluna": c, "Tipo": t or "declarada em privacidade.mascarar",
                        "Como aparece nas entregas": "mascarada (só o mínimo p/ conferir)"}
-                      for c, t in sensiveis.items()],
+                      for c, t in sensiveis.items()
+                      if not str(c).startswith("__")],
         config=projeto, responsavel=projeto.get("responsavel"),
         contagens={"linhas_recebidas": recebidas,
                    "linhas_aproveitadas": aproveitadas,
@@ -2071,7 +2105,7 @@ def _duplicadas_df(duplicadas, projeto, sensiveis):
     for nt, df in (duplicadas or {}).items():
         if df is None or not len(df):
             continue
-        parte = mascarar_dataframe(df.copy(), sensiveis)
+        parte = mascarar_dataframe(df.copy(), sensiveis, tabela=nt)
         parte.insert(0, "Tabela", nt)
         partes.append(parte)
     return pd.concat(partes, ignore_index=True) if partes else pd.DataFrame()
@@ -2459,7 +2493,22 @@ def processar(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_PADRAO, rai
             if padrao_tmp.match(resto.name) and resto.is_dir() \
                     and not resto.is_symlink():
                 apagar_pasta(resto)
-        return _processar_sem_trava(nome, raiz_lake, arquivo_config, raiz_projeto)
+        try:
+            return _processar_sem_trava(nome, raiz_lake, arquivo_config,
+                                        raiz_projeto)
+        except Exception as erro:
+            # rodada que falha (garantia, config, erro inesperado) também
+            # entra no diário 5_controle/execucoes.csv com o motivo —
+            # antes só rodada que terminava registrava (A4)
+            try:
+                _registrar_execucao(raiz, {
+                    "projeto": nome, "publicado": False, "tabelas": {},
+                    "validacoes": [], "segundos": 0,
+                    "erros_de_execucao": [
+                        f"{type(erro).__name__}: {erro}"]})
+            except Exception:  # noqa: BLE001 - diário não mascara o erro
+                pass
+            raise
     except OSError as erro:
         if erro.errno == errno.ENOSPC:
             raise PastaEmUso(
@@ -2799,8 +2848,13 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
         detalhes_relatorios = {nr: df.attrs.get("detalhe")
                                for nr, (df, _f) in relatorios.items()}
         relatorios = {nr: (ordenar_relatorio(df, projeto["relatorios"][nr], f), f) for nr, (df, f) in relatorios.items()}
-        relatorios_pub = {nr: (mascarar_tabelas({"_": df}, sensiveis)["_"], f)
-                          for nr, (df, f) in relatorios.items()}
+        relatorios_pub = {
+            nr: (mascarar_tabelas(
+                {"_": df},
+                sensiveis_para_relatorio(
+                    sensiveis,
+                    (projeto["relatorios"][nr] or {}).get("agrupar_por")))["_"], f)
+            for nr, (df, f) in relatorios.items()}
         # detalhe ao clicar: mesmo mascaramento LGPD, limite declarado
         from motor_lake.funcionalidades import configuracao_funcionalidades
         _func = configuracao_funcionalidades(projeto)
@@ -2811,7 +2865,11 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
             limite = _func["limite_detalhe"]
             linhas_det = pd.DataFrame(detalhe["linhas"]).head(limite)
             if len(linhas_det):
-                linhas_det = mascarar_tabelas({"_": linhas_det}, sensiveis)["_"]
+                linhas_det = mascarar_tabelas(
+                    {"_": linhas_det},
+                    sensiveis_para_relatorio(
+                        sensiveis,
+                        (projeto["relatorios"][nr] or {}).get("agrupar_por")))["_"]
             detalhes_relatorios[nr] = {
                 "total_linhas": detalhe["total_linhas"],
                 "limite": limite,

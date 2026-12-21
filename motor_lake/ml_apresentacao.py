@@ -38,6 +38,34 @@ def _maiuscula(texto):
     return texto[:1].upper() + texto[1:] if texto else texto
 
 
+def float_ou_none(valor):
+    """Mês sem movimento é buraco (pd.NA/NaN), não zero nem erro: vira
+    None (gap no gráfico/tabela). float(pd.NA) derrubava o relatório
+    completo e bloqueava a publicação inteira (C-04)."""
+    if valor is None:
+        return None
+    try:
+        if pd.isna(valor):
+            return None
+    except (TypeError, ValueError):
+        pass
+    try:
+        numero = float(valor)
+    except (TypeError, ValueError):
+        return None
+    return numero if pd.notna(numero) else None
+
+
+def ultimo_real(historico):
+    """(data, valor, posição) do último período COM valor — o fim da
+    série pode ser mês vazio; ancorar previsão/cartão nele quebrava."""
+    for pos in range(len(historico) - 1, -1, -1):
+        valor = float_ou_none(historico.iloc[pos])
+        if valor is not None:
+            return historico.index[pos], valor, pos
+    return historico.index[-1], None, len(historico) - 1
+
+
 def fmt_pct(valor, casas=1):
     if valor is None or (isinstance(valor, float)
                           and (pd.isna(valor) or valor in (float("inf"), float("-inf")))):
@@ -75,17 +103,18 @@ def tabela_atual_x_previsao(serie, ultimos=6):
     # diferença do primeiro exibido precisa do período anterior a ele
     completo = serie["historico"]
     if len(completo) > len(historico):
-        anterior = float(completo.iloc[-len(historico) - 1])
+        anterior = float_ou_none(completo.iloc[-len(historico) - 1])
     for data, valor in historico.items():
-        valor = float(valor)
+        valor = float_ou_none(valor)  # mês vazio: linha sem número, não erro
         linhas.append({
             "Período": fmt_periodo(data), "Situação": "Aconteceu",
             "Aconteceu (real)": valor, "Previsão": None,
             "Faixa provável (de)": None, "Faixa provável (até)": None,
             "Diferença p/ período anterior":
-                None if anterior is None else valor - anterior,
+                None if anterior is None or valor is None else valor - anterior,
         })
-        anterior = valor
+        if valor is not None:
+            anterior = valor
     for p in serie["previsoes"]:
         linhas.append({
             "Período": fmt_periodo(p["data"]), "Situação": "Previsão",
@@ -123,7 +152,7 @@ def _narrativa_serie(serie, moeda, rotulo, periodo="período"):
     escolhido = bt["resultados"][bt["escolhido"]]
     chute = bt["resultados"][bt["melhor_baseline"]]
     historico = serie["historico"]
-    ultimo_data, ultimo_valor = historico.index[-1], float(historico.iloc[-1])
+    ultimo_data, ultimo_valor, _pos = ultimo_real(historico)
     prox = serie["previsoes"][0]
     fim = serie["previsoes"][-1]
     melhora = (1 - escolhido["mae"] / chute["mae"]) if chute["mae"] else 0.0
@@ -249,9 +278,13 @@ def _narrativa_texto(texto):
     sent = texto.get("sentimento") or {}
     total = sum(sent.values()) or 1
     leitura = ", ".join(f"{k} {fmt_pct(v / total, 0)}" for k, v in sent.items())
+    vazios = texto.get("n_vazios_excluidos") or 0
     paragrafos = [
-        f"Foram lidos {texto['n']} textos e classificados por um dicionário de "
-        f"palavras declarado e auditável (sem caixa-preta): {leitura}.",
+        f"Foram lidos {texto['n']} textos com conteúdo"
+        + (f" ({vazios} comentários vazios ficaram fora da base, não "
+           "contam como neutros)" if vazios else "")
+        + f" e classificados por um dicionário de palavras declarado e "
+        f"auditável (sem caixa-preta): {leitura}.",
     ]
     if texto.get("acuracia_rotulada") is not None:
         paragrafos.append(
@@ -307,7 +340,7 @@ def narrativa_ml(resultado, moeda=False, rotulo_valor="o valor", periodo="perío
 def leitura_grafico_serie(serie, moeda=False):
     """Uma frase: o que o gráfico atual x preditivo está dizendo."""
     historico = serie["historico"]
-    ultimo_data, ultimo_valor = historico.index[-1], float(historico.iloc[-1])
+    ultimo_data, ultimo_valor, _pos = ultimo_real(historico)
     prox = serie["previsoes"][0]
     fim = serie["previsoes"][-1]
     variacao = (prox["previsao"] / ultimo_valor - 1) if ultimo_valor else 0.0

@@ -1019,6 +1019,28 @@ def perfilar_tabelas(tabelas: dict, declaradas=None, sensiveis=None,
                         {"id": f"{nt}.{coluna}.faixa", "tipo": "faixa", "tabela": nt,
                          "coluna": coluna, "minimo": float(numerica.min()),
                          "maximo": float(numerica.max()), "severidade": "alerta"})
+            if len(datas):
+                # data muito no futuro sem regra declarada passava em
+                # silêncio e contaminava período/ML (A3: pedidos em 2028).
+                # Hipótese de frescor declarada — nunca quarentena
+                # inventada: confirmar a regra é decisão de quem conhece
+                # o negócio (vencimento/ferias futuras podem ser legítimos).
+                hoje = pd.Timestamp.now().normalize()
+                if datas.max() > hoje + pd.Timedelta(days=366):
+                    futuras = int((datas > hoje + pd.Timedelta(days=1)).sum())
+                    sugerir(nt, coluna, "frescor (data futura)",
+                            f"{futuras} linha(s) com data no futuro, a mais "
+                            f"distante em {datas.max().date()} (hoje: "
+                            f"{hoje.date()}); sem regra declarada, elas "
+                            "entram na análise e esticam o período",
+                            0.8,
+                            {"id": f"{nt}.{coluna}.data_futura",
+                             "tipo": "frescor", "tabela": nt,
+                             "coluna": coluna, "max_dias": 36500,
+                             "severidade": "alerta",
+                             "mensagem": "Data muito no futuro: conferir "
+                                         "se é erro de digitação/carga ou "
+                                         "compromisso futuro legítimo."})
             if inferido in {"email", "cpf", "cep", "uf"} and not declarado.get("tipo"):
                 sugerir(nt, coluna, f"formato ({inferido})",
                         f"≥95% dos valores seguem o formato de {inferido}",

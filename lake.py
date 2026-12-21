@@ -14,7 +14,7 @@ from motor_lake.motor import _glob_sem_caixa, padrao_da_tabela, processar
 from motor_lake.painel import gerar_indice_paineis, gerar_painel
 
 
-def _validar_descoberta(raiz, projetos):
+def _validar_descoberta(raiz, projetos, alvo=None):
     """Bloqueia publicação se houver fonte sem rota explícita ou abas não mapeadas."""
     bronze = raiz / BRONZE
     controle = raiz / CONTROLE
@@ -23,11 +23,16 @@ def _validar_descoberta(raiz, projetos):
         return False, {"arquivos": 0, "relatorios": [], "erros_leitura": [], "propostas": [], "relatorio_excel": None}, (
             "Existe um Bronze legado com fontes ainda não inventariadas. Migre para 1_bronze e rode a descoberta antes de publicar."
         )
-    inventario = descobrir(bronze, controle, projetos.keys())
+    # rodar UM projeto descobre só o bronze dele (+ soltos na raiz):
+    # arquivo quebrado de outro projeto não bloqueia nem custa leitura
+    inventario = descobrir(bronze, controle, projetos.keys(),
+                           escopo=alvo if alvo and alvo != "todos" else None)
     if inventario["erros_leitura"]:
         return False, inventario, "Há arquivos do Bronze que não puderam ser lidos. Consulte o relatório Erros."
 
-    por_projeto = {nome: [] for nome in projetos}
+    por_projeto = {nome: [] for nome in
+                   ([alvo] if alvo and alvo != "todos" and alvo in projetos
+                    else projetos)}
     desconhecidos = set()
     soltos = []
     for rel in inventario["relatorios"]:
@@ -132,7 +137,7 @@ def cmd_rodar(alvo: str) -> None:
         raise SystemExit(f"❌ Projeto '{alvo}' não existe em "
                          f"config/projetos.yaml. Projetos: "
                          f"{', '.join(projetos)} (ou 'todos')")
-    aprovado, inventario, motivo = _validar_descoberta(raiz, projetos)
+    aprovado, inventario, motivo = _validar_descoberta(raiz, projetos, alvo)
     abas_lidas = [a for r in inventario["relatorios"] for a in r["abas"]]
     print(f"Descoberta: {inventario['arquivos']} arquivos, {len(abas_lidas)} abas, "
           f"{sum(a['linhas_fisicas_lidas'] for a in abas_lidas):,} linhas percorridas.".replace(",", "."))

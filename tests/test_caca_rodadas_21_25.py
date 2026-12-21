@@ -138,7 +138,7 @@ def test_rodada24_um_projeto_quebrado_nao_para_os_demais(tmp_path, monkeypatch):
     monkeypatch.setattr(lake, "raiz_do_lake", lambda: tmp_path)
     monkeypatch.setattr(lake.cfg, "carregar", lambda: projetos)
     monkeypatch.setattr(lake, "_validar_descoberta",
-                        lambda raiz, p: (True, {"arquivos": 0, "relatorios": [],
+                        lambda raiz, p, alvo=None: (True, {"arquivos": 0, "relatorios": [],
                                                 "relatorio_excel": None}, ""))
     rodados = []
 

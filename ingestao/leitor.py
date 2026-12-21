@@ -153,8 +153,20 @@ def _ler_csv(p: Path, cabecalho_linha: int):
                 continue
             if len(cand.columns) == 0:
                 continue
-            # Mais colunas e menos células vazias = leitura mais plausível.
-            pontos = len(cand.columns) * 1000 - int(cand.isna().sum().sum())
+            # O separador certo é o que parte o CABEÇALHO em mais colunas
+            # nomeadas. Vazio NÃO penaliza em absoluto: CSV largo e esparso
+            # (Brasileirão: 40 colunas, estatística ausente em metade das
+            # linhas) tem dezenas de vazios por linha, e a pontuação antiga
+            # (colunas*1000 - vazios) fazia o separador errado (1 coluna,
+            # 0 vazios) vencer — 100% de quarentena silenciosa. Vazio só
+            # desempata, como FRAÇÃO das células, entre leituras com o
+            # mesmo nº de colunas; coluna "Unnamed" (sobra de separador
+            # dentro do dado) conta contra.
+            nomeadas = sum(1 for c in cand.columns
+                           if not str(c).startswith("Unnamed:"))
+            celulas = max(len(cand) * len(cand.columns), 1)
+            fracao_vazia = int(cand.isna().sum().sum()) / celulas
+            pontos = (nomeadas, -fracao_vazia, len(cand.columns))
             if melhor is None or pontos > melhor[0]:
                 melhor = (pontos, enc, sep)
     if melhor is None:

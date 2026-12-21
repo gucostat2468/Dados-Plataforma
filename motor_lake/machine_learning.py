@@ -745,7 +745,17 @@ def analisar_texto(textos, dicionario: dict, rotulos=None) -> dict:
                  for t, palavras in (dicionario.get("temas") or {}).items()}
     negacoes = {"nao", "nunca", "nem", "sem", "jamais"}
     sentimentos, temas = [], Counter()
-    for texto in textos:
+    rotulos_lista = list(rotulos) if rotulos is not None else None
+    rotulos_validos, n_vazios = [], 0
+    for i, texto in enumerate(textos):
+        # comentário vazio não é texto neutro: fora da base, declarado.
+        # Contar vazio como neutro diluía positivo/negativo (frente B).
+        if texto is None or (not isinstance(texto, str) and pd.isna(texto)) \
+                or not str(texto).strip():
+            n_vazios += 1
+            continue
+        if rotulos_lista is not None and i < len(rotulos_lista):
+            rotulos_validos.append(rotulos_lista[i])
         t = _sem_acento(texto)
         tokens = re.findall(r"\w+", t)
         contagem = Counter(tokens)
@@ -774,10 +784,11 @@ def analisar_texto(textos, dicionario: dict, rotulos=None) -> dict:
                    for p in palavras):
                 temas[tema] += 1
     resultado = {"n": len(sentimentos),
+                 "n_vazios_excluidos": n_vazios,
                  "sentimento": dict(Counter(sentimentos)),
                  "temas": dict(temas.most_common())}
     if rotulos is not None:
-        rotulos = [str(r).lower() for r in rotulos]
+        rotulos = [str(r).lower() for r in rotulos_validos]
         pares = list(zip(sentimentos, rotulos))
         acertos = sum(1 for a, b in pares if a == b)
         resultado["acuracia_rotulada"] = acertos / len(pares) if pares else None
@@ -875,6 +886,29 @@ def _coluna_data(df, declarada):
                 f"(colunas: {', '.join(map(str, df.columns))}).")
 
 
+def _coluna_numerica(df, coluna, rotulo):
+    """Série numérica da coluna declarada, ou recusa NOMEADA.
+
+    Coluna mascarada por privacidade (salario_* vira texto '1***' no
+    publicado) quebrava com ValueError cru exposto na aba 12 (A2). ML
+    não lê valor mascarado nem inventa número: declara a ausência.
+    """
+    original = df[coluna]
+    numerica = pd.to_numeric(original, errors="coerce")
+    preenchidos = original.notna() & (original.astype(str).str.strip() != "")
+    if preenchidos.any() and numerica[preenchidos].isna().all():
+        mascarada = original[preenchidos].astype(str).str.contains(
+            r"\*\*\*", regex=True).any()
+        raise SemML(
+            f"coluna '{coluna}' está mascarada por privacidade (LGPD) no "
+            "publicado: o ML não lê valor individual mascarado. Declare "
+            "uma coluna agregada/não pessoal para esta análise."
+            if mascarada else
+            f"coluna '{coluna}' de {rotulo} não é numérica no publicado: "
+            "corrija a declaração/fonte antes de rodar o ML.")
+    return numerica
+
+
 def executar(contexto: dict) -> dict:
     """Roda os blocos declarados em projeto.ml e devolve as seções do relatório."""
     cfg_ml = contexto["projeto"].get("ml") or {}
@@ -892,6 +926,7 @@ def executar(contexto: dict) -> dict:
                 raise SemML(f"Coluna de valor '{col_valor}' não encontrada na tabela.")
             col_data = _coluna_data(df, cfg_serie["data"])
             tmp = df[[col_data, col_valor]].copy()
+            tmp[col_valor] = _coluna_numerica(tmp, col_valor, "série")
             tmp[col_data] = pd.to_datetime(tmp[col_data], errors="coerce")
             tmp = tmp.dropna()
             freq = _frequencia(cfg_serie.get("frequencia", "MS"))
@@ -1037,6 +1072,8 @@ def executar(contexto: dict) -> dict:
                 raise SemML(f"Tabela de anomalias '{cfg_anom.get('tabela')}' não encontrada.")
             col_data_anom = _coluna_data(df, cfg_anom["data"])
             tmp = df[[col_data_anom, cfg_anom["valor"]]].copy()
+            tmp[cfg_anom["valor"]] = _coluna_numerica(
+                tmp, cfg_anom["valor"], "anomalias")
             tmp[col_data_anom] = pd.to_datetime(tmp[col_data_anom], errors="coerce")
             serie = (tmp.dropna().set_index(col_data_anom)[cfg_anom["valor"]]
                      .groupby(pd.Grouper(freq=_frequencia(cfg_anom.get("frequencia", "MS"))))

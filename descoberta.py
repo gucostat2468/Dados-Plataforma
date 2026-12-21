@@ -605,7 +605,16 @@ def _gerar_excel(relatorios, destino: Path, erros_leitura=None, propostas=None, 
             sh.conditional_format(1, 0, max(len(df_prob), len(df_erros), 1), 0,
                                   {"type": "no_blanks", "format": wb.add_format({"font_color": PALETA["red"], "bg_color": "#FCE4D6"})})
 
-def descobrir(pasta_bronze: Path, pasta_controle: Path, projetos_configurados=()) -> dict:
+def descobrir(pasta_bronze: Path, pasta_controle: Path, projetos_configurados=(),
+              escopo=None) -> dict:
+    # escopo=<projeto>: só a pasta dele (+ fontes soltas na raiz, que
+    # podem ser dele). Rodar um projeto redescobria o bronze inteiro de
+    # todos os projetos a cada rodada (custo medido na certificação).
+    def _no_escopo(path):
+        if not escopo:
+            return True
+        partes = path.relative_to(bronze).parts
+        return len(partes) == 1 or partes[0] == escopo
     bronze = Path(pasta_bronze).resolve()
     controle = Path(pasta_controle).resolve()
     if not bronze.is_dir():
@@ -613,7 +622,7 @@ def descobrir(pasta_bronze: Path, pasta_controle: Path, projetos_configurados=()
             f"pasta de entrada não encontrada: {bronze} — confira o "
             "caminho; descoberta em pasta errada não é 'nada a fazer'")
     arquivos_no_bronze = sorted(
-        p for p in bronze.rglob("*") if p.is_file()
+        p for p in bronze.rglob("*") if p.is_file() and _no_escopo(p)
         and p.resolve().is_relative_to(bronze)
         and not p.name.startswith(("~$", "."))
         and p.name.lower() != "_leia_me.txt"
@@ -690,10 +699,11 @@ def descobrir(pasta_bronze: Path, pasta_controle: Path, projetos_configurados=()
     else:
         destino = None
     arquivos_finais = [p for p in bronze.rglob("*") if p.is_file()
+                       and _no_escopo(p)
                        and not p.name.startswith(("~$", ".")) and p.name.lower() != "_leia_me.txt"
                        and not p.name.endswith((".sugerido", ".override.yaml", ".gitkeep", ".tmp", ".part", ".crdownload"))
                        and not any(part.startswith("_") for part in p.relative_to(bronze).parts[:-1])]
-    return {"arquivos": len(arquivos_finais), "relatorios": relatorios, "erros_leitura": erros,
+    return {"arquivos": len(arquivos_finais), "escopo": escopo, "relatorios": relatorios, "erros_leitura": erros,
             "propostas": propostas, "duplicatas_sha256": duplicatas, "relatorio_excel": destino}
 
 

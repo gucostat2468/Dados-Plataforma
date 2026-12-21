@@ -7,6 +7,8 @@ Desligar exige declaração explícita e consciente no projetos.yaml:
     privacidade:
       mascarar_automatico: false       # opt-out explícito (registrado)
       mascarar: [observacao]           # colunas extras pelo nome
+      nao_mascarar: [nome]             # declaração vence a heurística:
+                                       # esta coluna NÃO é dado pessoal
 
 Ele é aplicado só nas cópias publicadas (Silver/Gold/relatórios), depois
 de fatos e relatórios calculados: a análise interna continua íntegra e
@@ -24,6 +26,10 @@ def mascarar_valor(valor, tipo=None):
         return None
     texto = str(valor)
     if not texto.strip():
+        return valor
+    # membro -1 do star schema não é pessoa: "Não informado" mascarado
+    # (n***) destruía o rótulo sem proteger ninguém (C-02)
+    if texto.strip().casefold() in ("não informado", "nao informado"):
         return valor
     digitos = re.sub(r"\D", "", texto)
     if tipo == "cpf" or (len(digitos) == 11 and "@" not in texto and tipo is None):
@@ -47,10 +53,10 @@ _PESSOA = {"cliente", "colaborador", "funcionario", "paciente", "aluno",
            "contato", "beneficiario", "dependente", "mae", "pai"}
 
 
-def _nome_de_pessoa(coluna: str) -> bool:
+def _nome_de_pessoa(coluna: str, tabela=None) -> bool:
     from motor_lake.lgpd import eh_coluna_pessoal
 
-    return eh_coluna_pessoal(coluna)
+    return eh_coluna_pessoal(coluna, tabela)
 
 
 def colunas_sensiveis(projeto) -> dict:
@@ -62,21 +68,32 @@ def colunas_sensiveis(projeto) -> dict:
     if isinstance(bruto, str):
         bruto = [bruto]  # "cpf" é uma coluna, não c/p/f
     declaradas = {str(c): None for c in bruto}
+    # declaração explícita vence a heurística automática (C-02): coluna
+    # declarada não-pessoal não mascara, mesmo que o nome sugira pessoa
+    bruto_nao = privacidade.get("nao_mascarar") or []
+    if isinstance(bruto_nao, str):
+        bruto_nao = [bruto_nao]
+    nao_mascarar = {str(c).casefold() for c in bruto_nao}
     # LGPD por padrão: sem declaração, mascara. Só o opt-out explícito
     # (mascarar_automatico: false) desliga — ausência nunca é consentimento.
     if privacidade.get("mascarar_automatico") is not False:
-        for tabela in (projeto.get("tabelas") or {}).values():
+        for nome_tabela, tabela in (projeto.get("tabelas") or {}).items():
             for nome, coluna in (tabela.get("colunas") or {}).items():
                 tipo = (coluna or {}).get("tipo")
                 if tipo in TIPOS_SENSIVEIS:
                     declaradas.setdefault(nome, tipo)
-                elif _nome_de_pessoa(nome):
+                elif _nome_de_pessoa(nome, nome_tabela):
                     declaradas.setdefault(nome, None)
         if not declaradas:
             # marcador: automático ligado mesmo sem coluna conhecida na
             # config (fonte SQL/API) — texto livre e nome de coluna do
             # próprio DataFrame ainda mascaram
             declaradas["__automatico__"] = None
+    for coluna in list(declaradas):
+        if coluna.casefold() in nao_mascarar:
+            del declaradas[coluna]
+    if nao_mascarar:
+        declaradas["__nao_mascarar__"] = tuple(sorted(nao_mascarar))
     return declaradas
 
 
@@ -126,24 +143,37 @@ def mascarar_texto_livre(texto):
     return _ONZE_DIGITOS.sub(_onze, texto)
 
 
-def mascarar_dataframe(df, sensiveis):
-    """Cópia do DataFrame com as colunas sensíveis mascaradas."""
+def mascarar_dataframe(df, sensiveis, tabela=None):
+    """Cópia do DataFrame com as colunas sensíveis mascaradas.
+
+    ``tabela`` dá o contexto: ``nome`` de catálogo (dim_rota = nome do CD,
+    dim_curso) não mascara mesmo se outra tabela de pessoa usa ``nome``
+    mascarado no mesmo projeto (C-02).
+    """
     if df is None or len(df.columns) == 0:
         return df
     sensiveis = dict(sensiveis or {})
     automatico = "__automatico__" in sensiveis
     sensiveis.pop("__automatico__", None)
+    nao_mascarar = {str(c).casefold()
+                    for c in sensiveis.pop("__nao_mascarar__", ()) or ()}
     if not sensiveis and not automatico:
         return df
-    from motor_lake.lgpd import eh_coluna_pessoal
+    from motor_lake.lgpd import eh_coluna_pessoal, entidade_da_tabela
 
     copia = df.copy()
     alvos = {str(c).casefold(): t for c, t in sensiveis.items()}
+    catalogo = entidade_da_tabela(tabela) == "catalogo"
 
     def _sera_mascarada(coluna):
         base = re.sub(r"^original_", "", str(coluna).casefold())
         base = re.sub(r"_\d+$", "", base)
-        return base in alvos or (automatico and eh_coluna_pessoal(base))
+        if base in nao_mascarar:
+            return False
+        if base == "nome" and catalogo:
+            return False
+        return base in alvos or (automatico
+                                and eh_coluna_pessoal(base, tabela))
 
     # texto livre de QUALQUER coluna: PII dentro da frase (observação com
     # CPF/e-mail/telefone) vazava inteiro mesmo com mascaramento ligado
@@ -163,8 +193,10 @@ def mascarar_dataframe(df, sensiveis):
         base = re.sub(r"^original_", "", base)
         base_sem_sufixo = re.sub(r"_\d+$", "", base)
         tipo = alvos.get(base, alvos.get(base_sem_sufixo, ""))
-        if tipo == "" and automatico and eh_coluna_pessoal(base_sem_sufixo):
+        if tipo == "" and automatico and eh_coluna_pessoal(base_sem_sufixo, tabela):
             tipo = None
+        if not _sera_mascarada(coluna):
+            tipo = ""
         if tipo != "":
             copia[coluna] = copia[coluna].map(
                 lambda v, t=tipo: mascarar_valor(v, t))
@@ -172,4 +204,24 @@ def mascarar_dataframe(df, sensiveis):
 
 
 def mascarar_tabelas(tabelas, sensiveis):
-    return {nome: mascarar_dataframe(df, sensiveis) for nome, df in tabelas.items()}
+    return {nome: mascarar_dataframe(df, sensiveis, tabela=nome)
+            for nome, df in tabelas.items()}
+
+
+def sensiveis_para_relatorio(sensiveis, agrupar_por):
+    """Sensíveis ajustados ao contexto do relatório: agrupou por
+    ``dim_rota.nome`` (catálogo), o ``nome`` publicado é rótulo de CD e
+    não mascara; agrupou por nome de pessoa, mascara como sempre."""
+    from motor_lake.lgpd import entidade_da_tabela
+    agrupamentos = [str(g) for g in (agrupar_por or [])]
+    nomes = [g for g in agrupamentos if g.rsplit(".", 1)[-1] == "nome"]
+    if not nomes:
+        return sensiveis
+    if any(entidade_da_tabela(g.rsplit(".", 1)[0]) != "catalogo"
+           for g in nomes if "." in g) or any("." not in g for g in nomes):
+        return sensiveis
+    ajustados = dict(sensiveis or {})
+    atuais = {str(c).casefold()
+              for c in ajustados.get("__nao_mascarar__", ()) or ()}
+    ajustados["__nao_mascarar__"] = tuple(sorted(atuais | {"nome"}))
+    return ajustados
