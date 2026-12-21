@@ -724,6 +724,7 @@ _CAMPOS = {
                   "cores", "cor", "cor_por", "ordem", "base_minima", "meta"},
     "privacidade": {"mascarar_automatico", "mascarar"},
     "visualizacao_web": {"echarts", "d3", "deck_gl"},
+    "identidade": {"cor_primaria", "cor_secundaria", "logo_arquivo", "logo_origem"},
     "eventos": {"herdar", "feriados_br", "feriados_pais", "remover", "eventos",
                "regionais"},
     "analise": {"destaques", "fluxo", "qualidade", "descritiva", "decisao", "resultado",
@@ -1022,6 +1023,26 @@ def _validar_visualizacao_web(problemas, base, projeto):
             problemas.append(
                 f"{base}.visualizacao_web.{chave}: true ou false "
                 f"(veio {valor!r})")
+
+
+def _validar_identidade(problemas, base, projeto):
+    ident = (projeto or {}).get("identidade")
+    if ident is None:
+        return
+    if not isinstance(ident, dict):
+        problemas.append(f"{base}.identidade: precisa ser um mapa "
+                         "(cor_primaria, cor_secundaria, logo_arquivo, logo_origem)")
+        return
+    _typos(problemas, f"{base}.identidade", ident, "identidade", estrito=True)
+    for chave in ("cor_primaria", "cor_secundaria"):
+        valor = ident.get(chave)
+        if valor is not None and not (isinstance(valor, str)
+                                      and _COR_HEX.match(valor)):
+            problemas.append(f"{base}.identidade.{chave}: cor #RRGGBB "
+                             f"(veio {valor!r})")
+    if ident.get("logo_arquivo") and not ident.get("logo_origem"):
+        problemas.append(f"{base}.identidade.logo_origem: obrigatória com "
+                         "logo_arquivo (procedência da biblioteca de originais)")
 
 
 def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
@@ -6010,6 +6031,7 @@ def validar_projetos(projetos) -> list[str]:
                 if valor is not None and (not isinstance(valor, int) or isinstance(valor, bool) or valor < 1):
                     problemas.append(f"{base}.ml.serie.{campo}: inteiro >= 1")
         _validar_visualizacao_web(problemas, base, projeto)
+        _validar_identidade(problemas, base, projeto)
         tabelas = projeto.get("tabelas")
         if not isinstance(tabelas, dict) or not tabelas:
             problemas.append(f"{base}.tabelas: projeto precisa declarar pelo menos uma tabela")
@@ -6241,6 +6263,7 @@ def validar_bancos(bancos) -> list[str]:
         problemas += problemas_segredos(banco, base)
         _typos(problemas, base, banco, "banco")
         _validar_visualizacao_web(problemas, base, banco)
+        _validar_identidade(problemas, base, banco)
         if banco.get("schema_silver") and banco.get("schema_silver") == banco.get("schema_gold"):
             problemas.append(f"{base}: schema_silver e schema_gold iguais ({banco['schema_silver']!r}) "
                              "misturariam a camada tratada com a publicada")

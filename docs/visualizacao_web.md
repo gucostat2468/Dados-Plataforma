@@ -43,10 +43,10 @@ validação de configuração, nomeando o campo.
 
 ## Fonte, offline e acessibilidade
 
-- Fonte: CDN pública (jsDelivr) com versão fixada no código
-  (`motor_lake/visualizacao_web.py`). Não vendorizamos por padrão:
-  são centenas de KB por biblioteca.
-- Sem internet ou com CDN bloqueada pela empresa, o gráfico não
+- Fonte: bibliotecas vendorizadas no repositório e copiadas para
+  `vendor/` ao lado do painel só quando ativas (ver "Painel produto"
+  abaixo). O painel desenha sem internet.
+- Se a pasta `vendor/` não acompanhar o painel, o gráfico não
   desenha, mas **os números continuam**: cada cartão abre na tabela
   de valores, o mapa na tabela por lugar e o fluxo na tabela por
   tabela da esteira. O aviso na página diz isso em linguagem leiga.
@@ -54,8 +54,6 @@ validação de configuração, nomeando o campo.
   `role="img"` com descrição, título-pergunta e tabela de apoio com
   os mesmos números publicados — o visual nunca recalcula regra de
   negócio escondida.
-- Offline total (vendorizar as bibliotecas) é decisão por demanda,
-  com tamanho/licença justificados, não padrão.
 
 ## Recursos elevados por tamanho do dado (2026-12-20)
 
@@ -76,7 +74,7 @@ ausente no HTML.
 
 O fluxo D3 também ganhou zoom/pan e detalhe clicável/teclado por
 etapa; o mapa mantém bolha clicável e nome por cima do hexágono.
-Fallback continua: sem internet/CDN, tabela com os mesmos números.
+Fallback continua: sem a biblioteca, tabela com os mesmos números.
 
 ## Máximo em todos os projetos (2026-12-20)
 
@@ -107,3 +105,47 @@ dataset/encode, dataZoom, LTTB e desenho progressivo por tamanho;
 deck.gl com agregação GPU (hexágono/heatmap) e nome nunca escondido;
 D3 com zoom e tabela de apoio. Recurso declarado no manifesto e
 ausente no HTML reprova a publicação (trava HTML × manifesto).
+
+## Painel produto: cinco níveis (2026-12-20)
+
+Pedido do Gustavo: melhorar tudo de uma vez. Cada nível só entra onde
+o dado justifica, declarado em `visualizacao_web.recursos` e coberto
+pela trava HTML × manifesto.
+
+1. **Gráficos conversando entre si (filtro cruzado).** Clicar numa
+   cidade/categoria/período num cartão (ECharts, D3 chord/árvore ou
+   bolha do deck.gl) recorta os outros cartões que têm a mesma
+   dimensão. Filtro fica visível numa faixa no topo, com botão
+   **Limpar filtro**. Número é o publicado, só recortado — nunca
+   recalculado. Só é declarado quando há 2+ cartões com dimensão
+   compartilhada.
+2. **Mapa de ruas de verdade.** Tiles abertos do OpenStreetMap
+   (`TileLayer`+`BitmapLayer`, sem token pago), com atribuição
+   "© contribuidores do OpenStreetMap" na legenda e bairro/rua no
+   zoom. Sem internet os tiles não vêm: fundo simples + contorno
+   declarado e números na tabela por lugar.
+3. **Identidade visual por projeto.** No YAML do projeto/banco:
+
+   ```yaml
+   identidade:
+     cor_primaria: "#820AD1"     # cabeçalho e destaques
+     cor_secundaria: "#00B2A9"
+     logo_arquivo: "logos/empresa.svg"   # relativo à raiz do datalake
+     logo_origem: "biblioteca de SVGs originais (brand center)"
+   ```
+
+   Logo só entra com arquivo existente **e** origem declarada
+   (biblioteca de originais/brand center/press kit). Sem isso, o
+   cabeçalho mostra o espaço reservado e o manifesto declara o
+   motivo — nenhum logo é inventado, desenhado ou escrito.
+4. **Exportar print/PDF com um clique.** Botões no cabeçalho:
+   **Exportar print (PNG)** compõe os gráficos com título, data de
+   atualização, fonte e filtro ativo no arquivo; **Exportar PDF**
+   abre a impressão do navegador com CSS de impressão (sem
+   controles, cartão sem corte).
+5. **Sem internet de verdade.** Bibliotecas vendorizadas em
+   `motor_lake/templates/vendor/` (ECharts 6.1.0 Apache-2.0,
+   D3 7.9.0 ISC + d3-sankey BSD-3-Clause, deck.gl 9.2.11 MIT;
+   licenças ao lado, ~2,9 MB no repositório) e copiadas para
+   `vendor/` ao lado do painel **só quando ativas**. Empresa que
+   bloqueia CDN vê os gráficos; a tabela de apoio continua.

@@ -46,8 +46,8 @@ def test_echarts_ativo_sem_geo_nem_fluxo_nao_carrega_deck_nem_d3(tmp_path):
     assert viz["deck_gl"]["ativa"] is False
     assert "latitude/longitude" in viz["deck_gl"]["motivo_ausencia"]
     assert viz["d3"]["ativa"] is False and viz["d3"]["motivo_ausencia"]
-    assert "echarts@6.1.0" in html
-    assert "deck.gl@" not in html and "d3@7.9.0" not in html
+    assert "vendor/echarts.min.js" in html
+    assert "vendor/deck.gl" not in html and "vendor/d3" not in html
     assert conferir_visualizacao(manifesto, html) == []
 
 
@@ -65,7 +65,7 @@ def test_geo_real_detectado_vira_mapa_deckgl(tmp_path):
     viz = manifesto["visualizacao_web"]["bibliotecas"]
     assert viz["deck_gl"]["ativa"] is True
     assert manifesto["mapa"]["camadas"][0]["id"] == "entregas_cidade"
-    assert "deck.gl@9.2.11" in html
+    assert "vendor/deck.gl.min.js" in html
     # número do mapa é o publicado, sem recalcular
     dados = json.loads((tmp_path / "4_painel" / "loja" / "dados"
                         / "entregas_cidade.json").read_text(encoding="utf-8")) \
@@ -95,7 +95,7 @@ def test_fluxo_ativa_d3_e_desligar_no_yaml_remove_script(tmp_path):
                                  {"por_estado": _relatorio_categoria()},
                                  fluxo=fluxo)
     assert manifesto["visualizacao_web"]["bibliotecas"]["d3"]["ativa"]
-    assert "d3@7.9.0" in html and "d3-sankey" in html
+    assert "vendor/d3.min.js" in html and "d3-sankey" in html
 
     desligado = {**base, "visualizacao_web": {"d3": False, "echarts": False}}
     _, manifesto2, html2 = _painel(tmp_path / "b", desligado,
@@ -104,7 +104,7 @@ def test_fluxo_ativa_d3_e_desligar_no_yaml_remove_script(tmp_path):
     viz2 = manifesto2["visualizacao_web"]["bibliotecas"]
     assert viz2["d3"]["ativa"] is False
     assert "desligada" in viz2["d3"]["motivo_ausencia"]
-    assert "d3@7.9.0" not in html2 and "echarts@6.1.0" not in html2
+    assert "vendor/d3" not in html2 and "vendor/echarts" not in html2
     assert conferir_visualizacao(manifesto2, html2) == []
 
 
@@ -115,10 +115,8 @@ def test_trava_reprova_html_divergente_do_manifesto():
     # ativa sem script
     assert conferir_visualizacao(manifesto, "<html></html>")
     # inativa carregando script
-    html = ('<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/'
-            'dist/echarts.min.js"></script>'
-            '<script src="https://cdn.jsdelivr.net/npm/deck.gl@9.2.11/'
-            'dist.min.js"></script>')
+    html = ('<script src="vendor/echarts.min.js"></script>'
+            '<script src="vendor/deck.gl.min.js"></script>')
     problemas = conferir_visualizacao(manifesto, html)
     assert any("deck.gl" in p and "inativa" in p for p in problemas)
     # manifesto sem decisão
@@ -225,8 +223,7 @@ def test_trava_reprova_recurso_declarado_ausente_no_html():
                                    camadas_mapa=[], fluxo=False)
     decisao["recursos"] = {"hexagono": True}
     manifesto = {"visualizacao_web": decisao}
-    html = ('<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/'
-            'dist/echarts.min.js"></script>')
+    html = '<script src="vendor/echarts.min.js"></script>'
     problemas = conferir_visualizacao(manifesto, html)
     assert any("hexagono" in p for p in problemas)
 
@@ -357,3 +354,80 @@ def test_migracao_com_ciclo_vira_chord_nao_sankey(tmp_path):
     _, man, _ = _painel(tmp_path, projeto, {"fluxo": rel})
     assert man["relatorios"][0]["grafico"] == "chord"
     assert not man["relatorios"][0]["visuais_avancados"]["sankey"]["aplicavel"]
+
+
+def test_painel_produto_cinco_niveis(tmp_path):
+    # filtro cruzado (dimensão compartilhada), mapa de ruas, identidade,
+    # exportação e offline vendorizado — declarados e presentes no HTML
+    projeto = {"descricao": "Loja sintética",
+               "identidade": {"cor_primaria": "#820AD1",
+                              "cor_secundaria": "#00B2A9"},
+               "relatorios": {
+                   "por_cidade": {"titulo": "Qual cidade vende mais?",
+                                  "medidas": {"receita": {"soma": "valor"}}},
+                   "entregas_cidade": {"titulo": "Onde estão as entregas?",
+                                       "medidas": {"entregas": {"soma": "qtd"}}}}}
+    rel_cidade = {"agrupar_por": ["cidade"],
+                  "medidas": [{"nome": "receita", "formato": "moeda"}],
+                  "linhas": [{"cidade": "São Paulo", "receita": 100.0},
+                             {"cidade": "Campinas", "receita": 60.0}]}
+    rel_geo = {"agrupar_por": ["cidade", "latitude", "longitude"],
+               "medidas": [{"nome": "entregas", "formato": "inteiro"}],
+               "linhas": [{"cidade": "São Paulo", "latitude": -23.55,
+                           "longitude": -46.63, "entregas": 320},
+                          {"cidade": "Campinas", "latitude": -22.91,
+                           "longitude": -47.06, "entregas": 140}]}
+    painel, manifesto, html = _painel(
+        tmp_path, projeto,
+        {"por_cidade": rel_cidade, "entregas_cidade": rel_geo})
+    recursos = manifesto["visualizacao_web"]["recursos"]
+    assert recursos["filtro_cruzado"] is True
+    assert recursos["mapa_ruas"] is True
+    assert recursos["exportacao"] is True and recursos["offline"] is True
+    assert recursos["identidade_visual"] is True
+    for marcador in ("aplicarFiltroCruzado", "limparFiltroCruzado",
+                     "TileLayer", "tile.openstreetmap.org", "OpenStreetMap",
+                     "exportarPainel", "aplicarIdentidade", "vendor/"):
+        assert marcador in html, marcador
+    # offline de verdade: biblioteca ativa copiada ao lado do painel
+    assert (painel.parent / "vendor" / "echarts.min.js").exists()
+    assert (painel.parent / "vendor" / "deck.gl.min.js").exists()
+    assert not (painel.parent / "vendor" / "d3.min.js").exists()
+    # identidade declarada, logo ausente declarado (nunca inventado)
+    ident = manifesto["identidade"]
+    assert ident["cor_primaria"] == "#820AD1" and ident["logo"] is None
+    assert "nenhum logo inventado" in ident["logo_motivo_ausencia"]
+    assert conferir_visualizacao(manifesto, html) == []
+
+
+def test_logo_so_com_arquivo_e_origem(tmp_path):
+    (tmp_path / "logo-oficial.svg").write_text("<svg/>", encoding="utf-8")
+    base = {"descricao": "Loja", "relatorios": {
+        "por_estado": {"medidas": {"receita": {"soma": "valor"}}}}}
+    com = {**base, "identidade": {
+        "logo_arquivo": "logo-oficial.svg",
+        "logo_origem": "biblioteca de SVGs originais (brand center)"}}
+    painel, manifesto, _ = _painel(tmp_path / "a", com,
+                                   {"por_estado": _relatorio_categoria()})
+    # logo_arquivo é relativo à raiz do lake (tmp_path/a): não existe lá
+    assert manifesto["identidade"]["logo"] is None
+    assert "não encontrado" in manifesto["identidade"]["logo_motivo_ausencia"]
+    sem_origem = {**base, "identidade": {"logo_arquivo": "logo-oficial.svg"}}
+    _, man2, _ = _painel(tmp_path / "b", sem_origem,
+                         {"por_estado": _relatorio_categoria()})
+    assert man2["identidade"]["logo"] is None
+    assert "sem origem" in man2["identidade"]["logo_motivo_ausencia"]
+    problemas = validar_projetos({"loja": {"tabelas": {}, **sem_origem}})
+    assert any("logo_origem" in p for p in problemas)
+    problemas = validar_projetos({"loja": {"tabelas": {}, "identidade": {
+        "cor_primaria": "roxo"}}})
+    assert any("cor_primaria" in p for p in problemas)
+
+
+def test_filtro_cruzado_nao_forca_sem_dimensao_compartilhada(tmp_path):
+    projeto = {"descricao": "Loja", "relatorios": {
+        "por_estado": {"medidas": {"receita": {"soma": "valor"}}}}}
+    _, manifesto, _ = _painel(tmp_path, projeto,
+                              {"por_estado": _relatorio_categoria()})
+    assert manifesto["visualizacao_web"]["recursos"]["filtro_cruzado"] is False
+    assert manifesto["visualizacao_web"]["recursos"]["mapa_ruas"] is False

@@ -1488,6 +1488,27 @@
           }
         },
         "additionalProperties": false
+      },
+      "identidade": {
+        "type": "object",
+        "description": "Identidade visual do painel: cores e logo de fonte original",
+        "properties": {
+          "cor_primaria": {
+            "type": "string",
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+          },
+          "cor_secundaria": {
+            "type": "string",
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+          },
+          "logo_arquivo": {
+            "type": "string"
+          },
+          "logo_origem": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       }
     },
     "additionalProperties": true

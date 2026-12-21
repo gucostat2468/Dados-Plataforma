@@ -76,6 +76,8 @@
 #   Sankey origem->gold) e deck.gl (mapa) são camada opcional por tipo de dado:
 #   só carrega a biblioteca aplicável ao projeto; ausência fica declarada no painel.
 #   visualizacao_web: {echarts: true, d3: false, deck_gl: true}  # desligar por projeto
+# IDENTIDADE DO PAINEL (opcional): cor_primaria/cor_secundaria "#RRGGBB" e
+#   logo_arquivo + logo_origem (logo só de fonte original; sem isso, espaço reservado)
 #   Guia: docs/visualizacao_web.md
 #   meta (opcional, no relatório): {medida: receita, valor: 500000, rotulo: "Meta mensal"}
 #            -> linha de referência no painel; sem declarar, nenhuma meta é inventada.

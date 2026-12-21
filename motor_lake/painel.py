@@ -5,12 +5,15 @@ from datetime import datetime
 from pathlib import Path
 
 from motor_lake.caminhos import GOLD, PAINEL, copiar_atomico, escrever_texto_atomico
-from motor_lake.visualizacao_web import (conferir_visualizacao,
+from motor_lake.visualizacao_web import (BIBLIOTECAS,
+                                         conferir_visualizacao,
                                          configuracao_visualizacao,
                                          decidir_visualizacao,
+                                         identidade_visual,
                                          recursos_deckgl,
                                          detectar_visuais,
                                          recursos_echarts,
+                                         recursos_produto,
                                          relatorio_tem_geo,
                                          remover_scripts_inativos)
 
@@ -105,7 +108,10 @@ def _viz_com_recursos(projeto, relatorios_man, camadas_mapa, fluxo):
                                   "chord", "paralelas", "arvore"):
             recursos[rel["grafico"]] = True
     recursos["rede_fisica"] = bool(fluxo)
+    recursos.update(recursos_produto(relatorios_man, camadas_mapa,
+                                     viz["bibliotecas"]))
     viz["recursos"] = recursos
+    viz["identidade"] = identidade_visual(projeto)
     # inventário por relatório: o que o dado justifica e o que ficou
     # fora com motivo — ausência declarada, nunca visual inventado
     viz["visuais_por_relatorio"] = {
@@ -246,6 +252,23 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
                 por, raw.get("linhas"), raw.get("medidas")),
         })
 
+    # identidade: logo só se arquivo existir E origem declarada
+    ident = identidade_visual(projeto)
+    if ident["logo_arquivo"] and ident["logo_origem"]:
+        origem_logo = Path(raiz_lake) / ident["logo_arquivo"]
+        if origem_logo.exists() and origem_logo.is_file():
+            destino_logo = pasta_dest / ("logo" + origem_logo.suffix.lower())
+            copiar_atomico(origem_logo, destino_logo)
+            ident["logo"] = destino_logo.name
+            ident["logo_motivo_ausencia"] = ""
+        else:
+            ident["logo_motivo_ausencia"] = (
+                f"logo declarado ({ident['logo_arquivo']}) não encontrado: "
+                "espaço reservado, nenhum logo inventado")
+    elif ident["logo_arquivo"] and not ident["logo_origem"]:
+        ident["logo_motivo_ausencia"] = (
+            "logo sem origem declarada (identidade.logo_origem): "
+            "não entra sem procedência da biblioteca de originais")
     manifesto = {
         "versao_formato": 1,
         "projeto": nome,
@@ -260,10 +283,19 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
         "star_schema": star_rel,
         "visualizacao_web": _viz_com_recursos(
             projeto, relatorios_man, camadas_mapa, bool(fluxo_rel)),
+        "identidade": ident,
         "tipo_modelagem": projeto.get("tipo_modelagem", "estrela"),
         "titulo_modelagem": projeto.get("titulo_modelagem"),
         "descricao_modelagem": projeto.get("descricao_modelagem"),
     }
+    manifesto["visualizacao_web"]["identidade"] = ident
+    # offline: copia só a biblioteca ativa para vendor/ ao lado do painel
+    pasta_vendor = pasta_dest / "vendor"
+    for nome_lib, estado in manifesto["visualizacao_web"]["bibliotecas"].items():
+        if estado.get("ativa"):
+            pasta_vendor.mkdir(parents=True, exist_ok=True)
+            for script in BIBLIOTECAS[nome_lib]["scripts"]:
+                copiar_atomico(TEMPLATES / script, pasta_dest / script)
     escrever_texto_atomico(pasta_dest / "manifesto.json", json.dumps(manifesto, ensure_ascii=False, indent=2))
     # título da aba/leitor de tela diz DE QUAL projeto é o painel
     indice = pasta_dest / "index.html"
