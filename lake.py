@@ -300,6 +300,113 @@ def cmd_restaurar(alvo: str, versao: str, motivo: str) -> None:
           f"{resultado['aviso']}. Auditoria: "
           f"{resultado['auditoria']}")
 
+def _ler_json_gold(raiz, projeto, nome_arquivo, padrao):
+    import json
+    caminho = raiz / GOLD / projeto / "_painel" / nome_arquivo
+    if not caminho.exists():
+        return padrao
+    return json.loads(caminho.read_text(encoding="utf-8"))
+
+
+def cmd_alertas(alvo: str) -> None:
+    """Mostra alertas de negócio disparados (não envia nada)."""
+    raiz = raiz_do_lake()
+    projetos = cfg.carregar()
+    if alvo not in projetos:
+        raise SystemExit(f"❌ Projeto '{alvo}' não existe. "
+                         f"Projetos: {', '.join(projetos)}")
+    avisos = _ler_json_gold(raiz, alvo, "_alertas_negocio.json", [])
+    disparados = [a for a in avisos if a.get("disparado")]
+    if not avisos:
+        print("Nenhum alerta de negócio declarado/publicado neste projeto "
+              "(alertas_negocio no YAML).")
+        return
+    if not disparados:
+        print(f"✅ {len(avisos)} regra(s) avaliada(s), nenhuma disparada.")
+        return
+    for aviso in disparados:
+        print(aviso.get("texto_whatsapp") or aviso)
+        print("---")
+    print("Nada foi enviado: copie o texto ou aprove o envio no canal.")
+
+
+def cmd_historico(alvo: str) -> None:
+    """Compara a última rodada com a anterior (item 5)."""
+    import json
+    raiz = raiz_do_lake()
+    caminho = raiz / CONTROLE / f"historico_rodadas_{alvo}.jsonl"
+    if not caminho.exists():
+        print("Sem histórico de rodadas ainda: rode o projeto uma vez "
+              "(python lake.py rodar " + alvo + ").")
+        return
+    linhas = [json.loads(l) for l in
+              caminho.read_text(encoding="utf-8").splitlines() if l.strip()]
+    ultima = linhas[-1]
+    comparacao = ultima.get("comparacao") or {}
+    print(f"Rodadas registradas: {len(linhas)}; última em "
+          f"{ultima.get('registrado_em')}")
+    if not comparacao.get("comparado"):
+        print(comparacao.get("motivo_ausencia") or "sem comparação")
+        return
+    if not comparacao.get("avisar"):
+        print("✅ Nenhuma variação relevante contra a rodada anterior "
+              f"(limiar {comparacao.get('limiar_percentual')}%).")
+        return
+    for mudanca in comparacao.get("relevantes") or []:
+        print(f"⚠️ {mudanca['metrica']}: {mudanca['antes']} → "
+              f"{mudanca['agora']} "
+              f"({mudanca.get('variacao_pct')}%)")
+
+
+def cmd_api_gold(alvo: str, porta: int = 8765) -> None:
+    """API de leitura da camada gold (item 6; não é painel vivo)."""
+    import json
+    from http.server import BaseHTTPRequestHandler
+    from urllib.parse import parse_qs, urlparse
+
+    from motor_lake.funcionalidades import atender_api_gold
+    raiz = raiz_do_lake()
+    projetos = cfg.carregar()
+    if alvo not in projetos:
+        raise SystemExit(f"❌ Projeto '{alvo}' não existe. "
+                         f"Projetos: {', '.join(projetos)}")
+    projeto = projetos[alvo]
+    metricas = _ler_json_gold(raiz, alvo, "_metricas_semanticas.json", {})
+    relatorios = {}
+    pasta = raiz / GOLD / alvo / "_painel"
+    if pasta.exists():
+        for arquivo in sorted(pasta.glob("*.json")):
+            if not arquivo.name.startswith("_"):
+                relatorios[arquivo.stem] = json.loads(
+                    arquivo.read_text(encoding="utf-8"))
+
+    class Manipulador(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - nome da stdlib
+            url = urlparse(self.path)
+            parametros = {k: v[0] for k, v in parse_qs(url.query).items()}
+            status, corpo = atender_api_gold(
+                projeto, caminho=url.path, parametros=parametros,
+                cabecalho_autorizacao=self.headers.get("Authorization", ""),
+                metricas=metricas, relatorios=relatorios)
+            dados = json.dumps(corpo, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(dados)))
+            self.end_headers()
+            self.wfile.write(dados)
+
+        def log_message(self, *args):  # sem log com token/URL sensível
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", porta), Manipulador)
+    print(f"🔌 API gold de '{alvo}' em http://127.0.0.1:{porta}/metricas "
+          "(token Bearer do .env; Ctrl+C encerra)")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nAPI encerrada.")
+
+
 def cmd_servir(porta: int = 8080) -> None:
     pasta = raiz_do_lake() / PAINEL
     pasta.mkdir(parents=True, exist_ok=True)
@@ -338,6 +445,13 @@ def main() -> None:
     p_res.add_argument("--motivo", default="", help="Por que voltar (obrigatório se exigir_motivo)")
     p_srv = sub.add_parser("servir", help="Abre o servidor local dos painéis")
     p_srv.add_argument("--porta", type=int, default=8080)
+    p_ale = sub.add_parser("alertas", help="Mostra alertas de negócio disparados (não envia nada)")
+    p_ale.add_argument("projeto")
+    p_his = sub.add_parser("historico", help="Compara a última rodada com a anterior")
+    p_his.add_argument("projeto")
+    p_api = sub.add_parser("api-gold", help="API de leitura da camada gold com token")
+    p_api.add_argument("projeto")
+    p_api.add_argument("--porta", type=int, default=8765)
     args = p.parse_args()
     try:
         if args.cmd == "validar":
@@ -354,6 +468,12 @@ def main() -> None:
             cmd_restaurar(args.projeto, args.versao, args.motivo)
         elif args.cmd == "servir":
             cmd_servir(args.porta)
+        elif args.cmd == "alertas":
+            cmd_alertas(args.projeto)
+        elif args.cmd == "historico":
+            cmd_historico(args.projeto)
+        elif args.cmd == "api-gold":
+            cmd_api_gold(args.projeto, args.porta)
     except (KeyError, ValueError, FileNotFoundError) as erro:
         # Erro esperado de uso/configuração: mensagem simples, sem
         # traceback cru para quem só seguiu a documentação.

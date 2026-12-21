@@ -20,6 +20,7 @@ Regras de qualidade aplicadas em toda coluna:
 
 import errno
 import hashlib
+import json
 import os
 import re
 import socket
@@ -1593,6 +1594,40 @@ def construir_relatorio(r, fatos, dims, dims_cfg, fatos_cfg, calendario):
         formatos[nome] = c.get("formato", "decimal")
     resultado.columns = [str(c).split(".")[-1] if str(c).startswith(("dim_", "calendario.")) else c
                          for c in resultado.columns]
+    # item 2 (detalhe ao clicar): amostra das linhas por trás do
+    # agregado, capturada ANTES de agrupar; o limite declarado e o
+    # mascaramento LGPD são aplicados na publicação.
+    colunas_detalhe = []
+    for c in por:
+        if c in largo.columns and c not in colunas_detalhe:
+            colunas_detalhe.append(c)
+    for m in (r.get("medidas") or {}).values():
+        alvo = next((m[k] for k in m if k in cfg.MEDIDAS_RELATORIO
+                     and isinstance(m[k], str)), None)
+        if alvo and alvo in largo.columns and alvo not in colunas_detalhe:
+            colunas_detalhe.append(alvo)
+    if "data" in largo.columns and "data" not in colunas_detalhe:
+        colunas_detalhe.append("data")
+    amostra = largo[colunas_detalhe].head(1000).copy() \
+        if colunas_detalhe else largo.head(0)
+    def _nome_detalhe(c):
+        texto = str(c)
+        if "." not in texto:
+            return texto
+        prefixo, atributo = texto.rsplit(".", 1)
+        # papel origem/destino: cidade_origem × cidade_destino, sem colidir
+        for papel in ("origem", "destino"):
+            if prefixo.endswith(f"_{papel}"):
+                return f"{atributo}_{papel}"
+        return atributo
+    amostra.columns = [_nome_detalhe(c) for c in amostra.columns]
+    amostra = amostra.loc[:, ~amostra.columns.duplicated()]
+    resultado.attrs["detalhe"] = {
+        "total_linhas": int(len(largo)),
+        "colunas": list(amostra.columns),
+        "linhas": json.loads(amostra.to_json(
+            orient="records", force_ascii=False, date_format="iso")),
+    }
     return resultado, formatos
 
 
@@ -1668,7 +1703,7 @@ def escrever_excel(abas, caminho, formatos=None, legivel=False):
                 ws.set_column(j, j, largura, estilos.get(tipo_sem_milhar(col, formatos.get(col))))
 
 
-def gravar_json_relatorio(df, formatos, r, caminho):
+def gravar_json_relatorio(df, formatos, r, caminho, detalhe=None):
     """JSON do relatório: os dados e o que é preciso para desenhá-lo (lido pelo painel web)."""
     import json
     agrupamentos = [str(c).split(".")[-1] for c in cfg._lista(r.get("agrupar_por"))]
@@ -1679,6 +1714,8 @@ def gravar_json_relatorio(df, formatos, r, caminho):
         "medidas": [{"nome": m, "formato": f} for m, f in formatos.items()],
         "filtro": r.get("filtro"),
         "linhas": json.loads(df.to_json(orient="records", force_ascii=False, date_format="iso")),
+        # detalhe ao clicar: amostra limitada/declarada ou ausência
+        "detalhe": detalhe,
     }
     caminho.write_text(json.dumps(conteudo, ensure_ascii=False, indent=1), encoding="utf-8")
 
@@ -2759,9 +2796,30 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
             resultado["particoes"] = info_particoes
         escrever_livro_modelo(dims_pub, fatos_pub, calendario, projeto, tmp / "gold" / f"{nome}_modelo.xlsx", pontes=pontes_pub)
         # relatórios: UM Excel (índice + uma aba cada) e os JSON que o painel web lê
+        detalhes_relatorios = {nr: df.attrs.get("detalhe")
+                               for nr, (df, _f) in relatorios.items()}
         relatorios = {nr: (ordenar_relatorio(df, projeto["relatorios"][nr], f), f) for nr, (df, f) in relatorios.items()}
         relatorios_pub = {nr: (mascarar_tabelas({"_": df}, sensiveis)["_"], f)
                           for nr, (df, f) in relatorios.items()}
+        # detalhe ao clicar: mesmo mascaramento LGPD, limite declarado
+        from motor_lake.funcionalidades import configuracao_funcionalidades
+        _func = configuracao_funcionalidades(projeto)
+        for nr, detalhe in detalhes_relatorios.items():
+            if not detalhe or not _func["detalhe_ao_clicar"]:
+                detalhes_relatorios[nr] = None
+                continue
+            limite = _func["limite_detalhe"]
+            linhas_det = pd.DataFrame(detalhe["linhas"]).head(limite)
+            if len(linhas_det):
+                linhas_det = mascarar_tabelas({"_": linhas_det}, sensiveis)["_"]
+            detalhes_relatorios[nr] = {
+                "total_linhas": detalhe["total_linhas"],
+                "limite": limite,
+                "colunas": detalhe["colunas"],
+                "linhas": json.loads(linhas_det.to_json(
+                    orient="records", force_ascii=False, date_format="iso")),
+                "mascarado": True,
+            }
         if relatorios:
             escrever_livro_relatorios(relatorios_pub, projeto, tmp / "gold" / f"{nome}_relatorios.xlsx", nome)
         # o RELATÓRIO COMPLETO de negócio (visão executiva, indicadores, tendências, segmentos,
@@ -2820,7 +2878,61 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
         (tmp / "gold" / "_painel").mkdir(parents=True, exist_ok=True)
         gravar_fluxo(projeto, resultado, quarentenas_pub, dims_pub, fatos_pub, dims_cfg, fatos_cfg, tmp / "gold" / "_painel" / "_fluxo.json")
         for nr, (df, formatos) in relatorios_pub.items():
-            gravar_json_relatorio(df, formatos, projeto["relatorios"][nr], tmp / "gold" / "_painel" / f"{nr}.json")
+            gravar_json_relatorio(df, formatos, projeto["relatorios"][nr], tmp / "gold" / "_painel" / f"{nr}.json",
+                                  detalhe=detalhes_relatorios.get(nr))
+        # itens 3–6: camada semântica, alertas, agendamento e API gold
+        # leem os MESMOS números publicados; divergência reprova abaixo
+        from motor_lake.funcionalidades import (
+            agora_iso, avaliar_alertas_negocio, calcular_metricas_semanticas,
+            conferir_camada_semantica, documentacao_api_gold,
+            instrucao_agendamento)
+        _relatorios_json = {
+            nr: {"medidas": [{"nome": m} for m in formatos],
+                 "agrupar_por": cfg._lista(
+                     projeto["relatorios"][nr].get("agrupar_por")),
+                 "linhas": json.loads(df.to_json(
+                     orient="records", force_ascii=False, date_format="iso"))}
+            for nr, (df, formatos) in relatorios_pub.items()}
+        _fatos_json = {
+            nf: json.loads(df.to_json(orient="records", force_ascii=False,
+                                      date_format="iso"))
+            for nf, df in fatos_pub.items()}
+        metricas_semanticas = calcular_metricas_semanticas(
+            projeto, _relatorios_json, _fatos_json)
+        alertas_negocio = avaliar_alertas_negocio(
+            projeto, metricas_semanticas, projeto_nome=nome)
+        (tmp / "gold" / "_painel" / "_metricas_semanticas.json").write_text(
+            json.dumps(metricas_semanticas, ensure_ascii=False, indent=1),
+            encoding="utf-8")
+        (tmp / "gold" / "_painel" / "_alertas_negocio.json").write_text(
+            json.dumps(alertas_negocio, ensure_ascii=False, indent=1),
+            encoding="utf-8")
+        (tmp / "gold" / f"{nome}_api_gold.md").write_text(
+            documentacao_api_gold(projeto, nome), encoding="utf-8")
+        (tmp / "gold" / f"{nome}_agendamento.json").write_text(
+            json.dumps(instrucao_agendamento(projeto, nome),
+                       ensure_ascii=False, indent=1), encoding="utf-8")
+        resultado["metricas_semanticas"] = metricas_semanticas
+        resultado["alertas_negocio"] = alertas_negocio
+        resultado["agendamento"] = instrucao_agendamento(projeto, nome)
+        _guia = tmp / "gold" / f"{nome}_guia_power_bi.md"
+        if metricas_semanticas and _guia.exists():
+            with open(_guia, "a", encoding="utf-8") as _arquivo:
+                _arquivo.write("\n## Camada semântica (mesma definição do "
+                               "painel, do relatório e da API)\n\n")
+                for _m in metricas_semanticas.values():
+                    _arquivo.write(
+                        f"- **{_m['rotulo']}** (dono: {_m['dono'] or '—'}; "
+                        f"unidade: {_m['unidade'] or '—'}): "
+                        f"`{_m['dax'] or 'sem DAX: ' + _m['motivo_ausencia']}`\n")
+        _problemas_semantica = conferir_camada_semantica(
+            projeto, metricas_semanticas,
+            dax_texto=_guia.read_text(encoding="utf-8") if _guia.exists() else "")
+        if _problemas_semantica:
+            apagar_pasta(tmp)
+            from motor_lake.garantia_entregas import ErroGarantiaEntrega
+            raise ErroGarantiaEntrega(_problemas_semantica,
+                                      f"projeto {nome!r} (camada semântica)")
         # TRAVA DE GARANTIA DAS ENTREGAS: nenhuma entrega errada em
         # silêncio, em nenhum projeto. Divergiu, reprova a publicação
         # antes da troca e a entrega anterior fica intacta.
@@ -2844,6 +2956,15 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
         publicar(tmp / "silver", raiz / SILVER / nome)
         publicar(tmp / "gold", raiz / GOLD / nome)
         apagar_pasta(tmp)
+        try:
+            from motor_lake.funcionalidades import registrar_historico
+            resultado["historico_rodada"] = registrar_historico(
+                raiz / CONTROLE / f"historico_rodadas_{nome}.jsonl",
+                {"projeto": nome, "registrado_em": agora_iso(),
+                 "metricas": resultado.get("metricas_semanticas") or {},
+                 "limiar_percentual": resultado["agendamento"]["limiar_percentual"]})
+        except OSError as erro_historico:
+            resultado["aviso_historico"] = str(erro_historico)
         try:
             gravar_auditoria_jsonl(raiz / CONTROLE / "auditoria_qualidade.jsonl",
                                    qualidade_ctx)

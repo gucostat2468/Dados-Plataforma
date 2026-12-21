@@ -5,6 +5,8 @@ from datetime import datetime
 from pathlib import Path
 
 from motor_lake.caminhos import GOLD, PAINEL, copiar_atomico, escrever_texto_atomico
+from motor_lake.funcionalidades import (configuracao_funcionalidades,
+                                        conferir_camada_semantica)
 from motor_lake.visualizacao_web import (BIBLIOTECAS,
                                          conferir_visualizacao,
                                          configuracao_visualizacao,
@@ -110,6 +112,14 @@ def _viz_com_recursos(projeto, relatorios_man, camadas_mapa, fluxo):
     recursos["rede_fisica"] = bool(fluxo)
     recursos.update(recursos_produto(relatorios_man, camadas_mapa,
                                      viz["bibliotecas"]))
+    # itens 1–2: filtro cruzado completo (todas as dimensões), visão
+    # salva e detalhe ao clicar — só declarados quando ligados no YAML
+    func = configuracao_funcionalidades(projeto)
+    recursos["filtro_cruzado_completo"] = bool(
+        func["filtro_cruzado"] and any(
+            (r.get("agrupar_por") or []) for r in relatorios_man))
+    recursos["visao_salva"] = bool(func["visoes_salvas"])
+    recursos["detalhe_ao_clicar"] = bool(func["detalhe_ao_clicar"])
     viz["recursos"] = recursos
     viz["identidade"] = identidade_visual(projeto)
     # inventário por relatório: o que o dado justifica e o que ficou
@@ -269,8 +279,25 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
         ident["logo_motivo_ausencia"] = (
             "logo sem origem declarada (identidade.logo_origem): "
             "não entra sem procedência da biblioteca de originais")
+    # camada semântica + alertas publicados pela esteira (itens 3–4):
+    # o painel lê o MESMO artefato que relatório/DAX/API leem
+    def _ler_gold_json(nome_arquivo):
+        caminho = pasta_p_gold / nome_arquivo
+        if not caminho.exists():
+            return None
+        try:
+            return json.loads(caminho.read_text(encoding="utf-8"))
+        except ValueError:
+            problemas_garantia.append(
+                f"painel web: {nome_arquivo} publicado ilegível")
+            return None
+    metricas_sem = _ler_gold_json("_metricas_semanticas.json") or {}
+    alertas_neg = _ler_gold_json("_alertas_negocio.json") or []
     manifesto = {
         "versao_formato": 1,
+        "funcionalidades": configuracao_funcionalidades(projeto),
+        "metricas_semanticas": [metricas_sem[n] for n in sorted(metricas_sem)],
+        "alertas_negocio": alertas_neg,
         "projeto": nome,
         "titulo": projeto.get("nome_exibicao") or titulo_legivel(nome),
         "descricao": projeto.get("descricao") or "",
@@ -335,6 +362,8 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
             pasta_dest / rel["arquivo"], "painel web")
     problemas_garantia += conferir_visualizacao(
         manifesto, (pasta_dest / "index.html").read_text(encoding="utf-8"))
+    problemas_garantia += conferir_camada_semantica(
+        projeto, metricas_sem, painel_manifesto=manifesto)
     if problemas_garantia:
         raise ErroGarantiaEntrega(problemas_garantia,
                                   f"painel do projeto {nome!r}")

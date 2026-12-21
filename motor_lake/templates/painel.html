@@ -161,6 +161,14 @@
                     background: #FFF6EA; border: 1px solid #F3C98B; border-radius: 10px;
                     padding: 10px 14px; margin-bottom: 16px; font-size: 13px; }
   .filtro-cruzado.ativo { display: flex; }
+  .filtro-chip { display: inline-flex; gap: 6px; align-items: center; background: #fff;
+                 border: 1px solid #F3C98B; border-radius: 16px; padding: 3px 6px 3px 10px; }
+  .filtro-chip button { height: 22px; padding: 0 7px; border-radius: 11px; }
+  .detalhe-clique { display: none; background: var(--cartao); border-radius: 10px;
+                    box-shadow: var(--sombra); padding: 16px 20px; margin-bottom: 20px; }
+  .detalhe-clique.ativo { display: block; }
+  .detalhe-clique h2 { margin: 0 0 4px; font-size: 16px; }
+  .detalhe-clique .tabela-wrap { display: block; }
   .atribuicao-mapa { font-size: 11px; color: var(--texto-suave); margin-top: 6px; }
   @media print {
     .controles, .acoes-topo, .filtro-cruzado button, .pular { display: none !important; }
@@ -193,6 +201,7 @@
       <div class="acoes-topo">
         <button type="button" id="exportar-print">Exportar print (PNG)</button>
         <button type="button" id="exportar-pdf">Exportar PDF</button>
+        <button type="button" id="salvar-visao">Salvar visão</button>
       </div>
     </div>
     <div class="atualizado" id="atualizado"></div>
@@ -200,6 +209,7 @@
 </header>
 <main id="conteudo" tabindex="-1">
   <div class="filtro-cruzado" id="filtro-cruzado" role="status"></div>
+  <section class="detalhe-clique" id="detalhe-clique" aria-live="polite"></section>
   <section class="kpis" id="kpis" aria-label="Indicadores principais"></section>
   <section class="regua" id="regua" hidden></section>
   <section class="grade" id="grade"></section>
@@ -954,7 +964,7 @@ function desenharCartaoD3(cartao, rel, linhas, jaRegistrado) {
     grupos.append("path").attr("d", d3.arc().innerRadius(raio).outerRadius(raio + 14))
       .attr("fill", d => PALETA[d.index % PALETA.length])
       .style("cursor", "pointer")
-      .on("click", (e, d) => aplicarFiltroCruzado(origem, nomes[d.index]));
+      .on("click", (e, d) => aplicarFiltroCruzado(origem, nomes[d.index], rel.id));
     grupos.append("text").each(d => { d.angle = (d.startAngle + d.endAngle) / 2; })
       .attr("transform", d => `rotate(${d.angle * 180 / Math.PI - 90}) translate(${raio + 20}) ${d.angle > Math.PI ? "rotate(180)" : ""}`)
       .attr("text-anchor", d => d.angle > Math.PI ? "end" : "start")
@@ -1002,7 +1012,7 @@ function desenharCartaoD3(cartao, rel, linhas, jaRegistrado) {
       .attr("transform", d => `translate(${d.y},${d.x})`);
     nos.append("circle").attr("r", 5).attr("fill", "#1F4E78")
       .style("cursor", "pointer")
-      .on("click", (e, d) => { if (d.depth === 1) aplicarFiltroCruzado(rel.x, d.data.name); });
+      .on("click", (e, d) => { if (d.depth === 1) aplicarFiltroCruzado(rel.x, d.data.name, rel.id); });
     nos.append("text").attr("x", d => d.children ? -9 : 9)
       .attr("text-anchor", d => d.children ? "end" : "start")
       .attr("dy", "0.32em").attr("font-size", 12)
@@ -1055,7 +1065,7 @@ function desenharCartao(cartao, rel, linhas) {
   desenhar(rel.principal);
   grafico.on("click", params => {
     const dim = rel.agrupar_por.includes("origem") ? "origem" : rel.x;
-    if (params && params.name) aplicarFiltroCruzado(dim, params.name);
+    if (params && params.name) aplicarFiltroCruzado(dim, params.name, rel.id);
   });
   registrarCartaoFiltro(rel.id, rel.agrupar_por, linhasOriginais,
     filtradas => desenhar(medidaAtual, filtradas));
@@ -1760,7 +1770,7 @@ function desenharMapa(cartao, contornoPromessa) {
     onClick: ({ object, layer }) => {
       const c = camadas.find(x => layer && `camada-${x.id}` === layer.id);
       if (c && object && c.rotulos.length)
-        aplicarFiltroCruzado(c.rotulos[0], rotular(object[c.rotulos[0]]));
+        aplicarFiltroCruzado(c.rotulos[0], rotular(object[c.rotulos[0]]), c.id);
     },
     layers: camadasDeck(camadas, contorno, vista, area),
   });
@@ -1790,31 +1800,116 @@ function desenharMapa(cartao, contornoPromessa) {
 // PAINEL PRODUTO: identidade, filtro cruzado e exportação
 // ---------------------------------------------------------------------------
 const CARTOES_FILTRO = [];
-let FILTRO_ATUAL = null;
+// Item 1: filtro cruzado COMPLETO — um filtro por dimensão, todos
+// valendo ao mesmo tempo em todos os cartões que têm a dimensão.
+const FILTROS_ATIVOS = {};
+const DETALHES_POR_CARTAO = {};
+let FUNCIONALIDADES = {};
 function registrarCartaoFiltro(id, dimensoes, linhas, redesenhar) {
   CARTOES_FILTRO.push({ id, dimensoes, linhas, redesenhar });
 }
-function aplicarFiltroCruzado(dimensao, valor) {
-  if (!dimensao || valor === undefined || valor === null || valor === "") return;
-  FILTRO_ATUAL = { dimensao, valor: String(valor) };
+function linhasFiltradas(cartao) {
+  const dims = Object.keys(FILTROS_ATIVOS)
+    .filter(d => cartao.dimensoes.includes(d));
+  if (!dims.length) return cartao.linhas;
+  const filtradas = cartao.linhas.filter(l =>
+    dims.every(d => String(rotular(l[d])) === FILTROS_ATIVOS[d]));
+  return filtradas.length ? filtradas : cartao.linhas;
+}
+function redesenharComFiltros() {
+  CARTOES_FILTRO.forEach(c => c.redesenhar(linhasFiltradas(c)));
   const banner = document.getElementById("filtro-cruzado");
+  const dims = Object.keys(FILTROS_ATIVOS);
+  if (!dims.length) { banner.className = "filtro-cruzado"; banner.innerHTML = ""; return; }
   banner.className = "filtro-cruzado ativo";
-  banner.innerHTML = `<span>Filtro ativo: <b>${esc(dimensao.replaceAll("_", " "))} = ${esc(valor)}</b> ` +
-    `(clique num gráfico filtra os outros; números são os publicados, só recortados)</span>` +
-    `<button type="button" id="limpar-filtro">Limpar filtro</button>`;
+  banner.innerHTML = `<span>Filtros ativos (números publicados, só recortados):</span>` +
+    dims.map(d => `<span class="filtro-chip"><b>${esc(d.replaceAll("_", " "))} = ${esc(FILTROS_ATIVOS[d])}</b>` +
+      `<button type="button" data-remover-filtro="${esc(d)}" aria-label="Remover filtro ${esc(d)}">×</button></span>`).join("") +
+    `<button type="button" id="limpar-filtro">Limpar filtros</button>`;
+  banner.querySelectorAll("[data-remover-filtro]").forEach(b =>
+    b.addEventListener("click", () => {
+      delete FILTROS_ATIVOS[b.dataset.removerFiltro]; redesenharComFiltros();
+    }));
   document.getElementById("limpar-filtro").addEventListener("click", limparFiltroCruzado);
-  CARTOES_FILTRO.forEach(c => {
-    const filtradas = c.dimensoes.includes(dimensao)
-      ? c.linhas.filter(l => String(rotular(l[dimensao])) === String(valor))
-      : c.linhas;
-    c.redesenhar(filtradas.length ? filtradas : c.linhas);
-  });
+}
+function aplicarFiltroCruzado(dimensao, valor, cartaoId) {
+  if (FUNCIONALIDADES.filtro_cruzado === false) return;
+  if (!dimensao || valor === undefined || valor === null || valor === "") return;
+  FILTROS_ATIVOS[dimensao] = String(valor);
+  redesenharComFiltros();
+  mostrarDetalheAoClicar(cartaoId, dimensao, String(valor));
 }
 function limparFiltroCruzado() {
-  FILTRO_ATUAL = null;
+  Object.keys(FILTROS_ATIVOS).forEach(d => delete FILTROS_ATIVOS[d]);
+  redesenharComFiltros();
+  const caixa = document.getElementById("detalhe-clique");
+  caixa.className = "detalhe-clique"; caixa.innerHTML = "";
+}
+// Visão salva: filtros + medida de cada cartão na URL (#visao=) e em
+// localStorage — reabrir o arquivo restaura do mesmo jeito.
+function visaoAtual() {
+  const medidas = {};
+  document.querySelectorAll(".cartao select").forEach((s, i) => { medidas[i] = s.value; });
+  return { filtros: { ...FILTROS_ATIVOS }, medidas };
+}
+function salvarVisao() {
+  const visao = visaoAtual();
+  const codificada = btoa(unescape(encodeURIComponent(JSON.stringify(visao))));
+  try { localStorage.setItem("painel-visao", codificada); } catch (e) { /* file:// pode bloquear */ }
+  history.replaceState(null, "", `#visao=${codificada}`);
   const banner = document.getElementById("filtro-cruzado");
-  banner.className = "filtro-cruzado"; banner.innerHTML = "";
-  CARTOES_FILTRO.forEach(c => c.redesenhar(c.linhas));
+  banner.className = "filtro-cruzado ativo";
+  banner.innerHTML = `<span>Visão salva neste navegador e no endereço (copie o link para compartilhar a mesma vista).</span>` +
+    `<button type="button" id="limpar-filtro">Limpar filtros</button>`;
+  document.getElementById("limpar-filtro").addEventListener("click", limparFiltroCruzado);
+}
+function restaurarVisao() {
+  let codificada = (location.hash.match(/visao=([A-Za-z0-9+/=]+)/) || [])[1];
+  if (!codificada) {
+    try { codificada = localStorage.getItem("painel-visao"); } catch (e) { codificada = null; }
+  }
+  if (!codificada) return;
+  try {
+    const visao = JSON.parse(decodeURIComponent(escape(atob(codificada))));
+    Object.entries(visao.filtros || {}).forEach(([d, v]) => { FILTROS_ATIVOS[d] = String(v); });
+    document.querySelectorAll(".cartao select").forEach((s, i) => {
+      const medida = (visao.medidas || {})[i];
+      if (medida && [...s.options].some(o => o.value === medida)) {
+        s.value = medida; s.dispatchEvent(new Event("change"));
+      }
+    });
+    redesenharComFiltros();
+  } catch (e) { /* visão ilegível: abre sem filtro, sem quebrar */ }
+}
+// Item 2: detalhe ao clicar — as linhas por trás do número, amostra
+// limitada e declarada, já mascarada na publicação (LGPD).
+function mostrarDetalheAoClicar(cartaoId, dimensao, valor) {
+  if (FUNCIONALIDADES.detalhe_ao_clicar === false) return;
+  const caixa = document.getElementById("detalhe-clique");
+  const entrada = cartaoId ? DETALHES_POR_CARTAO[cartaoId] : null;
+  caixa.className = "detalhe-clique ativo";
+  if (!entrada || !entrada.detalhe || !(entrada.detalhe.linhas || []).length) {
+    caixa.innerHTML = `<h2>Linhas por trás de ${esc(dimensao.replaceAll("_", " "))} = ${esc(valor)}</h2>` +
+      `<p class="subtitulo">Detalhe linha a linha não publicado neste cartão ` +
+      `(ausência declarada: a esteira publica a amostra quando o relatório é gerado com detalhe). ` +
+      `Os números agregados continuam na tabela do cartão.</p>`;
+    return;
+  }
+  const detalhe = entrada.detalhe;
+  const linhas = detalhe.linhas.filter(l =>
+    Object.entries(FILTROS_ATIVOS).every(([d, v]) =>
+      !(d in l) || String(rotular(l[d])) === v));
+  const colunas = detalhe.colunas || Object.keys(linhas[0] || {});
+  caixa.innerHTML = `<h2>Linhas por trás de ${esc(dimensao.replaceAll("_", " "))} = ${esc(valor)}</h2>` +
+    `<p class="subtitulo">Mostrando ${linhas.length} de ${detalhe.total_linhas} linhas do fato ` +
+    `(amostra limitada a ${detalhe.limite} na publicação, dado pessoal mascarado). ` +
+    `É a investigação do número clicado, sem sair do painel.</p>` +
+    `<div class="tabela-wrap"><table><thead><tr>` +
+    colunas.map(c => `<th scope="col">${esc(c.replaceAll("_", " "))}</th>`).join("") +
+    `</tr></thead><tbody>` +
+    linhas.map(l => `<tr>${colunas.map(c =>
+      `<td>${esc(rotular(l[c]))}</td>`).join("")}</tr>`).join("") +
+    `</tbody></table></div>`;
 }
 function aplicarIdentidade(manifesto) {
   const ident = manifesto.identidade || {};
@@ -1856,7 +1951,7 @@ function exportarPainel(manifesto, formato) {
   ctx.fillText(manifesto.titulo || "Painel", 32, 48);
   ctx.font = "16px sans-serif";
   ctx.fillText(`Atualizado em ${manifesto.gerado_em || ""} · Fonte: datalake/3_gold/${manifesto.projeto || ""}` +
-    (FILTRO_ATUAL ? ` · Filtro: ${FILTRO_ATUAL.dimensao} = ${FILTRO_ATUAL.valor}` : ""), 32, 80);
+    (Object.keys(FILTROS_ATIVOS).length ? ` · Filtros: ${Object.entries(FILTROS_ATIVOS).map(([d,v]) => `${d} = ${v}`).join("; ")}` : ""), 32, 80);
   let y = alturaCab + 24;
   canvases.forEach((c, i) => {
     ctx.drawImage(c, 32, y, largura - 64, alturas[i]); y += alturas[i] + 24;
@@ -1878,6 +1973,10 @@ async function iniciar() {
     aplicarIdentidade(manifesto);
     document.getElementById("exportar-print").addEventListener("click", () => exportarPainel(manifesto, "png"));
     document.getElementById("exportar-pdf").addEventListener("click", () => exportarPainel(manifesto, "pdf"));
+    FUNCIONALIDADES = manifesto.funcionalidades || {};
+    const botaoVisao = document.getElementById("salvar-visao");
+    if (FUNCIONALIDADES.visoes_salvas === false) botaoVisao.style.display = "none";
+    else botaoVisao.addEventListener("click", salvarVisao);
 
     ZONAS = manifesto.zonas || null;
     document.getElementById("kpis").innerHTML = manifesto.kpis.map(k => {
@@ -1935,10 +2034,18 @@ async function iniciar() {
         }
       });
     }
+    manifesto.relatorios.forEach((rel, i) => {
+      DETALHES_POR_CARTAO[rel.id] = { rel, detalhe: dados[i].detalhe || null };
+    });
+    if (manifesto.mapa) manifesto.mapa.camadas.forEach(c => {
+      const i = manifesto.relatorios.findIndex(r => r.id === c.id);
+      DETALHES_POR_CARTAO[c.id] = { rel: c, detalhe: i >= 0 ? dados[i].detalhe : null };
+    });
     requestAnimationFrame(() => {
       desenharRegua(manifesto, dados);
       manifesto.relatorios.forEach((rel, i) => desenharCartao(cartoes[i], rel, dados[i].linhas));
       if (cartaoMapa) desenharMapa(cartaoMapa, contorno);
+      restaurarVisao();
     });
   } catch (erro) {
     // abrir o arquivo com dois cliques (file://) bloqueia a leitura dos JSON
