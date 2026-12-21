@@ -150,10 +150,26 @@ def calcular_metricas_semanticas(projeto, relatorios_publicados,
         linhas_fato = fatos_publicados.get(fato) if fato else None
         if isinstance(linhas_fato, list) and coluna:
             if any(isinstance(l, dict) and coluna in l for l in linhas_fato):
-                valor = agregar([l.get(coluna) for l in linhas_fato
-                                 if isinstance(l, dict)], agg) \
+                valores = [l.get(coluna) for l in linhas_fato
+                           if isinstance(l, dict)]
+                valor = agregar(valores, agg) \
                     if agg != "contagem" else len(linhas_fato)
-                fonte = f"fato publicado {fato}.{coluna} ({agg})"
+                if valor is not None:
+                    fonte = f"fato publicado {fato}.{coluna} ({agg})"
+                elif any(isinstance(v, str) and "***" in v for v in valores):
+                    # salario_* mascarado (LGPD) no publicado: ausência
+                    # NOMEADA, e o relatório agregado ainda pode fechar
+                    # o número abaixo — antes a fonte era marcada mesmo
+                    # sem valor e a garantia reprovava sem apontar o
+                    # mascaramento (A2)
+                    motivo = (f"coluna {coluna!r} está mascarada por "
+                              f"privacidade (LGPD) no fato publicado "
+                              f"{fato!r}: o valor individual não é "
+                              "publicado; agregue por um relatório "
+                              "publicado ou declare a métrica sobre ele")
+                else:
+                    motivo = (f"coluna {coluna!r} sem valor numérico no "
+                              f"fato publicado {fato!r}")
             else:
                 motivo = f"coluna {coluna!r} não está no fato publicado {fato!r}"
         if valor is None and not fonte:
@@ -167,7 +183,8 @@ def calcular_metricas_semanticas(projeto, relatorios_publicados,
                     if agg in ("soma", "contagem"):
                         valor = agregar([l.get(nome) for l in linhas
                                          if isinstance(l, dict)], agg)
-                        fonte = f"relatório publicado {rel_id}.{nome} ({agg})"
+                        if valor is not None:
+                            fonte = f"relatório publicado {rel_id}.{nome} ({agg})"
                     else:
                         motivo = (f"métrica {agg} não pode ser recalculada de "
                                   f"relatório já agregado ({rel_id}); declare "

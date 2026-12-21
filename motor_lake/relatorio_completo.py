@@ -2798,13 +2798,14 @@ def _tomada_decisao(lv, c):
         _ap, _moeda_ml, _rotulo_ml, _periodo_ml = _ml_apresentacao_contexto(c)
         _prox = r_ml["serie"]["previsoes"][0]
         _bt = r_ml["serie"]["backtest"]
+        _ult_data, _ult_valor, _ = _ap.ultimo_real(r_ml["serie"]["historico"])
         lv.faixa(ws, linha, "COMO USAR A PREVISÃO NESTA DECISÃO (ATUAL × PREDITIVO)", 10)
         linha += 1
         linha = _paragrafo(
             lv, ws, linha,
             f"Último resultado real de {_rotulo_ml}: "
-            f"{_ap.fmt_valor(float(r_ml['serie']['historico'].iloc[-1]), _moeda_ml)} "
-            f"({_ap.fmt_periodo(r_ml['serie']['historico'].index[-1])}). Próxima "
+            f"{_ap.fmt_valor(_ult_valor, _moeda_ml)} "
+            f"({_ap.fmt_periodo(_ult_data)}). Próxima "
             f"previsão ({_ap.fmt_periodo(_prox['data'])}): "
             f"{_ap.fmt_valor(_prox['previsao'], _moeda_ml)}, com faixa provável de "
             f"{_ap.fmt_valor(_prox['min80'], _moeda_ml)} a "
@@ -3241,7 +3242,14 @@ def _grafico_atual_x_previsao(lv, ws, linha, serie, moeda, rotulo):
     hist = serie["historico"].tail(18)
     previsoes = serie["previsoes"]
     n_hist, n_prev = len(hist), len(previsoes)
-    ultimo_data, ultimo_valor = hist.index[-1], float(hist.iloc[-1])
+    # mês sem movimento (pd.NA) é buraco no gráfico, não erro nem zero;
+    # cartão/âncora usam o último período COM valor (C-04)
+    ultimo_data, ultimo_valor, pos_ultimo = ap.ultimo_real(hist)
+    if ultimo_valor is None:
+        return _paragrafo(lv, ws, linha,
+                          "Sem período com valor no histórico recente: "
+                          "gráfico atual × previsão não desenhado.",
+                          fundo=AMARELO_CLARO, tamanho=10)
     prox = previsoes[0]
 
     lv.faixa(ws, linha,
@@ -3288,13 +3296,15 @@ def _grafico_atual_x_previsao(lv, ws, linha, serie, moeda, rotulo):
 
     rotulos = [d.strftime("%m/%y") for d in hist.index] + \
               [p["data"].strftime("%m/%y") for p in previsoes]
-    rotulos[n_hist - 1] += "\núltimo real"
+    rotulos[pos_ultimo] += "\núltimo real"
     rotulos[n_hist] += "\nprevisão começa"
-    aconteceu = [float(v) for v in hist.values] + [None] * n_prev
-    previsto = [None] * (n_hist - 1) + [ultimo_valor] + \
+    aconteceu = [ap.float_ou_none(v) for v in hist.values] + [None] * n_prev
+    previsto = [None] * pos_ultimo + [ultimo_valor] + \
+               [None] * (n_hist - pos_ultimo - 1) + \
                [float(p["previsao"]) for p in previsoes]
     # banda empilhada: piso invisível + largura (máx-mín) sombreada
-    faixa_piso = [0.0] * (n_hist - 1) + [ultimo_valor] + \
+    faixa_piso = [0.0] * pos_ultimo + [ultimo_valor] + \
+                 [0.0] * (n_hist - pos_ultimo - 1) + \
                  [float(p["min80"]) for p in previsoes]
     faixa_largura = [0.0] * n_hist + \
                     [float(p["max80"]) - float(p["min80"]) for p in previsoes]
@@ -3355,7 +3365,7 @@ def _grafico_atual_x_previsao(lv, ws, linha, serie, moeda, rotulo):
                       "color": "#7B2D0E"},
             "custom": [
                 {"value": _fmt_rotulo(previsto[i])}
-                if i >= n_hist - 1 and previsto[i] is not None
+                if i >= pos_ultimo and previsto[i] is not None
                 else {"delete": True}
                 for i in range(len(rotulos))]}})
     area.combine(linhas)

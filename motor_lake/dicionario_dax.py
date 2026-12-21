@@ -309,6 +309,33 @@ def montar_catalogo(nome, projeto, dims, fatos, calendario=None, silver=None, ml
         cols = _colunas(df)
         declaradas = cfg.normalizar_medidas(fcfg.get("medidas"))
         medidas = [m for m in declaradas if m in cols and _numerica(df, m)]
+        # medida declarada que não vira oficial (coluna mascarada por
+        # LGPD, ex.: salario_* texto '1***', ou ausente do publicado)
+        # NÃO some em silêncio: ausência declarada nomeada no catálogo
+        # e comentário no .dax (A2)
+        for m in declaradas:
+            if m in medidas:
+                continue
+            if m not in cols:
+                motivo = f"coluna {m} não está no fato publicado {nf}"
+            elif not isinstance(df, (list, tuple)) and \
+                    df[m].astype(str).str.contains(r"\*\*\*", regex=True).any():
+                motivo = (f"coluna {m} está mascarada por privacidade "
+                          f"(LGPD) no fato publicado {nf}: valor "
+                          "individual não publicado, soma não é "
+                          "recalculável do modelo")
+            else:
+                motivo = f"coluna {m} não é numérica no fato publicado {nf}"
+            cat.add("Base", f"{_legivel(m)} (ausente)",
+                    f"// AUSENTE: {motivo}. Nenhuma medida oficial foi "
+                    "gerada para ela; agregue por relatório publicado "
+                    "ou declare coluna não pessoal.",
+                    f"Medida de {_legivel(m).lower()} não gerada: {motivo}.",
+                    formato(m), motivo,
+                    "Declarar a métrica sobre relatório agregado publicado.",
+                    "Somar texto mascarado no Power BI devolveria erro ou "
+                    "número errado em silêncio.",
+                    status="sugestao", tabela=nf)
         # peso declarado da média ponderada: pesos: {nota: quantidade}
         pesos_cfg = fcfg.get("pesos") if isinstance(fcfg.get("pesos"), dict) else {}
         rotulo = _legivel(nf.removeprefix("fato_"))
@@ -2988,6 +3015,10 @@ def renderizar_dax(catalogo) -> str:
     linhas = [f"// Dicionário DAX — {_uma_linha(catalogo['projeto'])}",
               "// Cole cada medida em Ferramentas de tabela > Nova medida.",
               "// Só medidas OFICIAIS (geradas do modelo publicado). Sugestões ficam no .md.", ""]
+    for m in catalogo["medidas"]:
+        if m["status"] != "oficial" and m["dax"].startswith("// AUSENTE"):
+            linhas += [f"// {_uma_linha(m['nome'])}: "
+                       f"{_uma_linha(m['dax'][len('// AUSENTE: '):])}", ""]
     oficiais = _ordenar_por_dependencia(
         [m for m in catalogo["medidas"] if m["status"] == "oficial"])
     familia_atual = None

@@ -724,7 +724,7 @@ _CAMPOS = {
     "relatorio": {"fato", "filtro", "agrupar_por", "medidas", "calculadas",
                   "titulo", "descricao", "aba", "grafico", "principal",
                   "cores", "cor", "cor_por", "ordem", "base_minima", "meta"},
-    "privacidade": {"mascarar_automatico", "mascarar"},
+    "privacidade": {"mascarar_automatico", "mascarar", "nao_mascarar"},
     "visualizacao_web": {"echarts", "d3", "deck_gl"},
     "identidade": {"cor_primaria", "cor_secundaria", "logo_arquivo", "logo_origem"},
     "funcionalidades": {"filtro_cruzado", "visoes_salvas",
@@ -1812,6 +1812,16 @@ def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
                              "tabela — o mascaramento NÃO protegeria nada")
     if len(mascarar) != len(set(map(str, mascarar))):
         problemas.append(f"{base}.privacidade.mascarar: coluna repetida {mascarar!r}")
+    nao_mascarar = privacidade.get("nao_mascarar") \
+        if isinstance(privacidade.get("nao_mascarar"), list) else []
+    for coluna in nao_mascarar:
+        if coluna not in todas_cols:
+            problemas.append(f"{base}.privacidade.nao_mascarar: '{coluna}' não é "
+                             "coluna de nenhuma tabela — a declaração não "
+                             "protegeria nem liberaria nada")
+    if set(map(str, mascarar)) & set(map(str, nao_mascarar)):
+        problemas.append(f"{base}.privacidade: coluna em mascarar E nao_mascarar "
+                         "ao mesmo tempo — declare uma coisa só")
     eventos = projeto.get("eventos")
     _lista_eventos = eventos if isinstance(eventos, list) else \
         (eventos.get("eventos") if isinstance(eventos, dict) else None)
@@ -6351,6 +6361,9 @@ def validar_projetos(projetos) -> list[str]:
                     problemas.append(f"{base}.privacidade.mascarar_automatico: true ou false")
                 if "mascarar" in privacidade and not isinstance(privacidade["mascarar"], list):
                     problemas.append(f"{base}.privacidade.mascarar: precisa ser lista de colunas")
+                if "nao_mascarar" in privacidade and \
+                        not isinstance(privacidade["nao_mascarar"], list):
+                    problemas.append(f"{base}.privacidade.nao_mascarar: precisa ser lista de colunas")
         eventos = projeto.get("eventos")
         if eventos is not None and not isinstance(eventos, (str, list, dict)):
             problemas.append(f"{base}.eventos: precisa ser caminho, lista ou mapa de herança")
