@@ -412,6 +412,56 @@ def cmd_api_gold(alvo: str, porta: int = 8765) -> None:
         print("\nAPI encerrada.")
 
 
+def _banco_uap(raiz):
+    from motor_lake.uap import abrir_banco
+    return abrir_banco(raiz / CONTROLE / "uap_historico.sqlite3")
+
+
+def cmd_demanda(texto: str, projeto: str = "demanda") -> None:
+    """Orquestrador UAP: classifica, planeja e registra (itens 1,2,4,5)."""
+    import json
+
+    from motor_lake.uap import (avaliar_confiabilidade, fechar_execucao,
+                                interpretar_demanda, novo_contexto,
+                                registrar_contexto)
+    raiz = raiz_do_lake()
+    plano = interpretar_demanda(texto)
+    ctx = novo_contexto(projeto, plano["natureza"])
+    con = _banco_uap(raiz)
+    registrar_contexto(con, ctx, demanda=texto, plano=plano)
+    confiabilidade = avaliar_confiabilidade([
+        {"nome": "demanda interpretada", "critico": True, "aprovado": True},
+        {"nome": "pendências confirmadas", "critico": False,
+         "aprovado": not plano["pendencias"],
+         "pendente": bool(plano["pendencias"])},
+    ])
+    fechar_execucao(con, ctx, confiabilidade)
+    print(json.dumps({"contexto": ctx, "plano": plano,
+                      "confiabilidade": confiabilidade},
+                     ensure_ascii=False, indent=2))
+
+
+def cmd_interface_uap() -> None:
+    """Interface de produto offline (item 9)."""
+    from motor_lake.uap import consultar_historico, gerar_interface
+    raiz = raiz_do_lake()
+    con = _banco_uap(raiz)
+    destino = gerar_interface(consultar_historico(con),
+                              raiz / PAINEL / "gestao" / "index.html")
+    print(f"🧭 Interface de gestão: {destino}")
+
+
+def cmd_casos_referencia() -> None:
+    from motor_lake.uap import executar_casos_referencia
+    resultado = executar_casos_referencia()
+    for caso in resultado["casos"]:
+        marca = "✅" if caso["aprovado"] else "❌"
+        print(f"{marca} {caso['nome']}: esperado {caso['esperado']}, "
+              f"obtido {caso['obtido']}")
+    if not resultado["todos_aprovados"]:
+        raise SystemExit(1)
+
+
 def cmd_servir(porta: int = 8080) -> None:
     pasta = raiz_do_lake() / PAINEL
     pasta.mkdir(parents=True, exist_ok=True)
@@ -457,6 +507,11 @@ def main() -> None:
     p_api = sub.add_parser("api-gold", help="API de leitura da camada gold com token")
     p_api.add_argument("projeto")
     p_api.add_argument("--porta", type=int, default=8765)
+    p_dem = sub.add_parser("demanda", help="Interpreta demanda, planeja e registra (UAP)")
+    p_dem.add_argument("texto")
+    p_dem.add_argument("--projeto", default="demanda")
+    sub.add_parser("gestao", help="Gera interface de gestão de projetos (UAP)")
+    sub.add_parser("casos-referencia", help="Roda casos com resultado conhecido (UAP)")
     args = p.parse_args()
     try:
         if args.cmd == "validar":
@@ -479,6 +534,12 @@ def main() -> None:
             cmd_historico(args.projeto)
         elif args.cmd == "api-gold":
             cmd_api_gold(args.projeto, args.porta)
+        elif args.cmd == "demanda":
+            cmd_demanda(args.texto, args.projeto)
+        elif args.cmd == "gestao":
+            cmd_interface_uap()
+        elif args.cmd == "casos-referencia":
+            cmd_casos_referencia()
     except (KeyError, ValueError, FileNotFoundError) as erro:
         # Erro esperado de uso/configuração: mensagem simples, sem
         # traceback cru para quem só seguiu a documentação.
