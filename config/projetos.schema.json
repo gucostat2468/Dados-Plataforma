@@ -1509,6 +1509,46 @@
           }
         },
         "additionalProperties": false
+      },
+      "funcionalidades": {
+        "type": "object",
+        "description": "Filtro cruzado completo, visões salvas e detalhe ao clicar (limite declarado)",
+        "properties": {
+          "filtro_cruzado": {"type": "boolean"},
+          "visoes_salvas": {"type": "boolean"},
+          "detalhe_ao_clicar": {
+            "description": "true/false ou {ativo, limite 1-1000}"
+          }
+        },
+        "additionalProperties": false
+      },
+      "metricas_semanticas": {
+        "type": "object",
+        "description": "Camada semântica: indicador definido uma vez (dono, unidade, formato, agregação, fato/coluna); painel, relatório, DAX e API leem a mesma definição"
+      },
+      "alertas_negocio": {
+        "type": "object",
+        "description": "Regras de alerta sobre métricas semânticas (SLA, meta, queda); gera aviso pronto, não envia sozinho"
+      },
+      "agendamento": {
+        "type": "object",
+        "description": "Cron da rodada + limiar de variação relevante; histórico compara com a rodada anterior",
+        "properties": {
+          "cron": {"type": "string"},
+          "variacao_relevante_percentual": {"type": "number"},
+          "avisar_somente_relevante": {"type": "boolean"}
+        },
+        "additionalProperties": false
+      },
+      "api_gold": {
+        "type": "object",
+        "description": "API de leitura da camada gold com token do .env, paginação e erro padronizado",
+        "properties": {
+          "habilitada": {"type": "boolean"},
+          "token_env": {"type": "string"},
+          "limite_pagina": {"type": "integer", "minimum": 1}
+        },
+        "additionalProperties": false
       }
     },
     "additionalProperties": true

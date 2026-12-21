@@ -79,6 +79,16 @@
 # IDENTIDADE DO PAINEL (opcional): cor_primaria/cor_secundaria "#RRGGBB" e
 #   logo_arquivo + logo_origem (logo só de fonte original; sem isso, espaço reservado)
 #   Guia: docs/visualizacao_web.md
+# FUNCIONALIDADES 1–6 (opcional, no nível do projeto; guia docs/funcionalidades.md):
+#   funcionalidades: {filtro_cruzado: true, visoes_salvas: true,
+#                     detalhe_ao_clicar: {ativo: true, limite: 100}}
+#   metricas_semanticas: {receita: {rotulo: Receita, dono: Financeiro, unidade: BRL,
+#     formato: moeda, agregacao: soma, fato: fato_vendas, coluna: valor}}
+#   alertas_negocio: {sla: {titulo: "SLA estourado", metrica: receita,
+#     operador: "<", limite: 100000, mensagem: "Confira o cartão"}}
+#   agendamento: {cron: "0 7 * * 1-5", variacao_relevante_percentual: 5}
+#   api_gold: {habilitada: true, token_env: API_GOLD_TOKEN, limite_pagina: 500}
+#   (token só no .env; painel continua HTML offline — painel vivo é frente separada)
 #   meta (opcional, no relatório): {medida: receita, valor: 500000, rotulo: "Meta mensal"}
 #            -> linha de referência no painel; sem declarar, nenhuma meta é inventada.
 #            Todos os relatórios 'mapa' do projeto viram camadas de UM mapa: a 1ª é bolha

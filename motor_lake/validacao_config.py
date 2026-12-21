@@ -669,6 +669,8 @@ _CAMPOS = {
                 "privacidade", "analise", "metas", "regras", "regional",
                 "seguranca", "retencao", "nuvem", "objetivo_analise",
                 "perguntas_negocio", "responsavel", "titulo_modelagem", "visualizacao_web",
+                "identidade", "funcionalidades", "metricas_semanticas",
+                "alertas_negocio", "agendamento", "api_gold",
                 "tipo_modelagem", "descricao_modelagem"},
     "tabela": {"arquivos", "fonte", "chave", "colunas", "derivadas", "aba",
                "cabecalho_linha", "remover_linha_total", "lista", "regras",
@@ -725,6 +727,17 @@ _CAMPOS = {
     "privacidade": {"mascarar_automatico", "mascarar"},
     "visualizacao_web": {"echarts", "d3", "deck_gl"},
     "identidade": {"cor_primaria", "cor_secundaria", "logo_arquivo", "logo_origem"},
+    "funcionalidades": {"filtro_cruzado", "visoes_salvas",
+                        "detalhe_ao_clicar"},
+    "detalhe_ao_clicar": {"ativo", "limite"},
+    "metrica_semantica": {"rotulo", "descricao", "dono", "unidade",
+                          "formato", "agregacao", "fato", "coluna",
+                          "dimensoes"},
+    "alerta_negocio": {"titulo", "metrica", "operador", "limite",
+                       "severidade", "mensagem"},
+    "agendamento": {"cron", "variacao_relevante_percentual",
+                    "avisar_somente_relevante"},
+    "api_gold": {"habilitada", "token_env", "limite_pagina"},
     "eventos": {"herdar", "feriados_br", "feriados_pais", "remover", "eventos",
                "regionais"},
     "analise": {"destaques", "fluxo", "qualidade", "descritiva", "decisao", "resultado",
@@ -1043,6 +1056,137 @@ def _validar_identidade(problemas, base, projeto):
     if ident.get("logo_arquivo") and not ident.get("logo_origem"):
         problemas.append(f"{base}.identidade.logo_origem: obrigatória com "
                          "logo_arquivo (procedência da biblioteca de originais)")
+
+
+def _validar_funcionalidades(problemas, base, projeto):
+    """Itens 1–6: filtro/detalhe, camada semântica, alertas,
+    agendamento e API gold — declarativo e validado, sem segredo."""
+    from motor_lake.funcionalidades import (AGREGACOES as _AGG_SEM,
+                                            FORMATOS as _FMT_SEM,
+                                            OPERADORES, cron_valido)
+    func = (projeto or {}).get("funcionalidades")
+    if func is not None:
+        if not isinstance(func, dict):
+            problemas.append(f"{base}.funcionalidades: precisa ser um mapa")
+        else:
+            _typos(problemas, f"{base}.funcionalidades", func,
+                   "funcionalidades", estrito=True)
+            for chave in ("filtro_cruzado", "visoes_salvas"):
+                if chave in func and not isinstance(func[chave], bool):
+                    problemas.append(
+                        f"{base}.funcionalidades.{chave}: true ou false")
+            detalhe = func.get("detalhe_ao_clicar")
+            if isinstance(detalhe, dict):
+                _typos(problemas,
+                       f"{base}.funcionalidades.detalhe_ao_clicar",
+                       detalhe, "detalhe_ao_clicar", estrito=True)
+                limite = detalhe.get("limite")
+                if limite is not None and (
+                        not isinstance(limite, int)
+                        or isinstance(limite, bool)
+                        or not 1 <= limite <= 1000):
+                    problemas.append(
+                        f"{base}.funcionalidades.detalhe_ao_clicar.limite: "
+                        "inteiro de 1 a 1000 (limite declarado de linhas)")
+            elif detalhe is not None and not isinstance(detalhe, bool):
+                problemas.append(
+                    f"{base}.funcionalidades.detalhe_ao_clicar: true/false "
+                    "ou {ativo, limite}")
+    metricas = (projeto or {}).get("metricas_semanticas")
+    nomes_metricas = set()
+    if metricas is not None:
+        if not isinstance(metricas, dict):
+            problemas.append(f"{base}.metricas_semanticas: precisa ser um mapa")
+        else:
+            for nome, cfg in metricas.items():
+                nomes_metricas.add(str(nome))
+                caminho = f"{base}.metricas_semanticas.{nome}"
+                if not isinstance(cfg, dict):
+                    problemas.append(f"{caminho}: precisa ser um mapa")
+                    continue
+                _typos(problemas, caminho, cfg, "metrica_semantica",
+                       estrito=True)
+                for campo in ("dono", "unidade", "formato"):
+                    if not cfg.get(campo):
+                        problemas.append(
+                            f"{caminho}.{campo}: obrigatório na camada "
+                            "semântica (indicador com dono e formato)")
+                if cfg.get("formato") and cfg["formato"] not in _FMT_SEM:
+                    problemas.append(
+                        f"{caminho}.formato: use um de {sorted(_FMT_SEM)}")
+                agg = cfg.get("agregacao") or "soma"
+                if agg not in _AGG_SEM:
+                    problemas.append(
+                        f"{caminho}.agregacao: use uma de {sorted(_AGG_SEM)}")
+                if bool(cfg.get("fato")) != bool(cfg.get("coluna")) \
+                        and agg != "contagem":
+                    problemas.append(
+                        f"{caminho}: declare fato E coluna (ou nenhum, "
+                        "para ler do relatório publicado)")
+    alertas = (projeto or {}).get("alertas_negocio")
+    if alertas is not None:
+        if not isinstance(alertas, dict):
+            problemas.append(f"{base}.alertas_negocio: precisa ser um mapa")
+        else:
+            for nome, cfg in alertas.items():
+                caminho = f"{base}.alertas_negocio.{nome}"
+                if not isinstance(cfg, dict):
+                    problemas.append(f"{caminho}: precisa ser um mapa")
+                    continue
+                _typos(problemas, caminho, cfg, "alerta_negocio",
+                       estrito=True)
+                if not cfg.get("metrica"):
+                    problemas.append(f"{caminho}.metrica: obrigatória")
+                elif nomes_metricas and str(cfg["metrica"]) not in nomes_metricas:
+                    problemas.append(
+                        f"{caminho}.metrica: {cfg['metrica']!r} não está em "
+                        "metricas_semanticas (alerta lê a mesma definição)")
+                if (cfg.get("operador") or ">") not in OPERADORES:
+                    problemas.append(
+                        f"{caminho}.operador: use um de {list(OPERADORES)}")
+                if not _eh_numero(cfg.get("limite")):
+                    problemas.append(f"{caminho}.limite: número obrigatório")
+    agendamento = (projeto or {}).get("agendamento")
+    if agendamento is not None:
+        if not isinstance(agendamento, dict):
+            problemas.append(f"{base}.agendamento: precisa ser um mapa")
+        else:
+            _typos(problemas, f"{base}.agendamento", agendamento,
+                   "agendamento", estrito=True)
+            if agendamento.get("cron") and not cron_valido(
+                    agendamento["cron"]):
+                problemas.append(
+                    f"{base}.agendamento.cron: expressão cron de 5 campos "
+                    f"inválida ({agendamento['cron']!r})")
+            limiar = agendamento.get("variacao_relevante_percentual")
+            if limiar is not None and (not _eh_numero(limiar) or limiar < 0):
+                problemas.append(
+                    f"{base}.agendamento.variacao_relevante_percentual: "
+                    "número >= 0")
+    api = (projeto or {}).get("api_gold")
+    if api is not None:
+        if not isinstance(api, dict):
+            problemas.append(f"{base}.api_gold: precisa ser um mapa")
+        else:
+            _typos(problemas, f"{base}.api_gold", api, "api_gold",
+                   estrito=True)
+            if "habilitada" in api and not isinstance(api["habilitada"], bool):
+                problemas.append(f"{base}.api_gold.habilitada: true ou false")
+            if api.get("habilitada") is True and not api.get("token_env"):
+                problemas.append(
+                    f"{base}.api_gold.token_env: obrigatório com a API "
+                    "habilitada (nome da variável no .env; segredo nunca "
+                    "no YAML)")
+            if api.get("token_env") and not _ENV.match(str(api["token_env"])):
+                problemas.append(
+                    f"{base}.api_gold.token_env: nome de variável do .env "
+                    "em maiúsculas")
+            limite = api.get("limite_pagina")
+            if limite is not None and (not isinstance(limite, int)
+                                       or isinstance(limite, bool)
+                                       or limite < 1):
+                problemas.append(
+                    f"{base}.api_gold.limite_pagina: inteiro >= 1")
 
 
 def _validar_cruzado(problemas, base, projeto, tabelas, fontes):
@@ -6032,6 +6176,7 @@ def validar_projetos(projetos) -> list[str]:
                     problemas.append(f"{base}.ml.serie.{campo}: inteiro >= 1")
         _validar_visualizacao_web(problemas, base, projeto)
         _validar_identidade(problemas, base, projeto)
+        _validar_funcionalidades(problemas, base, projeto)
         tabelas = projeto.get("tabelas")
         if not isinstance(tabelas, dict) or not tabelas:
             problemas.append(f"{base}.tabelas: projeto precisa declarar pelo menos uma tabela")
