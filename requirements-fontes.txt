@@ -9,3 +9,8 @@ boto3>=1.34
 azure-storage-blob>=12.19
 # Assinatura assimétrica Ed25519 do manifesto (nuvem.assinatura)
 cryptography>=42
+# Motores opcionais UAP (item 10): instale só onde o volume justificar
+duckdb>=1.0
+polars>=1.0
+pandera>=0.20
+pillow>=10.0
