@@ -524,6 +524,10 @@ def conferir_visualizacao(manifesto: dict, html_painel: str) -> list:
         "animacao": "desenharAnimacaoGsap",
         "mudanca": "desenharAnimacaoGsap",
         "selo_biblioteca": "selo-biblioteca",
+        "maximo_visual": "MÁXIMO VISUAL",
+        "expandir_cartao": "botao-expandir",
+        "baixar_png_cartao": "baixarPngCartao",
+        "toolbox_echarts": "saveAsImage",
     }
     for nome, marcador in marcadores.items():
         if (viz.get("recursos") or {}).get(nome) and marcador not in (html_painel or ""):
@@ -603,4 +607,10 @@ def recursos_produto(relatorios, camadas_mapa, bibliotecas) -> dict:
         "identidade_visual": True,
         "exportacao": True,
         "offline": True,
+        # Regra permanente 2026-12-22: todo projeto no máximo visual e
+        # de performance das bibliotecas, onde o dado justificar.
+        "maximo_visual": True,
+        "expandir_cartao": bool(total_cartoes),
+        "baixar_png_cartao": bool(total_cartoes),
+        "toolbox_echarts": bool((bibliotecas.get("echarts") or {}).get("ativa")),
     }

@@ -29,6 +29,33 @@ RELATORIOS_CONTROLE = ("qualidade", "relatorio_erros",
 
 ESTADOS_INVENTARIO = ("entra", "nao_se_aplica", "bloqueado")
 
+# Ausências declaradas do Excel (prova frente C, 2026-12-22): o motor
+# gera com XlsxWriter/openpyxl, que não criam slicer nem Tabela
+# Dinâmica do zero. Substituto entregue: hiperlink de navegação +
+# filtro automático + tabela estruturada. Slicer real exige arquivo-
+# modelo montado uma vez no Excel e provado em render — nunca botão
+# fingido. Igual para sparkline e alt text nativo de gráfico.
+# Regra permanente de Gustavo (2026-12-22): teto de performance e do
+# potencial das bibliotecas/expertise em painel E Excel, todos os
+# projetos; cada dashboard usa a biblioteca que mais combina com a
+# necessidade (podendo usar mais de uma), com selo/motivo/legenda no
+# cartão. Prova de entrega: print e vídeo de tudo, sobre o código
+# fechado. Texto completo em docs/visualizacao_web.md e
+# docs/padroes_relatorios_excel.md (trava documental em teste).
+REGRA_MAXIMO_VISUAL = (
+    "maximo visual e de performance em painel e Excel, todos os "
+    "projetos; biblioteca escolhida pela necessidade e pelo visual; "
+    "print e video de tudo sobre o codigo fechado")
+
+AUSENCIAS_EXCEL_DECLARADAS = {
+    "slicer": "ausente declarado: openpyxl/XlsxWriter não criam slicer; "
+              "substituto é hiperlink + filtro + tabela estruturada",
+    "tabela_dinamica": "ausente declarado: exige arquivo-modelo do Excel",
+    "sparkline": "ausente declarado: substituto é barra de dados na célula",
+    "alt_text_grafico": "ausente declarado: substituto é título-pergunta, "
+                        "rótulo visível e tabela ao lado",
+}
+
 # Inventário permanente: 80 itens em 10 grupos (id, grupo, item).
 INVENTARIO_80 = (
     (1, 'Entrada e conectores', 'Planilha Excel/CSV/Sheets'),

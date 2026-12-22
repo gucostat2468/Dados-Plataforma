@@ -398,6 +398,21 @@ def _titulo_grafico(grafico):
         return str(titulo).strip()
 
 
+def _grafico_so_celulas_visiveis(caminho):
+    """True se algum gráfico do arquivo tem plotVisOnly val=1."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(caminho) as z:
+            for nome in z.namelist():
+                if nome.startswith("xl/charts/") and nome.endswith(".xml"):
+                    xml = z.read(nome).decode("utf-8", errors="replace")
+                    if 'plotVisOnly val="1"' in xml:
+                        return True
+    except Exception:  # noqa: BLE001 - arquivo ilegível já reprova antes
+        return False
+    return False
+
+
 def conferir_planilha(caminho, entrega, abas_esperadas=None):
     """Planilha abre, nenhuma aba vazia, gráfico com título e rótulo."""
     problemas = conferir_arquivo_prometido(caminho, entrega)
@@ -458,6 +473,38 @@ def conferir_planilha(caminho, entrega, abas_esperadas=None):
                 if rotulos is not None and getattr(rotulos, "dLbl", None):
                     alguma_visivel = True
                     break
+            # frente C: título de série vazando repr técnico do
+            # openpyxl ("<...SeriesLabel object>") reprova nomeando.
+            # O texto real mora em title.v ou no cache do strRef —
+            # str(title) sempre contém "object>", não serve de prova.
+            for serie in series:
+                titulo_serie = getattr(serie, "title", None)
+                textos = [str(getattr(titulo_serie, "v", "") or "")]
+                cache = getattr(getattr(titulo_serie, "strRef", None),
+                                "strCache", None)
+                for ponto in getattr(cache, "pt", []) or []:
+                    textos.append(str(getattr(ponto, "v", "") or ""))
+                if any("object>" in t or "Parameters:" in t
+                       for t in textos):
+                    problemas.append(
+                        f"{entrega}: título de série com texto técnico "
+                        f"vazado na aba {ws.title!r} de "
+                        f"{Path(caminho).name} — atribuir strRef+cache "
+                        "depois de criar a série")
+            # fonte oculta: XlsxWriter show_hidden_data() omite o
+            # <c:plotVisOnly>; com ele val=1 e coluna oculta na aba, o
+            # gráfico nasce vazio no render (dispersão da frente C).
+            # openpyxl não distingue ausência, então a prova é o XML.
+            colunas_ocultas = [c for c, dim in
+                               (ws.column_dimensions or {}).items()
+                               if getattr(dim, "hidden", False)]
+            if colunas_ocultas and _grafico_so_celulas_visiveis(caminho):
+                problemas.append(
+                    f"{entrega}: gráfico na aba {ws.title!r} de "
+                    f"{Path(caminho).name} com coluna oculta na aba e "
+                    "plotVisOnly ligado — fonte oculta esconde o "
+                    "desenho no render; usar show_hidden_data() ou "
+                    "fonte visível fora da impressão")
             if series and not alguma_visivel:
                 problemas.append(
                     f"{entrega}: gráfico na aba {ws.title!r} de "

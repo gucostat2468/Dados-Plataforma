@@ -149,3 +149,21 @@ pela trava HTML × manifesto.
    licenças ao lado, ~2,9 MB no repositório) e copiadas para
    `vendor/` ao lado do painel **só quando ativas**. Empresa que
    bloqueia CDN vê os gráficos; a tabela de apoio continua.
+
+## Regra permanente — máximo visual e de performance (2026-12-22)
+
+Definida por Gustavo e válida para **todos os projetos**, atuais e
+futuros: teto de performance e do potencial que a expertise e as
+bibliotecas podem proporcionar, em painel **e** Excel — visual lindo,
+profissional, moderno e fácil de compreender, nunca gráfico básico só
+para dizer que ligou. Cada dashboard pode usar **qualquer uma das 9
+bibliotecas** (ECharts, D3, deck.gl, MapLibre GL, Three.js,
+Vega-Lite/Deneb, GSAP, Leaflet, Observable Plot), podendo usar mais de
+uma por projeto: a escolha depende da necessidade e de qual combina
+mais visualmente com aquela análise, com selo, motivo e legenda de
+cor/forma/escala dentro do cartão, acima do gráfico. Quantidade de
+dashboards segue as variáveis e perspectivas do projeto, sem teto
+artificial e sem repetição. Prova de entrega inclui **print e vídeo de
+tudo** (painéis e Excel), renderizados sobre o código fechado.
+Recurso declarado no manifesto sem marcador no HTML reprova a
+publicação (trava em `conferir_visualizacao`).

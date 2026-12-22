@@ -120,6 +120,18 @@
     padding: 18px 20px 14px; min-width: 0; display: flex; flex-direction: column;
   }
   .cartao.largo { grid-column: 1 / -1; }
+  /* MÁXIMO VISUAL (regra permanente 2026-12-22): cartão vivo, foco
+     visível, expandir sem sair da página, movimento com propósito */
+  .cartao { transition: box-shadow .25s ease, transform .25s ease; }
+  .cartao:hover { box-shadow: 0 10px 28px rgba(27,34,48,.14); transform: translateY(-2px); }
+  .cartao:focus-within { outline: 2px solid var(--azul); outline-offset: 2px; }
+  .cartao.expandido { grid-column: 1 / -1; }
+  .cartao.expandido .grafico { height: min(72vh, 640px); }
+  .controles { flex-wrap: wrap; justify-content: flex-end; }
+  .controles button { min-height: 32px; }
+  @media (prefers-reduced-motion: reduce) {
+    .cartao { transition: none; } .cartao:hover { transform: none; }
+  }
   .quadro-star { width: 100%; height: 880px; border: 1px solid #D9DEE5; border-radius: 8px; margin-top: 12px; background: #fff; }
   .botao-link { display: inline-block; font-size: 13px; padding: 6px 10px; border: 1px solid #D9DEE5; border-radius: 6px;
                 color: var(--azul); text-decoration: none; background: #fff; }
@@ -183,7 +195,13 @@
   th .seta { font-size: 10px; color: var(--azul); }
   td.nao-informado { color: var(--texto-fraco); font-style: italic; }
   th.numero, td.numero { text-align: right; font-variant-numeric: tabular-nums; }
-  td { padding: 7px 10px; border-bottom: 1px solid var(--borda); }
+  td { padding: 7px 10px; border-bottom: 1px solid var(--borda); overflow-wrap: anywhere; }
+  td.numero, th.numero { white-space: nowrap; overflow-wrap: normal; }
+  .tabela-wrap { max-width: 100%; -webkit-overflow-scrolling: touch; }
+  @media (max-width: 600px) {
+    table { font-size: 12px; }
+    th, td { padding: 6px 6px; }
+  }
   tbody tr:hover { background: #F8FAFC; }
 
   /* Fluxo (D3) */
@@ -408,7 +426,23 @@ const eixoCategoria = extra => ({
   axisLabel: { color: "#3E4757", width: 170, overflow: "truncate" },
   ...extra,
 });
-const base = { textStyle: { fontFamily: FONTE }, animationDuration: 500 };
+const movimentoReduzidoBase = window.matchMedia &&
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const base = { textStyle: { fontFamily: FONTE },
+  animation: !movimentoReduzidoBase, animationDuration: 650,
+  animationEasing: "cubicOut", animationDurationUpdate: 450,
+  animationEasingUpdate: "cubicOut",
+  aria: { enabled: true, decal: { show: true } },
+  tooltip: { confine: true, enterable: true,
+    extraCssText: "max-width:min(92vw,420px);white-space:normal;line-height:1.5;" },
+  toolbox: { right: 4, top: 0, itemSize: 15, itemGap: 10,
+    iconStyle: { borderColor: "#5F6B7A" },
+    emphasis: { iconStyle: { borderColor: "#1F4E78" } },
+    feature: {
+      dataZoom: { yAxisIndex: "none", title: { zoom: "Recortar área", back: "Voltar zoom" } },
+      restore: { title: "Restaurar gráfico" },
+      saveAsImage: { title: "Baixar PNG", name: "grafico", pixelRatio: 2,
+                     backgroundColor: "#FFFFFF" } } } };
 
 
 // ---------------------------------------------------------------------------
@@ -488,7 +522,11 @@ function opcaoLinha(rel, linhas, medida, formato) {
       formatter: pontos => `<b>${esc(rotuloTempo(pontos[0]?.axisValue))}</b><br>` + pontos.map(p => {
         const linha = acharLinha(p.axisValue, p.seriesName);
         const asterisco = linha && baseBaixa(rel, linha) ? " *" : "";
-        return `${p.marker}${esc(p.seriesName)}: <b>${formatar(p.value, formato)}</b>${asterisco}`;
+        // dataset+encode: p.value é a linha inteira (objeto) — o número
+        // é a coluna da série; formatar o objeto vazava "[object Object]"
+        const bruto = (p.value && typeof p.value === "object" && !Array.isArray(p.value))
+          ? p.value[p.seriesName] : p.value;
+        return `${p.marker}${esc(p.seriesName)}: <b>${formatar(bruto, formato)}</b>${asterisco}`;
       }).join("<br>"),
     },
     legend: { show: Boolean(rel.serie), top: 0, right: 0, icon: "roundRect", itemWidth: 14, itemHeight: 4,
@@ -719,7 +757,7 @@ function opcaoHeatmap(rel, linhas, medida, formato) {
       pieces: ZONAS.faixas.map((f, i) => ({ gt: i === 0 ? -Infinity : f.de, lte: f.ate, color: f.cor,
                                             label: nomeZona(f, i) })),
     } : {
-      min: minimo, max: maximo, calculable: false, orient: "horizontal", left: "center", bottom: 0,
+      min: minimo, max: maximo, calculable: true, orient: "horizontal", left: "center", bottom: 0,
       text: [formatar(maximo, formato, true), formatar(minimo, formato, true)],
       itemWidth: 12, itemHeight: 160, inRange: { color: cores }, formatter: v => formatar(v, formato, true),
       textStyle: { color: "#5F6B7A" },
@@ -829,7 +867,7 @@ function opcaoCalendario(rel, linhas, medida, formato) {
   const valores = dados.map(d => d[1]);
   return { ...base,
     tooltip: { formatter: p => `<b>${esc(p.value[0])}</b>: ${formatar(p.value[1], formato)}` },
-    visualMap: { min: Math.min(...valores), max: Math.max(...valores), calculable: false,
+    visualMap: { min: Math.min(...valores), max: Math.max(...valores), calculable: true,
       orient: "horizontal", left: "center", bottom: 0,
       text: [formatar(Math.max(...valores), formato, true), formatar(Math.min(...valores), formato, true)],
       inRange: { color: ["#EAF0F7", "#8FB0D3", "#1F4E78"] }, textStyle: { color: "#5F6B7A" } },
@@ -927,6 +965,61 @@ function tabelaHTML(rel, linhas, ordem) {
 //    se o cartão mudar de tamanho, o gráfico se ajusta.
 // ---------------------------------------------------------------------------
 let seqCartao = 0;
+// Ações de cada cartão: expandir (leitura grande sem sair da página) e
+// baixar PNG do gráfico como está na tela (ECharts/canvas/SVG). Sem
+// gráfico desenhado, avisa em vez de baixar arquivo vazio em silêncio.
+function ligarAcoesCartao(cartao, rel) {
+  const expandir = cartao.querySelector(".botao-expandir");
+  if (expandir) expandir.addEventListener("click", () => {
+    const aberto = cartao.classList.toggle("expandido");
+    expandir.textContent = aberto ? "Reduzir" : "Expandir";
+    expandir.setAttribute("aria-expanded", String(aberto));
+    if (aberto) cartao.scrollIntoView({ block: "nearest",
+      behavior: movimentoReduzido() ? "auto" : "smooth" });
+    window.dispatchEvent(new Event("resize"));
+  });
+  const png = cartao.querySelector(".botao-png");
+  if (png) png.addEventListener("click", () => baixarPngCartao(cartao, rel));
+}
+function baixarPngCartao(cartao, rel) {
+  const area = cartao.querySelector(".grafico");
+  const nome = (rel.id || "grafico").replace(/[^a-z0-9_-]+/gi, "-") + ".png";
+  const baixar = url => { const a = document.createElement("a");
+    a.href = url; a.download = nome; a.click(); };
+  if (cartao._graficoEcharts) {
+    // modo tabela esconde o gráfico (display:none): capturar assim
+    // gera recorte quebrado. Reexibe só para capturar e volta.
+    const oculto = area.style.display === "none";
+    if (oculto) { area.style.display = "block"; cartao._graficoEcharts.resize(); }
+    try {
+      baixar(cartao._graficoEcharts.getDataURL(
+        { type: "png", pixelRatio: 2, backgroundColor: "#FFFFFF" }));
+    } finally {
+      if (oculto) area.style.display = "none";
+    }
+    return;
+  }
+  const canvas = area.querySelector("canvas");
+  if (canvas) { try { baixar(canvas.toDataURL("image/png")); return; } catch (e) {} }
+  const svg = area.querySelector("svg");
+  if (svg) {
+    const xml = new XMLSerializer().serializeToString(svg);
+    const img = new Image();
+    img.onload = () => { const c = document.createElement("canvas");
+      c.width = img.width * 2 || 1200; c.height = img.height * 2 || 640;
+      const ctx = c.getContext("2d"); ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height);
+      baixar(c.toDataURL("image/png")); };
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+    return;
+  }
+  pngAviso(cartao);
+}
+function pngAviso(cartao) {
+  const nota = cartao.querySelector(".nota-cinza");
+  if (nota) nota.textContent =
+    "Este gráfico não gera PNG aqui (mapa/cena 3D ou biblioteca desligada); use Exportar print no topo ou a tabela.";
+}
 function criarCartao(rel, linhas) {
   const cartao = document.createElement("article");
   const idTabela = `tabela-${++seqCartao}`, idGrafico = `grafico-${seqCartao}`;
@@ -949,7 +1042,9 @@ function criarCartao(rel, linhas) {
       </div>
       ${comGrafico ? `<div class="controles">
         <select aria-label="Medida exibida">${opcoes}</select>
-        <button type="button" aria-expanded="false" aria-controls="${idTabela}">Ver tabela</button>
+        <button type="button" class="botao-expandir" aria-expanded="false">Expandir</button>
+        <button type="button" class="botao-png">Baixar PNG</button>
+        <button type="button" class="botao-tabela" aria-expanded="false" aria-controls="${idTabela}">Ver tabela</button>
       </div>` : ""}
     </div>
     ${seloBibliotecaHTML(rel)}
@@ -957,6 +1052,7 @@ function criarCartao(rel, linhas) {
     <div class="tabela-wrap" id="${idTabela}" ${comGrafico ? "" : 'style="display:block"'}></div>`;
   document.getElementById("grade").appendChild(cartao);
   ligarTabela(cartao, rel, linhas);
+  ligarAcoesCartao(cartao, rel);
   return cartao;
 }
 
@@ -994,7 +1090,7 @@ function desenharCartaoD3(cartao, rel, linhas, jaRegistrado) {
   const medida = rel.principal;
   const formato = (rel.medidas.find(m => m.nome === medida) || {}).formato;
   destaque.innerHTML = destaqueTexto(rel, linhas, medida, formato);
-  const botao = cartao.querySelector("button");
+  const botao = cartao.querySelector(".botao-tabela") || cartao.querySelector("button");
   if (!jaRegistrado) botao.addEventListener("click", () => {
     const mostrando = tabela.style.display === "block";
     tabela.style.display = mostrando ? "none" : "block";
@@ -1104,7 +1200,11 @@ function desenharCartao(cartao, rel, linhas) {
   const areaGrafico = cartao.querySelector(".grafico");
   const areaTabela = cartao.querySelector(".tabela-wrap");
   const grafico = echarts.init(areaGrafico, null, { renderer: "canvas" });
-  new ResizeObserver(() => grafico.resize()).observe(areaGrafico);
+  cartao._graficoEcharts = grafico;
+  let resizePendente = false;
+  new ResizeObserver(() => { if (resizePendente) return; resizePendente = true;
+    requestAnimationFrame(() => { resizePendente = false; grafico.resize(); });
+  }).observe(areaGrafico);
 
   const linhasOriginais = linhas;
   const notaCinza = cartao.querySelector(".nota-cinza");
@@ -1149,7 +1249,7 @@ function desenharCartao(cartao, rel, linhas) {
     filtradas => desenhar(medidaAtual, filtradas));
 
   cartao.querySelector("select").addEventListener("change", e => desenhar(e.target.value));
-  const botao = cartao.querySelector("button");
+  const botao = cartao.querySelector(".botao-tabela") || cartao.querySelector("button");
   botao.addEventListener("click", () => {
     const mostrandoTabela = areaTabela.style.display === "block";
     areaTabela.style.display = mostrandoTabela ? "none" : "block";
@@ -1228,7 +1328,7 @@ function desenharCartaoBiblioteca(cartao, rel, linhas, jaRegistrado) {
     if (select) select.addEventListener("change", e => {
       cartao._medidaBiblioteca = e.target.value; desenhar();
     });
-    const botao = cartao.querySelector("button");
+    const botao = cartao.querySelector(".botao-tabela") || cartao.querySelector("button");
     if (botao) botao.addEventListener("click", () => {
       const mostrando = tabela.style.display === "block";
       tabela.style.display = mostrando ? "none" : "block";
@@ -1261,6 +1361,14 @@ function desenharMapaRuas(area, rel, linhas, medida, formato) {
     center: [pontos[0].lon, pontos[0].lat], zoom: 9,
   });
   area._limparBiblioteca = () => mapa.remove();
+  mapa.on("error", () => {
+    if (!area.querySelector(".sem-mapa")) {
+      const aviso = document.createElement("p");
+      aviso.className = "sem-mapa";
+      aviso.textContent = "O mapa de ruas não desenhou aqui (WebGL ou tiles do OpenStreetMap indisponíveis sem internet). Os números estão na tabela.";
+      area.after(aviso);
+    }
+  });
   mapa.addControl(new maplibregl.NavigationControl(), "top-right");
   const limites = new maplibregl.LngLatBounds();
   pontos.forEach(p => limites.extend([p.lon, p.lat]));
@@ -1289,12 +1397,18 @@ function desenharMapaLeve(area, rel, linhas, medida, formato) {
   if (!pontos.length) throw new Error("sem latitude/longitude válidas");
   const mapa = L.map(area, { scrollWheelZoom: false });
   area._limparBiblioteca = () => mapa.remove();
+  const avisoTiles = document.createElement("p");
+  avisoTiles.className = "sem-mapa"; avisoTiles.hidden = true;
+  avisoTiles.textContent = "Sem internet: o fundo de ruas (tiles do OpenStreetMap) não carregou. As bolhas, os nomes e os números continuam aqui e na tabela.";
+  area.after(avisoTiles);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-    { attribution: "© contribuidores do OpenStreetMap", maxZoom: 19 }).addTo(mapa);
+    { attribution: "© contribuidores do OpenStreetMap", maxZoom: 19 })
+    .on("tileerror", () => { avisoTiles.hidden = false; }).addTo(mapa);
   pontos.forEach(p => {
     L.circleMarker([p.lat, p.lon], { radius: p.raio, color: "#FFFFFF", weight: 1.5,
       fillColor: "#1F6FB2", fillOpacity: 0.75 })
       .bindPopup(`<b>${esc(p.nome)}</b><br>${esc(rotuloMedida(rel, medida))}: ${esc(formatar(p.valor, formato))}`)
+      .bindTooltip(esc(p.nome), { permanent: true, direction: "top", className: "rotulo-mapa" })
       .addTo(mapa);
   });
   mapa.fitBounds(L.latLngBounds(pontos.map(p => [p.lat, p.lon])).pad(0.15));
@@ -1403,8 +1517,16 @@ function desenharEspecificacaoVega(area, rel, linhas, medida, formato) {
     $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     description: rel.titulo,
     data: { values: linhas },
-    mark: temporal ? { type: "line", point: true, tooltip: true }
-                   : { type: "bar", tooltip: true },
+    // camada de texto: valor visível em cada barra/segmento/ponto,
+    // nunca só eixo+legenda (regra do rótulo sempre visível)
+    layer: [
+      { mark: temporal ? { type: "line", point: true, tooltip: true }
+                       : { type: "bar", tooltip: true } },
+      { mark: { type: "text", dy: temporal ? -8 : 0, fontSize: 10,
+                color: "#1B2230" },
+        encoding: { text: { field: medida, type: "quantitative",
+                            format: ",.0f" } } },
+    ],
     encoding: {
       x: { field: rel.x, type: temporal ? "temporal" : "nominal",
            sort: temporal ? undefined : "-y", title: rel.x.replaceAll("_", " ") },
@@ -2170,14 +2292,27 @@ function desenharMapa(cartao, contornoPromessa) {
     botaoTabela.textContent = mostrando ? "Ver tabela" : "Ver mapa";
     botaoTabela.setAttribute("aria-expanded", String(!mostrando));
   });
-  if (!window.deck) {   // sem internet, o deck.gl não carrega: a tabela continua servindo
-    area.innerHTML = `<p class="sem-mapa">O mapa não carregou (biblioteca deck.gl desligada neste projeto). Os números estão em "Ver tabela".</p>`;
+  const semDeck = motivo => {
+    area.innerHTML = `<p class="sem-mapa">O mapa não desenhou aqui (${motivo}). Os números estão em "Ver tabela".</p>`;
+  };
+  if (!window.deck) {   // biblioteca desligada: a tabela continua servindo
+    semDeck("biblioteca deck.gl desligada neste projeto");
+    return;
+  }
+  // WebGL indisponível (navegador/política): deck.gl ficava em branco
+  // sem mensagem — sonda antes e declara, igual ao fallback do Three.js
+  const sonda = document.createElement("canvas");
+  if (!(sonda.getContext("webgl2") || sonda.getContext("webgl"))) {
+    semDeck("WebGL indisponível neste navegador");
     return;
   }
   let contorno = null;
   let vista = enquadrar(area, camadas);
-  const mapa = new deck.Deck({
+  let mapa;
+  try {
+  mapa = new deck.Deck({
     parent: area,
+    onError: () => semDeck("erro do deck.gl/WebGL neste navegador"),
     initialViewState: vista,
     // rolar a página não pode dar zoom no mapa sem querer: zoom pelos botões, duplo clique ou pinça
     controller: { scrollZoom: false, doubleClickZoom: true, touchZoom: true, dragRotate: true },
@@ -2191,6 +2326,10 @@ function desenharMapa(cartao, contornoPromessa) {
     },
     layers: camadasDeck(camadas, contorno, vista, area),
   });
+  } catch (erro) {
+    semDeck("erro do deck.gl/WebGL neste navegador");
+    return;
+  }
   cartao.deck = mapa;
   const redesenhar = () => mapa.setProps({ layers: camadasDeck(camadas, contorno, vista, area) });
   camadas.forEach(c => registrarCartaoFiltro(c.id, c.rotulos, c.linhas, filtradas => {
@@ -2483,7 +2622,7 @@ async function iniciar() {
         if (!GRAFICOS_ECHARTS.includes(rel.grafico)) return;
         const t = cartoes[i].querySelector(".tabela-wrap");
         if (t) t.style.display = "block";
-        const b = cartoes[i].querySelector("button");
+        const b = cartoes[i].querySelector(".botao-tabela");
         if (b && b.textContent === "Ver tabela") {
           b.textContent = vizEcharts.ativa ? "Tabela aberta (biblioteca não carregou)" : "Tabela aberta (gráficos desligados)";
           b.disabled = true;
