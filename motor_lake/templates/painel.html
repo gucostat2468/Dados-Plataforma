@@ -1360,15 +1360,25 @@ function desenharMapaRuas(area, rel, linhas, medida, formato) {
       layers: [{ id: "ruas", type: "raster", source: "ruas" }] },
     center: [pontos[0].lon, pontos[0].lat], zoom: 9,
   });
-  area._limparBiblioteca = () => mapa.remove();
-  mapa.on("error", () => {
-    if (!area.querySelector(".sem-mapa")) {
-      const aviso = document.createElement("p");
-      aviso.className = "sem-mapa";
-      aviso.textContent = "O mapa de ruas não desenhou aqui (WebGL ou tiles do OpenStreetMap indisponíveis sem internet). Os números estão na tabela.";
-      area.after(aviso);
-    }
-  });
+  // Aviso ÚNICO por cartão, como no Leaflet: o elemento nasce uma vez
+  // (oculto) e cada erro de tile só o exibe — nunca cria outro. A trava
+  // antiga procurava ".sem-mapa" DENTRO da área, mas o aviso entrava
+  // como irmão (area.after), então cada tile repetia a frase (15x na
+  // prova final) e inflava o cartão. O texto distingue fundo de ruas
+  // que não carregou de mapa que não desenhou: se os círculos já
+  // desenharam, o aviso diz isso, sem contradizer a tela.
+  const avisoTiles = document.createElement("p");
+  avisoTiles.className = "sem-mapa"; avisoTiles.hidden = true;
+  area.after(avisoTiles);
+  let circulosDesenharam = false;
+  const mostrarAvisoTiles = () => {
+    avisoTiles.textContent = circulosDesenharam
+      ? "Sem internet: o fundo de ruas (tiles do OpenStreetMap indisponíveis) não carregou. Os círculos continuam desenhados aqui; os números estão na tabela."
+      : "O fundo de ruas (tiles do OpenStreetMap indisponíveis sem internet) não carregou. Os números estão na tabela.";
+    avisoTiles.hidden = false;
+  };
+  area._limparBiblioteca = () => { mapa.remove(); avisoTiles.remove(); };
+  mapa.on("error", mostrarAvisoTiles);
   mapa.addControl(new maplibregl.NavigationControl(), "top-right");
   const limites = new maplibregl.LngLatBounds();
   pontos.forEach(p => limites.extend([p.lon, p.lat]));
@@ -1382,6 +1392,8 @@ function desenharMapaRuas(area, rel, linhas, medida, formato) {
       paint: { "circle-radius": ["get", "raio"], "circle-color": "#1F6FB2",
                "circle-opacity": 0.75, "circle-stroke-color": "#FFFFFF",
                "circle-stroke-width": 1.5 } });
+    circulosDesenharam = true;
+    if (!avisoTiles.hidden) mostrarAvisoTiles();
     mapa.on("click", "pontos", e => {
       const f = e.features[0];
       new maplibregl.Popup().setLngLat(f.geometry.coordinates)
@@ -1396,11 +1408,13 @@ function desenharMapaLeve(area, rel, linhas, medida, formato) {
   const pontos = pontosGeo(rel, linhas, medida);
   if (!pontos.length) throw new Error("sem latitude/longitude válidas");
   const mapa = L.map(area, { scrollWheelZoom: false });
-  area._limparBiblioteca = () => mapa.remove();
   const avisoTiles = document.createElement("p");
   avisoTiles.className = "sem-mapa"; avisoTiles.hidden = true;
   avisoTiles.textContent = "Sem internet: o fundo de ruas (tiles do OpenStreetMap) não carregou. As bolhas, os nomes e os números continuam aqui e na tabela.";
   area.after(avisoTiles);
+  // redesenho (filtro/troca de medida) remove o aviso junto: aviso
+  // único por cartão também entre redesenhos, sem acumular irmão órfão
+  area._limparBiblioteca = () => { mapa.remove(); avisoTiles.remove(); };
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     { attribution: "© contribuidores do OpenStreetMap", maxZoom: 19 })
     .on("tileerror", () => { avisoTiles.hidden = false; }).addTo(mapa);
@@ -1513,26 +1527,57 @@ function desenharCena3d(area, rel, linhas, medida, formato) {
 function desenharEspecificacaoVega(area, rel, linhas, medida, formato) {
   area.style.height = "auto";
   const temporal = linhas.length && /^\d{4}-\d{2}/.test(String(linhas[0][rel.x]));
+  // Locale pt-BR do Vega (d3-format/d3-time-format internos): sem isto
+  // eixo e rótulo saem en-US ("2,500,000"); com isto, "2.500.000" e
+  // mês "jan/25". No Deneb/Power BI quem manda é o locale do relatório.
+  if (vega.formatLocale) vega.formatLocale({
+    decimal: ",", thousands: ".", grouping: [3],
+    currency: ["R$ ", ""], percent: "%" });
+  if (vega.timeFormatLocale) vega.timeFormatLocale({
+    dateTime: "%A, %e de %B de %Y %X", date: "%d/%m/%Y", time: "%H:%M:%S",
+    periods: ["AM", "PM"],
+    days: ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"],
+    shortDays: ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"],
+    months: ["janeiro", "fevereiro", "março", "abril", "maio", "junho",
+             "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"],
+    shortMonths: MESES });
+  const formatoVega = { moeda: ",.0f", inteiro: ",.0f",
+                        decimal: ",.1f", percentual: ".1%" }[formato] || ",.0f";
   const especificacao = {
     $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     description: rel.titulo,
     data: { values: linhas },
     // camada de texto: valor visível em cada barra/segmento/ponto,
-    // nunca só eixo+legenda (regra do rótulo sempre visível)
+    // nunca só eixo+legenda (regra do rótulo sempre visível). Rótulo
+    // 12px negrito, branco dentro do segmento e escuro acima do
+    // ponto na linha temporal: 10px escuro sobre a cor do segmento
+    // era fraco de contraste/tamanho na prova final. A cor do texto
+    // é valor constante na camada — sem isso ela herda a escala de
+    // cor do gráfico e o rótulo sai colorido sobre a própria cor
+    // (conferido no print); halo/contorno borrava o número.
     layer: [
       { mark: temporal ? { type: "line", point: true, tooltip: true }
                        : { type: "bar", tooltip: true } },
-      { mark: { type: "text", dy: temporal ? -8 : 0, fontSize: 10,
-                color: "#1B2230" },
+      { mark: { type: "text", dy: temporal ? -9 : 0, fontSize: 12,
+                fontWeight: "bold" },
         encoding: { text: { field: medida, type: "quantitative",
-                            format: ",.0f" } } },
+                            format: formatoVega },
+                    color: { value: temporal ? "#10151F" : "#FFFFFF" } } },
     ],
     encoding: {
       x: { field: rel.x, type: temporal ? "temporal" : "nominal",
-           sort: temporal ? undefined : "-y", title: rel.x.replaceAll("_", " ") },
-      y: { field: medida, type: "quantitative", title: rotuloMedida(rel, medida) },
+           sort: temporal ? undefined : "-y", title: rel.x.replaceAll("_", " "),
+           axis: { labelFontSize: 11, labelColor: "#33404F",
+                   titleFontSize: 12, titleColor: "#1B2230",
+                   ...(temporal ? { format: "%b/%y" } : {}) } },
+      y: { field: medida, type: "quantitative", title: rotuloMedida(rel, medida),
+           axis: { format: formatoVega, labelFontSize: 11,
+                   labelColor: "#33404F", titleFontSize: 12,
+                   titleColor: "#1B2230" } },
       color: rel.serie
-        ? { field: rel.serie, type: "nominal", title: rel.serie.replaceAll("_", " ") }
+        ? { field: rel.serie, type: "nominal", title: rel.serie.replaceAll("_", " "),
+            legend: { labelFontSize: 11, labelColor: "#1B2230",
+                      titleFontSize: 12, titleColor: "#1B2230" } }
         : { field: rel.x, type: "nominal", legend: null },
     },
     width: Math.max((area.clientWidth || 720) - 110, 300), height: 230,
