@@ -22,9 +22,17 @@ Módulo: `motor_lake/uap.py`. Testes: `tests/test_uap_itens_1_10.py`.
 8. **Exportações do modelo** — TMDL, SVG e PNG (PNG exige Pillow;
    ausência é declarada, nunca fingida).
 9. **Interface de produto** — `python lake.py gestao` gera HTML offline
-   de gestão: projetos, frentes, execuções, aprovações, entregas,
-   confiabilidade e histórico, com legenda dentro do cartão acima do
-   gráfico e selo da biblioteca em cada visual.
+   de gestão: estado geral e próxima ação primeiro, no máximo 4 KPIs com
+   contexto, cor só para estado, projetos, frentes, execuções, aprovações,
+   entregas e confiabilidade, com legenda dentro do cartão acima do
+   gráfico e selo da biblioteca em cada visual. Rótulos em português,
+   estado traduzido, data formatada no fuso de São Paulo, busca nas listas
+   e, no celular, KPI 2×2 e tabela virando cartão empilhado com rótulo ao
+   lado de cada valor, sem corte lateral (regressão em
+   `tests/test_interface_gestao_moderna.py`). Padrão visual adaptado de
+   interfaces modernas de gestão, com implementação própria em
+   HTML/CSS/JS sem dependência — sem copiar código fechado nem marca de
+   terceiros, para abrir offline com dois cliques.
 10. **Motores opcionais** — DuckDB, Polars e Pandera em
     `requirements-fontes.txt`, só onde o volume justificar; ausência é
     nomeada com o comando de instalação.

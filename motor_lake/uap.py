@@ -500,91 +500,413 @@ def validar_contrato_pandera(df, colunas_obrigatorias: list[str]) -> dict:
 
 
 # -------------------------------------- Interface de produto (9)
-def _barra_html(rotulo, valor, maximo, cor):
-    pct = 0 if not maximo else round(valor / maximo * 100, 1)
-    return (f'<div class="linha"><span>{html.escape(str(rotulo))}</span>'
-            f'<div class="trilho"><div class="barra" '
-            f'style="width:{pct}%;background:{cor}"></div></div>'
-            f'<strong>{valor} ({pct}%)</strong></div>')
+# Padrão adaptado de interfaces modernas de gestão (estado e próxima ação
+# primeiro, poucos KPIs com contexto, cor só para estado, lista densa e
+# tabela que vira cartão empilhado no celular). Implementação própria em
+# HTML/CSS/JS sem dependência: abre offline com dois cliques, sem copiar
+# código fechado nem marca de terceiros.
+_ESTADOS = {
+    "VALIDATED": ("Validado", "#15803d", "#dcfce7"),
+    "VALIDATED_WITH_LIMITATIONS": ("Validado com limitações", "#a16207",
+                                   "#fef9c3"),
+    "PENDING_APPROVAL": ("Aguardando aprovação", "#1d4ed8", "#dbeafe"),
+    "BLOCKED": ("Bloqueado", "#b91c1c", "#fee2e2"),
+    "FAILED": ("Falhou", "#7f1d1d", "#fecaca"),
+    "ativo": ("Ativo", "#15803d", "#dcfce7"),
+    "planejada": ("Planejada", "#1d4ed8", "#dbeafe"),
+    "pendente_homologacao": ("Aguardando homologação", "#a16207",
+                             "#fef9c3"),
+    "homologada": ("Homologada", "#15803d", "#dcfce7"),
+    "homologado": ("Homologado", "#15803d", "#dcfce7"),
+}
+_ROTULOS = {
+    "project_id": "Código do projeto", "run_id": "Código da execução",
+    "rule_id": "Código da regra", "approval_id": "Código da aprovação",
+    "deliverable_id": "Código da entrega", "nome": "Nome",
+    "status": "Situação", "criado_em": "Criado em",
+    "confiabilidade": "Confiabilidade", "iniciado_em": "Início",
+    "terminado_em": "Término", "versao": "Versão", "dono": "Responsável",
+    "alvo": "O que foi aprovado", "decisao": "Decisão",
+    "responsavel": "Responsável", "tipo": "Tipo", "caminho": "Arquivo",
+}
+_CAMPOS_DATA = {"criado_em", "iniciado_em", "terminado_em"}
+_CAMPOS_ESTADO = {"status", "confiabilidade", "decisao"}
+
+
+def _formatar_data(valor) -> str:
+    """ISO do banco -> data legível em pt-BR no fuso de São Paulo."""
+    if not valor:
+        return "não registrado"
+    texto = str(valor).strip()
+    try:
+        momento = datetime.fromisoformat(texto.replace("Z", "+00:00"))
+    except ValueError:
+        return texto
+    if momento.tzinfo is not None:
+        try:
+            from zoneinfo import ZoneInfo
+            momento = momento.astimezone(ZoneInfo("America/Sao_Paulo"))
+        except Exception:  # sem tzdata: UTC-3 fixo, declarado no rodapé
+            from datetime import timedelta
+            momento = momento.astimezone(timezone(timedelta(hours=-3)))
+        return momento.strftime("%d/%m/%Y às %H:%M")
+    if "T" in texto or " " in texto:
+        return momento.strftime("%d/%m/%Y às %H:%M")
+    return momento.strftime("%d/%m/%Y")
+
+
+def _pilula_estado(valor) -> str:
+    rotulo, cor, fundo = _ESTADOS.get(
+        str(valor), (str(valor or "não registrado"), "#374151", "#e5e7eb"))
+    return (f'<span class="pilula" style="color:{cor};background:{fundo}">'
+            f'<span class="ponto" style="background:{cor}"></span>'
+            f'{html.escape(rotulo)}</span>')
+
+
+def _celula(campo, valor) -> str:
+    if campo in _CAMPOS_ESTADO and valor:
+        return _pilula_estado(valor)
+    if campo in _CAMPOS_DATA:
+        return html.escape(_formatar_data(valor))
+    if valor is None or valor == "":
+        return "não registrado"
+    if campo.endswith("_id") or campo == "caminho":
+        return f'<code>{html.escape(str(valor))}</code>'
+    return html.escape(str(valor))
 
 
 def gerar_interface(dados: dict, destino) -> Path:
-    """Painel de gestão offline: projetos, sprints, etapas, aprovações,
-    entregas, confiabilidade e histórico. Legenda dentro do cartão,
-    acima do gráfico, com selo da biblioteca em cada visual."""
+    """Painel de gestão offline: estado e próxima ação primeiro, projetos,
+    frentes, execuções, aprovações, entregas e confiabilidade. Legenda
+    dentro do cartão, acima do gráfico, selo da biblioteca em cada visual
+    e tabela que vira cartão empilhado no celular, sem corte lateral."""
     projetos = dados.get("projetos") or []
     execucoes = dados.get("execucoes") or []
     regras = dados.get("regras") or []
     entregaveis = dados.get("entregaveis") or []
     aprovacoes = dados.get("aprovacoes") or []
-    por_status: dict[str, int] = {}
-    for e in execucoes:
-        por_status[e.get("confiabilidade") or "PENDING_APPROVAL"] = \
-            por_status.get(e.get("confiabilidade") or "PENDING_APPROVAL", 0) + 1
-    maximo = max(por_status.values(), default=0)
-    cores = {"VALIDATED": "#15803d",
-             "VALIDATED_WITH_LIMITATIONS": "#ca8a04",
-             "PENDING_APPROVAL": "#2563eb", "BLOCKED": "#dc2626",
-             "FAILED": "#7f1d1d"}
-    barras = "".join(_barra_html(k, v, maximo, cores.get(k, "#6b7280"))
-                     for k, v in sorted(por_status.items())) or \
-        "<p>Sem execuções registradas ainda.</p>"
-
-    def tabela(linhas, colunas):
-        if not linhas:
-            return "<p>Sem registros ainda.</p>"
-        cab = "".join(f"<th>{html.escape(c)}</th>" for c in colunas)
-        corpo = "".join(
-            "<tr>" + "".join(
-                f"<td>{html.escape(str(l.get(c) or '—'))}</td>"
-                for c in colunas) + "</tr>" for l in linhas)
-        return f"<table><thead><tr>{cab}</tr></thead><tbody>{corpo}</tbody></table>"
-
     pendentes = [r for r in regras
                  if r.get("status") == "pendente_homologacao"]
-    pagina = f"""<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Gestão dos projetos de dados</title><style>
-body{{font-family:system-ui,sans-serif;margin:0;background:#f3f4f6;color:#111827}}
-header{{background:#111827;color:#fff;padding:24px}}main{{max-width:1180px;margin:auto;padding:20px}}
-.card{{background:#fff;border-radius:16px;padding:20px;margin:16px 0;box-shadow:0 2px 10px #0001}}
-.legenda{{background:#eff6ff;border:1px solid #2563eb;border-radius:10px;padding:12px;margin:12px 0}}
-.selo{{display:inline-block;background:#111827;color:#fff;border-radius:999px;padding:3px 10px;font-size:12px}}
-.linha{{display:grid;grid-template-columns:220px 1fr 110px;gap:12px;align-items:center;margin:10px 0}}
-.trilho{{background:#e5e7eb;height:22px;border-radius:999px;overflow:hidden}}.barra{{height:100%}}
-table{{width:100%;border-collapse:collapse;font-size:14px}}th,td{{text-align:left;padding:8px;border-bottom:1px solid #e5e7eb}}
-.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}}
-.kpi{{background:#fff;border-radius:14px;padding:16px}}.kpi strong{{font-size:30px;display:block}}
-@media(max-width:640px){{.linha{{grid-template-columns:1fr}}table{{font-size:12px}}}}
-</style></head><body><header><h1>Gestão dos projetos de dados</h1>
-<p>Projetos, sprints/frentes, etapas, aprovações, entregas, confiabilidade e histórico em um só lugar, sem mexer em código.</p></header>
-<main>
-<section class="kpis">
-<div class="kpi"><strong>{len(projetos)}</strong>projetos</div>
-<div class="kpi"><strong>{len(execucoes)}</strong>execuções</div>
-<div class="kpi"><strong>{len(pendentes)}</strong>regras aguardando homologação</div>
-<div class="kpi"><strong>{len(entregaveis)}</strong>entregas registradas</div>
-</section>
-<section class="card"><span class="selo">Biblioteca: HTML/CSS (barras)</span>
-<h2>Como está a confiabilidade das execuções registradas?</h2>
-<div class="legenda"><strong>Legenda — o que cada cor e forma significa:</strong>
-verde = validado; amarelo = validado com limitações declaradas; azul = aguardando aprovação;
-vermelho = bloqueado; vermelho escuro = falhou. Comprimento da barra = quantidade de execuções
-naquele estado; número e percentual ao lado são o valor exato sobre o total registrado.</div>
-{barras}
-<p>Leitura: estado formal por evidência de cada execução, sem percentual genérico de confiança.</p></section>
-<section class="card"><h2>Projetos e frentes em andamento</h2>
-{tabela(projetos, ["project_id", "nome", "status", "criado_em"])}</section>
-<section class="card"><h2>Execuções, etapas e confiabilidade</h2>
-{tabela(execucoes, ["run_id", "project_id", "confiabilidade", "iniciado_em", "terminado_em"])}</section>
-<section class="card"><h2>Regras e aprovações pendentes</h2>
-{tabela(regras, ["rule_id", "versao", "nome", "dono", "status"])}
-<h3>Aprovações registradas</h3>
-{tabela(aprovacoes, ["approval_id", "alvo", "decisao", "responsavel"])}</section>
-<section class="card"><h2>Entregas registradas</h2>
-{tabela(entregaveis, ["deliverable_id", "tipo", "caminho", "criado_em"])}</section>
-</main></body></html>"""
+    por_status: dict[str, int] = {}
+    for e in execucoes:
+        chave = e.get("confiabilidade") or "PENDING_APPROVAL"
+        por_status[chave] = por_status.get(chave, 0) + 1
+    total_exec = len(execucoes)
+    bloqueadas = por_status.get("BLOCKED", 0) + por_status.get("FAILED", 0)
+    aguardando = por_status.get("PENDING_APPROVAL", 0)
+
+    # Estado geral e próxima ação: o que a pessoa precisa decidir primeiro.
+    if bloqueadas:
+        estado_geral, cor_geral = "Precisa de atenção", "#b91c1c"
+        proxima = (f"{bloqueadas} execução(ões) bloqueada(s) ou com falha. "
+                   "Abra a lista de execuções, veja qual travou e corrija a "
+                   "causa antes de liberar qualquer entrega dela.")
+    elif pendentes:
+        estado_geral, cor_geral = "Aguardando homologação", "#a16207"
+        proxima = (f"{len(pendentes)} regra(s) aguardando homologação. "
+                   "Confira dono e critério de cada uma e homologue só o "
+                   "que estiver certo: regra sem homologação não vale como "
+                   "regra oficial do projeto.")
+    elif aguardando:
+        estado_geral, cor_geral = "Aguardando aprovação", "#1d4ed8"
+        proxima = (f"{aguardando} execução(ões) aguardando aprovação. "
+                   "Revise as evidências e aprove ou bloqueie cada uma "
+                   "para o histórico fechar sem pendência escondida.")
+    elif total_exec:
+        estado_geral, cor_geral = "Tudo validado", "#15803d"
+        proxima = ("Nenhuma pendência registrada. A próxima ação é seguir "
+                   "com a demanda seguinte ou revisar as entregas já "
+                   "registradas no histórico.")
+    else:
+        estado_geral, cor_geral = "Sem execuções ainda", "#374151"
+        proxima = ("Ainda não há execução registrada. Rode a primeira "
+                   "demanda para este painel passar a mostrar projetos, "
+                   "confiabilidade e entregas de verdade.")
+
+    def pct_pt(valor, total):
+        return f"{(valor / total * 100 if total else 0):.1f}".replace(".", ",")
+
+    barras = ""
+    for chave, valor in sorted(por_status.items(),
+                               key=lambda kv: (-kv[1], kv[0])):
+        rotulo, cor, _ = _ESTADOS.get(chave, (chave, "#6b7280", "#e5e7eb"))
+        largura = valor / total_exec * 100 if total_exec else 0
+        barras += (
+            f'<div class="linha"><span class="linha-rotulo">'
+            f'{html.escape(rotulo)}</span><div class="trilho" role="img" '
+            f'aria-label="{html.escape(rotulo)}: {valor} de {total_exec} '
+            f'execuções, {pct_pt(valor, total_exec)} por cento">'
+            f'<div class="barra" style="width:{largura:.1f}%;'
+            f'background:{cor}"></div></div>'
+            f'<strong>{valor} de {total_exec} ({pct_pt(valor, total_exec)}%)'
+            f'</strong></div>')
+    if not barras:
+        barras = ('<div class="vazio"><strong>Nenhuma execução registrada '
+                  'ainda.</strong><p>Quando a primeira demanda rodar, este '
+                  'gráfico mostra quantas execuções estão validadas, com '
+                  'limitações, aguardando aprovação, bloqueadas ou com '
+                  'falha.</p></div>')
+
+    def tabela(linhas, colunas, vazio_titulo, vazio_texto):
+        if not linhas:
+            return (f'<div class="vazio"><strong>{html.escape(vazio_titulo)}'
+                    f'</strong><p>{html.escape(vazio_texto)}</p></div>')
+        cab = "".join(f"<th>{html.escape(_ROTULOS.get(c, c))}</th>"
+                      for c in colunas)
+        corpo = ""
+        for linha in linhas:
+            celulas = "".join(
+                f'<td data-rotulo="{html.escape(_ROTULOS.get(c, c))}">'
+                f'{_celula(c, linha.get(c))}</td>' for c in colunas)
+            corpo += f'<tr class="registro">{celulas}</tr>'
+        return (f'<div class="tabela-caixa"><table><thead><tr>{cab}</tr>'
+                f'</thead><tbody>{corpo}</tbody></table></div>')
+
+    def kpi(valor, rotulo, contexto):
+        return (f'<div class="kpi"><strong>{valor}</strong>'
+                f'<span class="kpi-rotulo">{html.escape(rotulo)}</span>'
+                f'<span class="kpi-contexto">{html.escape(contexto)}</span>'
+                f'</div>')
+
+    kpis = "".join([
+        kpi(len(projetos), "projetos",
+            "em acompanhamento neste histórico"),
+        kpi(total_exec, "execuções",
+            "registradas, com estado de confiabilidade"),
+        kpi(len(pendentes), "regras aguardando homologação",
+            "precisam de decisão" if pendentes else "nenhuma pendente"),
+        kpi(len(entregaveis), "entregas registradas",
+            "arquivos gerados e guardados no histórico"),
+    ])
+
+    pagina = _MODELO_GESTAO
+    for marcador, conteudo in {
+            "@@ESTADO_GERAL@@": html.escape(estado_geral),
+            "@@COR_GERAL@@": cor_geral,
+            "@@PROXIMA_ACAO@@": html.escape(proxima),
+            "@@KPIS@@": kpis, "@@BARRAS@@": barras,
+            "@@TOTAL_EXEC@@": str(total_exec),
+            "@@PROJETOS@@": tabela(
+                projetos, ["nome", "status", "criado_em", "project_id"],
+                "Nenhum projeto registrado ainda.",
+                "Quando uma demanda for registrada, o projeto aparece aqui "
+                "com situação, data de criação e código de identificação."),
+            "@@EXECUCOES@@": tabela(
+                execucoes,
+                ["confiabilidade", "iniciado_em", "terminado_em",
+                 "project_id", "run_id"],
+                "Nenhuma execução registrada ainda.",
+                "Cada rodada do sistema entra aqui com início, término e "
+                "estado de confiabilidade, para você saber o que foi "
+                "validado e o que travou."),
+            "@@REGRAS@@": tabela(
+                regras, ["nome", "versao", "dono", "status", "rule_id"],
+                "Nenhuma regra cadastrada ainda.",
+                "Regra de negócio cadastrada aparece aqui com versão e "
+                "responsável. Enquanto não for homologada, ela não vale "
+                "como regra oficial."),
+            "@@APROVACOES@@": tabela(
+                aprovacoes,
+                ["alvo", "decisao", "responsavel", "criado_em",
+                 "approval_id"],
+                "Nenhuma aprovação registrada ainda.",
+                "Homologação de regra e aprovação de execução ficam "
+                "guardadas aqui, com quem decidiu e quando."),
+            "@@ENTREGAS@@": tabela(
+                entregaveis, ["tipo", "caminho", "criado_em",
+                              "deliverable_id"],
+                "Nenhuma entrega registrada ainda.",
+                "Relatório, painel ou arquivo gerado e registrado aparece "
+                "aqui com tipo, caminho e data, para achar a entrega certa "
+                "sem caçar na pasta."),
+    }.items():
+        pagina = pagina.replace(marcador, conteudo)
     destino = Path(destino)
     destino.parent.mkdir(parents=True, exist_ok=True)
     destino.write_text(pagina, encoding="utf-8")
     return destino
+
+
+_MODELO_GESTAO = """<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gestão dos projetos de dados</title><style>
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;
+background:#f7f7f8;color:#171717;line-height:1.45}
+a{color:#1d4ed8}
+:focus-visible{outline:3px solid #2563eb;outline-offset:2px;border-radius:6px}
+.topo{position:sticky;top:0;z-index:10;background:rgba(255,255,255,.92);
+backdrop-filter:blur(8px);border-bottom:1px solid #e5e5e5}
+.topo-interno{max-width:1120px;margin:auto;padding:12px 20px;display:flex;
+flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between}
+.marca{font-weight:700;letter-spacing:-.02em}
+nav{display:flex;flex-wrap:wrap;gap:4px}
+nav a{color:#404040;text-decoration:none;font-size:14px;padding:6px 10px;
+border-radius:8px}
+nav a:hover{background:#f0f0f0;color:#171717}
+main{max-width:1120px;margin:auto;padding:28px 20px 48px}
+h1{font-size:30px;letter-spacing:-.03em;margin:0 0 6px}
+.subtitulo{color:#525252;margin:0 0 20px;max-width:720px}
+.estado-card{background:#fff;border:1px solid #e5e5e5;border-left:6px solid
+@@COR_GERAL@@;border-radius:14px;padding:18px 20px;margin:0 0 16px}
+.estado-rotulo{font-size:12px;font-weight:700;letter-spacing:.08em;
+text-transform:uppercase;color:#737373;margin:0 0 4px}
+.estado-valor{font-size:22px;font-weight:750;letter-spacing:-.02em;margin:0}
+.proxima{margin:8px 0 0;color:#262626}
+.proxima strong{color:#171717}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;
+margin:0 0 16px}
+.kpi{background:#fff;border:1px solid #e5e5e5;border-radius:14px;
+padding:16px;min-width:0}
+.kpi strong{font-size:32px;line-height:1;display:block;letter-spacing:-.03em}
+.kpi-rotulo{display:block;font-weight:650;margin-top:8px}
+.kpi-contexto{display:block;color:#737373;font-size:13px;margin-top:2px}
+.card{background:#fff;border:1px solid #e5e5e5;border-radius:14px;
+padding:20px;margin:16px 0;scroll-margin-top:76px}
+.card h2{font-size:19px;letter-spacing:-.02em;margin:8px 0 6px}
+.card h3{font-size:16px;margin:22px 0 6px}
+.leitura{color:#525252;margin:10px 0 0}
+.selo{display:inline-block;background:#171717;color:#fff;border-radius:999px;
+padding:3px 10px;font-size:12px;font-weight:600}
+.legenda{background:#eff6ff;border:1px solid #93c5fd;border-radius:10px;
+padding:12px 14px;margin:12px 0;font-size:14px}
+.linha{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr) auto;
+gap:12px;align-items:center;margin:12px 0}
+.trilho{background:#e5e5e5;height:20px;border-radius:999px;overflow:hidden;
+min-width:0}
+.barra{height:100%;border-radius:999px;min-width:4px}
+.pilula{display:inline-flex;align-items:center;gap:6px;border-radius:999px;
+padding:3px 10px;font-size:13px;font-weight:650;white-space:nowrap}
+.ponto{width:8px;height:8px;border-radius:50%;flex:none}
+.busca{width:100%;max-width:420px;padding:10px 12px;border:1px solid #d4d4d4;
+border-radius:10px;font:inherit;margin:8px 0 4px;background:#fff;color:#171717}
+.tabela-caixa{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;color:#737373;font-size:12px;letter-spacing:.05em;
+text-transform:uppercase;padding:10px;border-bottom:1px solid #e5e5e5}
+td{padding:11px 10px;border-bottom:1px solid #f0f0f0;vertical-align:top;
+overflow-wrap:anywhere}
+tbody tr:hover{background:#fafafa}
+code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;
+color:#404040;overflow-wrap:anywhere}
+.vazio{border:1px dashed #d4d4d4;border-radius:12px;padding:18px;
+background:#fafafa;margin-top:12px}
+.vazio p{color:#525252;margin:6px 0 0}
+.rodape{color:#737373;font-size:13px;margin-top:24px}
+.oculto{display:none}
+@media(max-width:760px){
+ main{padding:20px 14px 40px}
+ h1{font-size:25px}
+ .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .kpi{padding:14px}.kpi strong{font-size:27px}
+ .card{padding:16px}
+ .linha{grid-template-columns:minmax(0,1fr) auto}
+ .linha-rotulo{grid-column:1/-1;font-weight:650}
+ .trilho{grid-column:1}
+ .tabela-caixa{overflow:visible}
+ table,thead,tbody,tr,td{display:block;width:100%}
+ thead{position:absolute;width:1px;height:1px;overflow:hidden;
+ clip:rect(0 0 0 0);white-space:nowrap}
+ tr.registro{border:1px solid #e5e5e5;border-radius:12px;padding:8px 12px;
+ margin:12px 0;background:#fff}
+ td{display:flex;justify-content:space-between;align-items:flex-start;
+ gap:16px;padding:8px 0;border-bottom:1px solid #f0f0f0;text-align:right}
+ td:last-child{border-bottom:0}
+ td::before{content:attr(data-rotulo);font-weight:650;color:#525252;
+ text-align:left;flex:none;max-width:42%}
+ td>*{min-width:0}
+ .pilula{white-space:normal;text-align:left}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style></head><body>
+<header class="topo"><div class="topo-interno">
+<span class="marca">Gestão dos projetos de dados</span>
+<nav aria-label="Seções do painel">
+<a href="#confiabilidade">Confiabilidade</a><a href="#projetos">Projetos</a>
+<a href="#execucoes">Execuções</a><a href="#regras">Regras e aprovações</a>
+<a href="#entregas">Entregas</a></nav></div></header>
+<main>
+<h1>Como estão os projetos agora?</h1>
+<p class="subtitulo">Projetos, frentes, execuções, aprovações, entregas e
+confiabilidade em um só lugar, sem mexer em código. Este painel abre offline,
+com dois cliques, a partir do histórico registrado no seu computador.</p>
+
+<section class="estado-card" aria-label="Estado geral e próxima ação">
+<p class="estado-rotulo">Estado geral</p>
+<p class="estado-valor">@@ESTADO_GERAL@@</p>
+<p class="proxima"><strong>Próxima ação:</strong> @@PROXIMA_ACAO@@</p>
+</section>
+
+<section class="kpis" aria-label="Números principais">@@KPIS@@</section>
+
+<section class="card" id="confiabilidade">
+<span class="selo">Biblioteca: HTML/CSS (barras)</span>
+<h2>Como está a confiabilidade das @@TOTAL_EXEC@@ execuções registradas?</h2>
+<div class="legenda"><strong>Legenda — o que cada cor e forma significa:</strong>
+verde = validado; amarelo = validado com limitações declaradas;
+azul = aguardando aprovação; vermelho = bloqueado; vermelho escuro = falhou.
+O comprimento da barra é a parte daquele estado no total de execuções
+registradas (barra cheia = 100% do total); o número ao lado é a quantidade
+exata e o percentual sobre esse mesmo total. Maior quantidade aparece primeiro.</div>
+@@BARRAS@@
+<p class="leitura">Leitura: estado formal por evidência de cada execução,
+sem percentual genérico de confiança. Validado com limitações só libera com a
+limitação declarada; bloqueado e falhou não liberam entrega.</p></section>
+
+<section class="card" id="projetos">
+<span class="selo">Biblioteca: HTML/CSS (lista de gestão)</span>
+<h2>Quais projetos e frentes estão em andamento?</h2>
+<label for="busca-projetos">Buscar nesta lista</label><br>
+<input class="busca" id="busca-projetos" type="search"
+placeholder="Digite nome, situação ou código" data-filtra="projetos">
+@@PROJETOS@@
+<p class="leitura">Leitura: cada linha é um projeto registrado no histórico.
+O código identifica o projeto nas execuções e entregas abaixo.</p></section>
+
+<section class="card" id="execucoes">
+<span class="selo">Biblioteca: HTML/CSS (lista de gestão)</span>
+<h2>Quais execuções rodaram e qual é a confiabilidade de cada uma?</h2>
+<label for="busca-execucoes">Buscar nesta lista</label><br>
+<input class="busca" id="busca-execucoes" type="search"
+placeholder="Digite estado, data ou código" data-filtra="execucoes">
+@@EXECUCOES@@
+<p class="leitura">Leitura: execução sem término registrado aparece como
+“não registrado”, nunca com data inventada. Datas no fuso de São Paulo.</p>
+</section>
+
+<section class="card" id="regras">
+<span class="selo">Biblioteca: HTML/CSS (lista de gestão)</span>
+<h2>Quais regras valem e o que ainda aguarda homologação?</h2>
+@@REGRAS@@
+<h3>Quais aprovações já foram registradas?</h3>
+@@APROVACOES@@
+<p class="leitura">Leitura: versão nova de regra nunca apaga a anterior.
+Regra aguardando homologação ainda não é regra oficial do projeto.</p>
+</section>
+
+<section class="card" id="entregas">
+<span class="selo">Biblioteca: HTML/CSS (lista de gestão)</span>
+<h2>Quais entregas foram geradas e onde elas estão?</h2>
+@@ENTREGAS@@
+<p class="leitura">Leitura: o caminho é o arquivo registrado no histórico.
+Se o arquivo for movido na pasta, o registro continua mostrando onde ele
+foi gerado.</p></section>
+
+<p class="rodape">Painel gerado a partir do banco interno de histórico do
+Dados-Plataforma. Nenhum número aqui é estimado: contagem, percentual e data
+vêm do registro. Sem internet, o painel continua abrindo.</p>
+</main>
+<script>
+document.querySelectorAll("[data-filtra]").forEach(function(campo){
+  campo.addEventListener("input",function(){
+    var termo=campo.value.toLowerCase();
+    var secao=document.getElementById(campo.dataset.filtra);
+    secao.querySelectorAll("tr.registro").forEach(function(linha){
+      linha.classList.toggle("oculto",
+        linha.textContent.toLowerCase().indexOf(termo)===-1);
+    });
+  });
+});
+</script></body></html>"""
