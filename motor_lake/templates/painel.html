@@ -10,7 +10,10 @@
   Este arquivo é o MESMO para todo projeto. Ele lê:
     manifesto.json -> o que desenhar (gerado pelo Python a partir do projetos.yaml)
     dados/*.json   -> os números (os relatórios do gold)
-  Bibliotecas: Apache ECharts (gráficos), D3.js (fluxo da esteira) e deck.gl (mapa, em WebGL)
+  Bibliotecas: as 9 JavaScript do inventário — ECharts, D3, deck.gl,
+  MapLibre GL, Three.js, Vega-Lite (ponte Deneb/Power BI), GSAP, Leaflet
+  e Observable Plot. Só carrega a ativa neste projeto (o Python remove
+  script/CSS inativo e copia o vendorizado para vendor/: offline).
 
   Leitura do layout (de cima para baixo, como o olho de um executivo lê):
     1. cabeçalho: o que é e quando foi atualizado
@@ -19,11 +22,29 @@
     4. comparações: dois cartões por linha
 -->
 <script data-biblioteca="echarts" src="vendor/echarts.min.js"></script>
-<!-- D3.js: o diagrama de fluxo (Sankey) do caminho de cada linha, da origem ao gold -->
+<!-- D3.js: fluxo da esteira e visuais sob medida. O d3.min.js também é
+     dependência do Observable Plot: a tag dele vem antes do d3-sankey
+     para o plugin registrar no D3 final quando os dois estão ativos. -->
 <script data-biblioteca="d3" src="vendor/d3.min.js"></script>
+<script data-biblioteca="observable_plot" src="vendor/d3.min.js"></script>
 <script data-biblioteca="d3" src="vendor/d3-sankey.min.js"></script>
+<script data-biblioteca="observable_plot" src="vendor/plot.umd.min.js"></script>
 <!-- deck.gl: o mapa (WebGL), com uma camada por relatório 'mapa' do projeto -->
 <script data-biblioteca="deck_gl" src="vendor/deck.gl.min.js"></script>
+<!-- MapLibre GL: mapa de ruas vetorial (grafico: mapa_ruas) -->
+<link data-biblioteca="maplibre" rel="stylesheet" href="vendor/maplibre-gl.css">
+<script data-biblioteca="maplibre" src="vendor/maplibre-gl.js"></script>
+<!-- Leaflet: mapa raster leve (grafico: mapa_leve) -->
+<link data-biblioteca="leaflet" rel="stylesheet" href="vendor/leaflet.css">
+<script data-biblioteca="leaflet" src="vendor/leaflet.js"></script>
+<!-- Three.js: cena 3D clicável (grafico: cena3d) -->
+<script data-biblioteca="three" src="vendor/three.min.js"></script>
+<!-- Vega + Vega-Lite: especificação declarativa, ponte Deneb/Power BI -->
+<script data-biblioteca="vega_lite" src="vendor/vega.min.js"></script>
+<script data-biblioteca="vega_lite" src="vendor/vega-lite.min.js"></script>
+<!-- GSAP + Flip: animação de transição entre estados -->
+<script data-biblioteca="gsap" src="vendor/gsap.min.js"></script>
+<script data-biblioteca="gsap" src="vendor/Flip.min.js"></script>
 <style>
   :root {
     --azul: #1F4E78;
@@ -57,18 +78,35 @@
   main { max-width: 1440px; margin: 0 auto; padding: 24px 32px 48px; }
 
   /* 2. KPIs */
-  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 16px; margin-bottom: 24px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 16px; margin-bottom: 24px; }
   .kpi {
     background: var(--cartao); border-radius: 10px; box-shadow: var(--sombra);
-    padding: 16px 20px; border-top: 3px solid var(--azul);
+    padding: 16px 20px; border-top: 3px solid var(--azul); min-width: 0;
   }
   .kpi span { display: block; font-size: 12px; font-weight: 600; text-transform: uppercase;
               letter-spacing: 0.04em; color: var(--texto-suave); }
-  .kpi strong { display: block; font-size: 28px; font-weight: 600; margin-top: 8px;
-                font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+  /* valor completo pt-BR sempre visível: fonte encolhe com a tela e, se
+     ainda assim não couber, quebra sem cortar dígito (nunca overflow) */
+  .kpi strong { display: block; font-size: clamp(16px, 2.4vw, 28px); font-weight: 600; margin-top: 8px;
+                font-variant-numeric: tabular-nums; letter-spacing: -0.01em;
+                min-width: 0; overflow-wrap: anywhere; }
 
   .kpi .zona { display: inline-block; margin-top: 8px; font-size: 12px; font-weight: 600; color: #fff;
                padding: 2px 8px; border-radius: 10px; }
+
+  /* Alertas de negócio declarados (regra × métrica publicada) */
+  .alertas { background: var(--cartao); border-radius: 10px; box-shadow: var(--sombra);
+             padding: 16px 20px; margin-bottom: 24px; min-width: 0; }
+  .alertas h2 { margin: 0; font-size: 16px; font-weight: 600; }
+  .alertas .legenda-alertas { margin: 4px 0 12px; color: var(--texto-suave); font-size: 13px; line-height: 1.45; }
+  .alerta-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px;
+                 padding: 10px 0; border-top: 1px solid var(--borda); font-size: 14px; min-width: 0; }
+  .alerta-item .selo-alerta { display: inline-block; font-size: 12px; font-weight: 700; color: #fff;
+                              padding: 2px 10px; border-radius: 10px; white-space: nowrap; }
+  .alerta-item.disparado .selo-alerta { background: #B3261E; }
+  .alerta-item.nao-disparado .selo-alerta { background: #2F7A4D; }
+  .alerta-item.nao-avaliado .selo-alerta { background: #7A5C00; }
+  .alerta-item .detalhe-alerta { color: var(--texto-suave); font-size: 13px; overflow-wrap: anywhere; }
   .regua { background: var(--cartao); border-radius: 10px; box-shadow: var(--sombra);
            padding: 18px 20px 10px; margin-bottom: 20px; }
   .regua h2 { margin: 0; font-size: 16px; font-weight: 600; }
@@ -107,7 +145,33 @@
   caption { text-align: left; font-weight: 600; padding: 6px 0; }
   a:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--azul); outline-offset: 1px; }
 
-  .grafico { width: 100%; height: 320px; margin-top: 12px; }
+  .selo-biblioteca { margin-top: 10px; font-size: 12px; color: var(--texto-suave);
+                     background: var(--azul-claro); border-radius: 6px;
+                     padding: 7px 10px; line-height: 1.45; }
+  .selo-biblioteca b { color: var(--azul); }
+  .selo-biblioteca .legenda-cor-forma { display: block; }
+  .grafico { width: 100%; height: 320px; margin-top: 12px; position: relative;
+             min-width: 0; overflow: hidden; }
+  /* SVG de largura fixa (Vega-Lite/Plot) nunca estoura o cartão/celular */
+  .grafico svg { max-width: 100%; height: auto; }
+  .cena3d-dica { position: absolute; top: 8px; left: 8px; background: #fff;
+                 border: 1px solid var(--borda); border-radius: 6px;
+                 padding: 5px 9px; font-size: 12px; box-shadow: var(--sombra); }
+  .especificacao-vega summary { font-size: 12px; color: var(--azul); cursor: pointer; }
+  .especificacao-vega pre { overflow: auto; max-height: 150px; font-size: 11px;
+                            background: #F7F9FC; border: 1px solid var(--borda);
+                            border-radius: 6px; padding: 8px; }
+  .animacao-topo { display: flex; justify-content: space-between; align-items: center;
+                   gap: 10px; margin-bottom: 8px; font-size: 13px; }
+  .linha-animacao { display: grid; grid-template-columns: 140px 1fr 120px; gap: 10px;
+                    align-items: center; margin: 6px 0; font-size: 13px; }
+  .linha-animacao .trilho { background: var(--azul-claro); border-radius: 4px;
+                            height: 22px; display: block; }
+  .linha-animacao .barra-animacao { height: 100%; border-radius: 4px; }
+  .linha-animacao .animacao-valor { text-align: right; font-variant-numeric: tabular-nums; }
+  @media (max-width: 600px) {
+    .linha-animacao { grid-template-columns: 90px 1fr 84px; }
+  }
   .cartao.largo .grafico { height: 360px; }
   .tabela-wrap { max-height: 360px; overflow: auto; margin-top: 12px; display: none; }
   .tabela-wrap .filtro { font-size: 12px; color: var(--texto-fraco); margin: 8px 0 0; }
@@ -183,7 +247,8 @@
   @media (max-width: 600px) {
     .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
     .kpi { padding: 12px 14px; }
-    .kpi strong { font-size: 20px; }
+    /* 375px: cartão ~166px; "R$ 13.491.645,95" precisa caber inteiro */
+    .kpi strong { font-size: clamp(13px, 4.2vw, 20px); }
     .cabecalho-cartao { flex-direction: column; }
     .atualizado { text-align: left; }
   }
@@ -211,6 +276,7 @@
   <div class="filtro-cruzado" id="filtro-cruzado" role="status"></div>
   <section class="detalhe-clique" id="detalhe-clique" aria-live="polite"></section>
   <section class="kpis" id="kpis" aria-label="Indicadores principais"></section>
+  <section class="alertas" id="alertas-negocio" aria-label="Alertas de negócio" hidden></section>
   <section class="regua" id="regua" hidden></section>
   <section class="grade" id="grade"></section>
 </main>
@@ -886,6 +952,7 @@ function criarCartao(rel, linhas) {
         <button type="button" aria-expanded="false" aria-controls="${idTabela}">Ver tabela</button>
       </div>` : ""}
     </div>
+    ${seloBibliotecaHTML(rel)}
     <div class="grafico" id="${idGrafico}" role="img" aria-label="Gráfico: ${esc(rel.titulo)}. Os números estão no destaque acima e no botão Ver tabela." ${comGrafico ? "" : 'hidden'}></div>
     <div class="tabela-wrap" id="${idTabela}" ${comGrafico ? "" : 'style="display:block"'}></div>`;
   document.getElementById("grade").appendChild(cartao);
@@ -1022,8 +1089,18 @@ function desenharCartaoD3(cartao, rel, linhas, jaRegistrado) {
 
 function desenharCartao(cartao, rel, linhas) {
   if (["chord", "paralelas", "arvore"].includes(rel.grafico)) return desenharCartaoD3(cartao, rel, linhas);
-  if (!window.echarts) return;
+  if (GRAFICOS_BIBLIOTECA[rel.grafico]) return desenharCartaoBiblioteca(cartao, rel, linhas);
   if (rel.grafico === "tabela") return;
+  if (!window.echarts) {
+    // fallback declarado: sem ECharts, a tabela abre com os números
+    const area = cartao.querySelector(".grafico");
+    area.innerHTML = `<p class="sem-mapa">O desenho ${esc(rel.grafico)} (Apache ECharts) não está ativo neste painel; os números estão na tabela abaixo.</p>`;
+    cartao.querySelector(".tabela-wrap").style.display = "block";
+    cartao.querySelector(".destaque").innerHTML =
+      destaqueTexto(rel, linhas, rel.principal,
+        (rel.medidas.find(m => m.nome === rel.principal) || {}).formato);
+    return;
+  }
   const areaGrafico = cartao.querySelector(".grafico");
   const areaTabela = cartao.querySelector(".tabela-wrap");
   const grafico = echarts.init(areaGrafico, null, { renderer: "canvas" });
@@ -1047,6 +1124,7 @@ function desenharCartao(cartao, rel, linhas) {
       areaTabela.style.display = "block";
     }
     destaque.innerHTML = destaqueTexto(rel, linhas, medida, formato);
+    animarTransicaoGsap(areaGrafico);
     // alternativa textual do gráfico acompanha a medida: título + leitura
     // setAttribute não interpreta HTML: título cru aqui é seguro e o
     // leitor de tela ouve o nome certo (esc() mostraria &quot;)
@@ -1080,6 +1158,343 @@ function desenharCartao(cartao, rel, linhas) {
     botao.setAttribute("aria-expanded", String(!mostrandoTabela));
   });
 }
+
+// ---------------------------------------------------------------------------
+// BIBLIOTECAS POR TIPO DE ANÁLISE (9 no inventário; só carrega a ativa)
+// mapa_ruas=MapLibre, mapa_leve=Leaflet, cena3d=Three.js,
+// especificacao/vega=Vega-Lite (ponte Deneb/Power BI),
+// exploracao=Observable Plot, animacao/mudanca=GSAP (+Flip).
+// Sem a biblioteca (desligada no YAML ou arquivo ausente), o cartão
+// abre na tabela com os mesmos números — fallback declarado, nunca
+// gráfico fingido. Selo+motivo+legenda vêm do manifesto (Python).
+// ---------------------------------------------------------------------------
+const GRAFICOS_BIBLIOTECA = {
+  mapa_ruas: { global: () => window.maplibregl, desenhar: desenharMapaRuas },
+  mapa_leve: { global: () => window.L, desenhar: desenharMapaLeve },
+  cena3d: { global: () => window.THREE, desenhar: desenharCena3d },
+  especificacao: { global: () => window.vegaLite && window.vega, desenhar: desenharEspecificacaoVega },
+  vega: { global: () => window.vegaLite && window.vega, desenhar: desenharEspecificacaoVega },
+  exploracao: { global: () => window.Plot, desenhar: desenharExploracaoPlot },
+  animacao: { global: () => window.gsap, desenhar: desenharAnimacaoGsap },
+  mudanca: { global: () => window.gsap, desenhar: desenharAnimacaoGsap },
+};
+const movimentoReduzido = () =>
+  window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+function animarTransicaoGsap(area) {
+  // GSAP como camada de transição entre estados (troca de medida,
+  // filtro, vista): movimento curto, respeitando reduced-motion.
+  if (!window.gsap || !area || movimentoReduzido()) return;
+  gsap.fromTo(area, { opacity: 0.35, y: 6 },
+    { opacity: 1, y: 0, duration: 0.35, ease: "power2.out", overwrite: "auto" });
+}
+function seloBibliotecaHTML(rel) {
+  if (!rel || !rel.rotulo_biblioteca) return "";
+  return `<div class="selo-biblioteca" data-biblioteca-selo="${esc(rel.biblioteca || "tabela")}">` +
+    `<b>Biblioteca: ${esc(rel.rotulo_biblioteca)}</b> — ${esc(rel.motivo_biblioteca || "")}` +
+    `<span class="legenda-cor-forma"><b>Legenda:</b> ${esc(rel.legenda || "")}</span></div>`;
+}
+function desenharCartaoBiblioteca(cartao, rel, linhas, jaRegistrado) {
+  const cfg = GRAFICOS_BIBLIOTECA[rel.grafico];
+  if (!jaRegistrado) registrarCartaoFiltro(rel.id, rel.agrupar_por, linhas,
+    filtradas => desenharCartaoBiblioteca(cartao, rel, filtradas, true));
+  cartao.linhasAtuais = linhas;
+  const area = cartao.querySelector(".grafico");
+  const tabela = cartao.querySelector(".tabela-wrap");
+  const destaque = cartao.querySelector(".destaque");
+  if (!cartao._medidaBiblioteca) cartao._medidaBiblioteca = rel.principal;
+  const desenhar = () => {
+    const medida = cartao._medidaBiblioteca;
+    const formato = (rel.medidas.find(m => m.nome === medida) || {}).formato;
+    destaque.innerHTML = destaqueTexto(rel, linhas, medida, formato);
+    cartao.ordem = ordemPadrao(rel, medida);
+    cartao.desenharTabela();
+    if (area._limparBiblioteca) { try { area._limparBiblioteca(); } catch (e) {} area._limparBiblioteca = null; }
+    area.innerHTML = ""; area.style.display = "block";
+    if (!cfg.global()) {
+      area.innerHTML = `<p class="sem-mapa">O desenho ${esc(rel.grafico)} (${esc(rel.rotulo_biblioteca || "biblioteca")}) não está ativo neste painel; os números estão na tabela abaixo.</p>`;
+      tabela.style.display = "block";
+      return;
+    }
+    try {
+      cfg.desenhar(area, rel, linhas, medida, formato);
+      animarTransicaoGsap(area);
+    } catch (erro) {
+      area.innerHTML = `<p class="sem-mapa">Este desenho não aceitou estes dados (${esc(erro.message || erro)}). Os números estão na tabela abaixo.</p>`;
+      tabela.style.display = "block";
+    }
+  };
+  if (!jaRegistrado) {
+    const select = cartao.querySelector("select");
+    if (select) select.addEventListener("change", e => {
+      cartao._medidaBiblioteca = e.target.value; desenhar();
+    });
+    const botao = cartao.querySelector("button");
+    if (botao) botao.addEventListener("click", () => {
+      const mostrando = tabela.style.display === "block";
+      tabela.style.display = mostrando ? "none" : "block";
+      area.style.display = mostrando ? "block" : "none";
+      botao.textContent = mostrando ? "Ver tabela" : "Ver gráfico";
+      botao.setAttribute("aria-expanded", String(!mostrando));
+    });
+  }
+  desenhar();
+}
+function pontosGeo(rel, linhas, medida) {
+  const rotulos = rel.agrupar_por.filter(c => c !== "latitude" && c !== "longitude");
+  const pontos = linhas.filter(l => Number.isFinite(l.latitude) && Number.isFinite(l.longitude))
+    .map(l => ({ nome: rotulos.map(r => rotular(l[r])).join(" · ") || "Lugar",
+                 lat: l.latitude, lon: l.longitude, valor: l[medida] || 0, linha: l }));
+  const maximo = Math.max(...pontos.map(p => Math.abs(p.valor)), 0) || 1;
+  pontos.forEach(p => { p.raio = 6 + 20 * Math.sqrt(Math.abs(p.valor) / maximo); });
+  return pontos;
+}
+function desenharMapaRuas(area, rel, linhas, medida, formato) {
+  const pontos = pontosGeo(rel, linhas, medida);
+  if (!pontos.length) throw new Error("sem latitude/longitude válidas");
+  const mapa = new maplibregl.Map({
+    container: area,
+    style: { version: 8,
+      sources: { ruas: { type: "raster", tileSize: 256,
+        tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+        attribution: "© contribuidores do OpenStreetMap" } },
+      layers: [{ id: "ruas", type: "raster", source: "ruas" }] },
+    center: [pontos[0].lon, pontos[0].lat], zoom: 9,
+  });
+  area._limparBiblioteca = () => mapa.remove();
+  mapa.addControl(new maplibregl.NavigationControl(), "top-right");
+  const limites = new maplibregl.LngLatBounds();
+  pontos.forEach(p => limites.extend([p.lon, p.lat]));
+  mapa.fitBounds(limites, { padding: 48, maxZoom: 13, duration: 0 });
+  mapa.on("load", () => {
+    mapa.addSource("pontos", { type: "geojson", data: { type: "FeatureCollection",
+      features: pontos.map(p => ({ type: "Feature",
+        geometry: { type: "Point", coordinates: [p.lon, p.lat] },
+        properties: { nome: p.nome, valor: formatar(p.valor, formato), raio: p.raio } })) } });
+    mapa.addLayer({ id: "pontos", type: "circle", source: "pontos",
+      paint: { "circle-radius": ["get", "raio"], "circle-color": "#1F6FB2",
+               "circle-opacity": 0.75, "circle-stroke-color": "#FFFFFF",
+               "circle-stroke-width": 1.5 } });
+    mapa.on("click", "pontos", e => {
+      const f = e.features[0];
+      new maplibregl.Popup().setLngLat(f.geometry.coordinates)
+        .setHTML(`<b>${esc(f.properties.nome)}</b><br>${esc(rotuloMedida(rel, medida))}: ${esc(f.properties.valor)}`)
+        .addTo(mapa);
+    });
+    mapa.on("mouseenter", "pontos", () => { mapa.getCanvas().style.cursor = "pointer"; });
+    mapa.on("mouseleave", "pontos", () => { mapa.getCanvas().style.cursor = ""; });
+  });
+}
+function desenharMapaLeve(area, rel, linhas, medida, formato) {
+  const pontos = pontosGeo(rel, linhas, medida);
+  if (!pontos.length) throw new Error("sem latitude/longitude válidas");
+  const mapa = L.map(area, { scrollWheelZoom: false });
+  area._limparBiblioteca = () => mapa.remove();
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    { attribution: "© contribuidores do OpenStreetMap", maxZoom: 19 }).addTo(mapa);
+  pontos.forEach(p => {
+    L.circleMarker([p.lat, p.lon], { radius: p.raio, color: "#FFFFFF", weight: 1.5,
+      fillColor: "#1F6FB2", fillOpacity: 0.75 })
+      .bindPopup(`<b>${esc(p.nome)}</b><br>${esc(rotuloMedida(rel, medida))}: ${esc(formatar(p.valor, formato))}`)
+      .addTo(mapa);
+  });
+  mapa.fitBounds(L.latLngBounds(pontos.map(p => [p.lat, p.lon])).pad(0.15));
+}
+function rotuloSprite(THREE_, texto, escala = 1) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 256; canvas.height = 64;
+  const ctx = canvas.getContext("2d");
+  ctx.font = "600 26px sans-serif"; ctx.textAlign = "center";
+  ctx.fillStyle = "#1B2230";
+  ctx.fillText(String(texto).slice(0, 22), 128, 40);
+  const sprite = new THREE_.Sprite(new THREE_.SpriteMaterial({
+    map: new THREE_.CanvasTexture(canvas), transparent: true }));
+  sprite.scale.set(1.6 * escala, 0.4 * escala, 1);
+  return sprite;
+}
+function desenharCena3d(area, rel, linhas, medida, formato) {
+  const catsX = [...new Set(linhas.map(l => rotular(l[rel.x])))].slice(0, 14);
+  const catsZ = rel.serie ? [...new Set(linhas.map(l => rotular(l[rel.serie])))].slice(0, 8) : [""];
+  const valor = {};
+  linhas.forEach(l => {
+    const chave = `${rotular(l[rel.x])}|${rel.serie ? rotular(l[rel.serie]) : ""}`;
+    valor[chave] = (valor[chave] || 0) + (l[medida] || 0);
+  });
+  const maximo = Math.max(...Object.values(valor).map(v => Math.abs(v)), 0) || 1;
+  const largura = Math.max(area.clientWidth || 720, 320), altura = 340;
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(largura, altura);
+  area.appendChild(renderer.domElement);
+  const dica = document.createElement("div");
+  dica.className = "cena3d-dica"; dica.hidden = true;
+  area.appendChild(dica);
+  const cena = new THREE.Scene();
+  cena.background = new THREE.Color("#F7F9FC");
+  const camera = new THREE.PerspectiveCamera(45, largura / altura, 0.1, 200);
+  const distancia = Math.max(catsX.length, catsZ.length) * 0.95 + 5.2;
+  camera.position.set(distancia * 0.5, distancia * 0.62, distancia);
+  camera.lookAt(0, 1.6, 0);
+  cena.add(new THREE.AmbientLight(0xffffff, 0.85));
+  const luz = new THREE.DirectionalLight(0xffffff, 1.1);
+  luz.position.set(6, 12, 8); cena.add(luz);
+  const grupo = new THREE.Group();
+  grupo.position.set(-catsX.length / 2, 0, -catsZ.length / 2);
+  cena.add(grupo);
+  const grade = new THREE.GridHelper(Math.max(catsX.length, catsZ.length) + 2,
+    Math.max(catsX.length, catsZ.length) + 2, 0xB9C9DE, 0xD9E4F2);
+  grade.position.set(catsX.length / 2 - 0.5, 0, catsZ.length / 2 - 0.5);
+  grupo.add(grade);
+  const colunas = [];
+  catsX.forEach((cx, i) => catsZ.forEach((cz, j) => {
+    const v = valor[`${cx}|${cz}`];
+    if (v === undefined) return;
+    const h = 0.15 + 4.6 * Math.abs(v) / maximo;
+    const coluna = new THREE.Mesh(new THREE.BoxGeometry(0.78, h, 0.78),
+      new THREE.MeshLambertMaterial({ color: PALETA[i % PALETA.length] }));
+    coluna.position.set(i, h / 2, j);
+    coluna.userData = { cx, cz, v };
+    grupo.add(coluna); colunas.push(coluna);
+    const rotuloValor = rotuloSprite(THREE, formatar(v, formato, true), 0.8);
+    rotuloValor.position.set(i, h + 0.32, j);
+    grupo.add(rotuloValor);
+  }));
+  catsX.forEach((cx, i) => {
+    const r = rotuloSprite(THREE, cx);
+    r.position.set(i, 0.05, catsZ.length - 0.1);
+    grupo.add(r);
+  });
+  catsZ.forEach((cz, j) => {
+    if (!cz) return;
+    const r = rotuloSprite(THREE, cz);
+    r.position.set(-1.1, 0.05, j);
+    grupo.add(r);
+  });
+  let arrastando = false, ultimoX = 0, ultimoY = 0, quadro = 0;
+  const dom = renderer.domElement;
+  dom.style.touchAction = "pan-y";
+  dom.addEventListener("pointerdown", e => { arrastando = true; ultimoX = e.clientX; ultimoY = e.clientY; });
+  window.addEventListener("pointerup", () => { arrastando = false; });
+  dom.addEventListener("pointermove", e => {
+    if (!arrastando) return;
+    grupo.rotation.y += (e.clientX - ultimoX) * 0.008;
+    grupo.rotation.x = Math.max(-0.5, Math.min(0.5, grupo.rotation.x + (e.clientY - ultimoY) * 0.005));
+    ultimoX = e.clientX; ultimoY = e.clientY;
+  });
+  dom.addEventListener("click", e => {
+    const caixa = dom.getBoundingClientRect();
+    const mouse = new THREE.Vector2(((e.clientX - caixa.left) / caixa.width) * 2 - 1,
+      -((e.clientY - caixa.top) / caixa.height) * 2 + 1);
+    const achado = new THREE.Raycaster();
+    achado.setFromCamera(mouse, camera);
+    const golpe = achado.intersectObjects(colunas)[0];
+    if (!golpe) { dica.hidden = true; return; }
+    const d = golpe.object.userData;
+    dica.hidden = false;
+    dica.textContent = `${d.cx}${d.cz ? " · " + d.cz : ""}: ${formatar(d.v, formato)}`;
+    aplicarFiltroCruzado(rel.x, d.cx, rel.id);
+  });
+  const animar = () => { quadro = requestAnimationFrame(animar); renderer.render(cena, camera); };
+  animar();
+  area._limparBiblioteca = () => { cancelAnimationFrame(quadro); renderer.dispose(); };
+}
+function desenharEspecificacaoVega(area, rel, linhas, medida, formato) {
+  area.style.height = "auto";
+  const temporal = linhas.length && /^\d{4}-\d{2}/.test(String(linhas[0][rel.x]));
+  const especificacao = {
+    $schema: "https://vega.github.io/schema/vega-lite/v6.json",
+    description: rel.titulo,
+    data: { values: linhas },
+    mark: temporal ? { type: "line", point: true, tooltip: true }
+                   : { type: "bar", tooltip: true },
+    encoding: {
+      x: { field: rel.x, type: temporal ? "temporal" : "nominal",
+           sort: temporal ? undefined : "-y", title: rel.x.replaceAll("_", " ") },
+      y: { field: medida, type: "quantitative", title: rotuloMedida(rel, medida) },
+      color: rel.serie
+        ? { field: rel.serie, type: "nominal", title: rel.serie.replaceAll("_", " ") }
+        : { field: rel.x, type: "nominal", legend: null },
+    },
+    width: Math.max((area.clientWidth || 720) - 110, 300), height: 230,
+  };
+  area.innerHTML = `<div class="vega-area"></div>
+    <details class="especificacao-vega"><summary>Especificação Vega-Lite deste gráfico (a mesma gramática do Deneb no Power BI)</summary>
+    <pre>${esc(JSON.stringify(especificacao, null, 2))}</pre></details>`;
+  const vista = new vega.View(vega.parse(vegaLite.compile(especificacao).spec), {
+    renderer: "svg", container: area.querySelector(".vega-area"), hover: true });
+  vista.runAsync();
+  area._limparBiblioteca = () => vista.finalize();
+}
+function desenharExploracaoPlot(area, rel, linhas, medida, formato) {
+  const outra = rel.medidas.map(m => m.nome).find(n => n !== medida);
+  const largura = Math.max(area.clientWidth || 720, 320);
+  let figura;
+  if (outra) {
+    const formatoOutra = (rel.medidas.find(m => m.nome === outra) || {}).formato;
+    figura = Plot.plot({ width: largura, height: 320, grid: true, marginLeft: 78,
+      x: { label: rotuloMedida(rel, outra), tickFormat: v => formatar(v, formatoOutra, true) },
+      y: { label: rotuloMedida(rel, medida), tickFormat: v => formatar(v, formato, true) },
+      color: { legend: true, label: rel.x.replaceAll("_", " ") },
+      marks: [Plot.ruleY([0]), Plot.ruleX([0]),
+        Plot.dot(linhas.filter(l => l[medida] != null && l[outra] != null),
+          { x: outra, y: medida, fill: rel.x, r: 6, tip: true,
+            title: d => `${rotular(d[rel.x])}\n${rotuloMedida(rel, outra)}: ${formatar(d[outra], formatoOutra)}\n${rotuloMedida(rel, medida)}: ${formatar(d[medida], formato)}` })] });
+  } else {
+    figura = Plot.plot({ width: largura, height: 320, grid: true,
+      x: { label: rel.x.replaceAll("_", " ") }, y: { label: rotuloMedida(rel, medida) },
+      marks: [Plot.ruleY([0]),
+        Plot.barY(linhas, { x: rel.x, y: medida, fill: rel.x, tip: true,
+          title: d => `${rotular(d[rel.x])}: ${formatar(d[medida], formato)}` })] });
+  }
+  area.appendChild(figura);
+}
+function desenharAnimacaoGsap(area, rel, linhas, medida, formato) {
+  area.style.height = "auto";
+  if (!rel.serie) throw new Error("animação pede período × categoria (dois agrupamentos)");
+  const periodos = [...new Set(linhas.map(l => rotular(l[rel.x])))].sort();
+  const categorias = [...new Set(linhas.map(l => rotular(l[rel.serie])))];
+  if (periodos.length < 2) throw new Error("animação pede dois estados (períodos) comparáveis");
+  const valor = {};
+  linhas.forEach(l => { valor[`${rotular(l[rel.x])}|${rotular(l[rel.serie])}`] = l[medida] || 0; });
+  const maximo = Math.max(...Object.values(valor).map(v => Math.abs(v)), 0) || 1;
+  let indice = 0;
+  area.innerHTML = `<div class="animacao-gsap">
+    <div class="animacao-topo"><b class="animacao-periodo"></b>
+    <button type="button" class="animacao-botao"></button></div>
+    <div class="animacao-linhas"></div></div>`;
+  const caixa = area.querySelector(".animacao-linhas");
+  const titulo = area.querySelector(".animacao-periodo");
+  const botao = area.querySelector(".animacao-botao");
+  const montar = () => {
+    const periodo = periodos[indice];
+    titulo.textContent = `${rel.x.replaceAll("_", " ")}: ${rotuloTempo(periodo)}`;
+    botao.textContent = `Animar para ${rotuloTempo(periodos[(indice + 1) % periodos.length])}`;
+    const ordenadas = [...categorias].sort((a, b) =>
+      (valor[`${periodo}|${b}`] || 0) - (valor[`${periodo}|${a}`] || 0));
+    caixa.innerHTML = ordenadas.map(cat => {
+      const v = valor[`${periodo}|${cat}`] || 0;
+      const cor = PALETA[categorias.indexOf(cat) % PALETA.length];
+      return `<div class="linha-animacao" data-categoria="${esc(cat)}">
+        <span class="animacao-nome">${esc(cat)}</span>
+        <span class="trilho"><span class="barra-animacao" style="display:block;width:${Math.abs(v) / maximo * 100}%;background:${cor}"></span></span>
+        <span class="animacao-valor">${esc(formatar(v, formato))}</span></div>`;
+    }).join("");
+  };
+  montar();
+  botao.addEventListener("click", () => {
+    const estado = window.Flip && !movimentoReduzido()
+      ? Flip.getState(caixa.querySelectorAll(".linha-animacao")) : null;
+    indice = (indice + 1) % periodos.length;
+    montar();
+    if (estado) {
+      gsap.registerPlugin(Flip);
+      Flip.from(estado, { duration: 0.8, ease: "power2.inOut", absolute: true,
+        targets: caixa.querySelectorAll(".linha-animacao") });
+      gsap.fromTo(caixa.querySelectorAll(".barra-animacao"),
+        { scaleX: 0.4, transformOrigin: "left center" },
+        { scaleX: 1, duration: 0.8, ease: "power2.inOut" });
+    }
+  });
+}
+
 
 // RÉGUA DAS ZONAS: uma barra de -100 a 100 com as zonas coloridas e, em cima dela,
 // o resultado geral e o de cada item do 1º gráfico de barras desse indicador (ex.: cada marca).
@@ -1366,6 +1781,9 @@ function criarCartaoFluxo(fluxo) {
         <button type="button" aria-expanded="false" aria-controls="tabela-fluxo">Ver tabela</button>
       </div>
     </div>
+    ${seloBibliotecaHTML({ biblioteca: "d3", rotulo_biblioteca: "D3.js (+ d3-sankey)",
+      motivo_biblioteca: "fluxo da esteira sob medida, com vista em rede de física",
+      legenda: "Largura da faixa = quantidade de linhas; cor = papel da tabela na esteira (legenda abaixo do desenho)." })}
     <div class="grafico-fluxo"></div>
     <div class="legenda-fluxo">${LEGENDA_FLUXO.map(([papel, texto]) =>
       `<span style="--cor:${CORES_FLUXO[papel]}">${texto}</span>`).join("")}</div>
@@ -1395,10 +1813,8 @@ function criarCartaoFluxo(fluxo) {
     vista = b.dataset.vista;
     cartao.querySelectorAll("[data-vista]").forEach(x =>
       x.setAttribute("aria-pressed", String(x.dataset.vista === vista)));
-    // transição simples de entrada ao trocar de vista
-    area.style.opacity = "0";
     desenharVista();
-    requestAnimationFrame(() => { area.style.transition = "opacity .3s"; area.style.opacity = "1"; });
+    animarTransicaoGsap(area);  // GSAP quando ativo; sem ele, troca instantânea
   }));
   // redesenha quando o cartão muda de largura (mesma lição dos gráficos do ECharts)
   let ultimaLargura = 0;
@@ -1728,6 +2144,7 @@ function criarCartaoMapa(mapa, dados) {
         <button type="button" data-acao="tabela" aria-expanded="false" aria-controls="tabela-mapa">Ver tabela</button>
       </div>
     </div>
+    ${seloBibliotecaHTML(camadas[0])}
     <div class="area-mapa" role="img" aria-label="Mapa: ${esc(titulo)}. ${esc(destaqueMapa(camadas).replace(/<[^>]*>/g, ""))} Valores por lugar no botão Ver tabela."></div>
     <div class="legenda-mapa">
       ${camadas.map(c => `<button type="button" class="chip" aria-pressed="true" data-camada="${esc(c.id)}">
@@ -1982,15 +2399,50 @@ async function iniciar() {
     document.getElementById("kpis").innerHTML = manifesto.kpis.map(k => {
       const z = usaZona(k.nome) ? zonaDe(k.valor) : null;
       const selo = z ? `<span class="zona" style="background:${corSegura(z.cor)};color:${corTextoSobre(z.cor)}">${esc(z.rotulo)}</span>` : "";
-      return `<div class="kpi"><span>${esc(k.titulo)}</span><strong>${formatar(k.valor, k.formato)}</strong>${selo}</div>`;
+      return `<div class="kpi"><span>${esc(k.titulo)}</span><strong title="${esc(formatar(k.valor, k.formato))}">${formatar(k.valor, k.formato)}</strong>${selo}</div>`;
     }).join("");
+
+    // Alertas de negócio: regra declarada × métrica publicada. Alerta
+    // declarado nunca some do painel — disparado, não disparado e não
+    // avaliado aparecem com selo e legenda do que cada selo significa.
+    const alertasNegocio = manifesto.alertas_negocio || [];
+    if (alertasNegocio.length) {
+      const secaoAlertas = document.getElementById("alertas-negocio");
+      const itensAlertas = alertasNegocio.map(a => {
+        const avaliado = a.valor !== null && a.valor !== undefined
+          && a.limite !== null && a.limite !== undefined;
+        const classe = !avaliado ? "nao-avaliado"
+          : a.disparado ? "disparado" : "nao-disparado";
+        const selo = !avaliado ? "⚠ não avaliado"
+          : a.disparado ? `⚠ disparado${a.severidade ? " · " + esc(a.severidade) : ""}`
+          : "✓ não disparado";
+        const detalhe = avaliado
+          ? `${esc(a.rotulo || a.metrica || a.alerta)} = <b>${formatar(a.valor, a.formato)}</b> ` +
+            `(regra: ${esc(a.operador || ">")} ${formatar(a.limite, a.formato)})` +
+            (a.disparado && a.resumo_cartao ? ` — ${esc(a.resumo_cartao)}` : "")
+          : esc(a.motivo || "regra incompleta: alerta não avaliado, sem chute");
+        return `<div class="alerta-item ${classe}"><span class="selo-alerta">${selo}</span>` +
+          `<b>${esc(a.titulo || a.alerta)}</b><span class="detalhe-alerta">${detalhe}</span></div>`;
+      }).join("");
+      secaoAlertas.innerHTML =
+        `<h2>Alertas de negócio</h2>` +
+        `<p class="legenda-alertas">Cada alerta compara uma métrica publicada com a regra ` +
+        `declarada no projeto. Selo vermelho = regra disparada (valor cruzou o limite); ` +
+        `selo verde = regra avaliada e não disparada; selo âmbar = não avaliado ` +
+        `(métrica sem valor publicado ou regra incompleta — sem chute).</p>` +
+        itensAlertas;
+      secaoAlertas.hidden = false;
+    }
 
     const viz = (manifesto.visualizacao_web || {}).bibliotecas || {};
     const itensViz = Object.values(viz).map(b => b.ativa
       ? `<li><b>${esc(b.rotulo)}</b> ativo: ${esc(b.uso)}. Fonte: ${esc(b.fonte)}; ${esc(b.fallback)}.</li>`
       : `<li><b>${esc(b.rotulo)}</b> fora deste painel: ${esc(b.motivo_ausencia)}.</li>`).join("");
+    const vizObj = manifesto.visualizacao_web || {};
     if (itensViz) document.getElementById("viz-web").innerHTML =
-      `<h2>Visualização web deste projeto</h2><ul>${itensViz}</ul>`;
+      `<h2>Visualização web deste projeto — ${esc(vizObj.total_bibliotecas || Object.keys(viz).length)} bibliotecas no inventário</h2>` +
+      (vizObj.contagem_declarada ? `<p>${esc(vizObj.contagem_declarada)}</p>` : "") +
+      `<ul>${itensViz}</ul>`;
     // 1º: busca todos os dados ao mesmo tempo (mais rápido que um por um)
     const dados = EMB ? manifesto.relatorios.map(r => EMB.relatorios[r.id] || {linhas: []})
       : await Promise.all(manifesto.relatorios.map(r => fetch(r.arquivo).then(x => x.json())));
@@ -2017,18 +2469,22 @@ async function iniciar() {
     });
     // 3º: só então desenha os gráficos, no próximo quadro de tela
     const vizEcharts = ((manifesto.visualizacao_web || {}).bibliotecas || {}).echarts || {};
-    if (!window.echarts && manifesto.relatorios.some(r => r.grafico !== "tabela")) {
+    const GRAFICOS_ECHARTS = ["linha", "barras", "heatmap", "empilhado", "sankey", "calendario", "treemap"];
+    if (!window.echarts && manifesto.relatorios.some(r => GRAFICOS_ECHARTS.includes(r.grafico))) {
       const aviso = document.createElement("div");
       aviso.className = "aviso";
       aviso.innerHTML = vizEcharts.ativa
         ? "<b>Biblioteca de gráficos não carregou</b> (vendorizada em vendor/; confira se a pasta acompanhou o painel), mas os números estão todos aqui: use o botão <b>Tabela</b> de cada cartão."
         : "<b>Gráficos desligados neste projeto</b> (visualizacao_web no YAML): os números estão todos aqui, na tabela de cada cartão.";
       document.querySelector("main").prepend(aviso);
-      document.querySelectorAll(".tabela-wrap").forEach(t => t.style.display = "block");
-      // sem gráficos, o botão "Ver tabela" não tem o que alternar:
-      // desativa com rótulo honesto em vez de botão morto
-      document.querySelectorAll(".cartao button:not([data-acao])").forEach(b => {
-        if (b.textContent === "Ver tabela") {
+      // só os cartões ECharts abrem a tabela; MapLibre/Three/Vega/
+      // Plot/GSAP/Leaflet/D3 continuam desenhando os deles
+      manifesto.relatorios.forEach((rel, i) => {
+        if (!GRAFICOS_ECHARTS.includes(rel.grafico)) return;
+        const t = cartoes[i].querySelector(".tabela-wrap");
+        if (t) t.style.display = "block";
+        const b = cartoes[i].querySelector("button");
+        if (b && b.textContent === "Ver tabela") {
           b.textContent = vizEcharts.ativa ? "Tabela aberta (biblioteca não carregou)" : "Tabela aberta (gráficos desligados)";
           b.disabled = true;
         }

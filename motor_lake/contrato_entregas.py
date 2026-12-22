@@ -217,6 +217,68 @@ def conferir_inventario(registro: dict) -> list[str]:
     return problemas
 
 
+def detectar_ml_geo(projeto: dict | None, tabelas: dict | None = None):
+    """(ml_declarado, geo_real) lidos do projeto e das tabelas publicadas.
+
+    O inventário não pode dizer "projeto não declara ML" / "sem
+    latitude/longitude" quando o YAML declara ``ml.serie`` e o mapa
+    deck.gl está ativo (achado frente B): a detecção lê a declaração e
+    o dado, nunca assume ausência.
+    """
+    projeto = projeto or {}
+    ml = projeto.get("ml")
+    ml_declarado = bool(ml) and (
+        not isinstance(ml, dict)
+        or any(ml.get(chave) for chave in
+               ("serie", "classificacao", "alvo", "segmentacao",
+                "anomalias", "texto", "monitoramento")))
+    geo_real = False
+    for rel in (projeto.get("relatorios") or {}).values():
+        if not isinstance(rel, dict):
+            continue
+        agrupar = rel.get("agrupar_por") or []
+        if isinstance(agrupar, str):
+            agrupar = [agrupar]
+        nomes = {str(g).rsplit(".", 1)[-1].casefold() for g in agrupar}
+        if {"latitude", "longitude"} <= nomes \
+                or str(rel.get("grafico") or "").casefold() == "mapa":
+            geo_real = True
+            break
+    if not geo_real:
+        for tabela in (projeto.get("tabelas") or {}).values():
+            colunas = {str(c).casefold()
+                       for c in ((tabela or {}).get("colunas") or {})}
+            if {"latitude", "longitude"} <= colunas:
+                geo_real = True
+                break
+    if not geo_real:
+        for df in (tabelas or {}).values():
+            colunas = {str(c).casefold()
+                       for c in getattr(df, "columns", [])}
+            if {"latitude", "longitude"} <= colunas:
+                # coordenada de verdade, não coluna mascarada/vazia
+                try:
+                    lat = pd.to_numeric(df["latitude"], errors="coerce")
+                    lon = pd.to_numeric(df["longitude"], errors="coerce")
+                    geo_real = bool((lat.between(-90, 90)
+                                     & lon.between(-180, 180)).any())
+                except Exception:  # noqa: BLE001 - sem prova, não afirma
+                    geo_real = False
+                if geo_real:
+                    break
+    return ml_declarado, geo_real
+
+
+def registro_do_projeto(esteira: str, projeto: dict | None, *,
+                        tabelas: dict | None = None,
+                        relatorios_declarados: bool = False) -> dict:
+    """Registro do inventário já informado do projeto (ML/geo detectados)."""
+    ml_declarado, geo_real = detectar_ml_geo(projeto, tabelas)
+    return registro_para_esteira(
+        esteira, relatorios_declarados=relatorios_declarados,
+        ml_declarado=ml_declarado, geo_real=geo_real)
+
+
 def registro_para_esteira(esteira: str, *, relatorios_declarados: bool = False,
                           ml_declarado: bool = False,
                           geo_real: bool = False) -> dict:
@@ -242,6 +304,10 @@ def registro_para_esteira(esteira: str, *, relatorios_declarados: bool = False,
             registro[item_id] = {"estado": "entra",
                 "evidencia": "conjunto 7 base + 1 condicional conferido "
                 "por conferir_conjunto nesta execução"}
+        elif item_id in (43,) and geo_real:
+            registro[item_id] = {"estado": "entra",
+                "evidencia": "latitude/longitude reais detectadas no "
+                "projeto/tabelas: mapa deck.gl ativo no painel"}
         elif item_id in (43,) and not geo_real:
             registro[item_id] = {"estado": "nao_se_aplica",
                 "motivo": "sem latitude/longitude reais: deck.gl ausente "
@@ -250,6 +316,12 @@ def registro_para_esteira(esteira: str, *, relatorios_declarados: bool = False,
             registro[item_id] = {"estado": "bloqueado",
                 "motivo": "biblioteca provada em vitrine/PRUMO, ainda "
                 "fora do painel deste motor (rebaixamento honesto)"}
+        elif item_id in (52, 53) and ml_declarado:
+            registro[item_id] = {"estado": "entra",
+                "evidencia": "ML declarado no projeto (ml.* no YAML) e "
+                "publicado com baseline/backtest" if item_id == 52 else
+                "ML declarado no projeto: real ao lado do preditivo "
+                "com faixa de incerteza no relatório"}
         elif item_id in (52, 53) and not ml_declarado:
             registro[item_id] = {"estado": "nao_se_aplica",
                 "motivo": "projeto não declara alvo de ML"}

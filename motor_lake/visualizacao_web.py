@@ -1,16 +1,35 @@
-"""Visualização web opcional por projeto: ECharts, D3 e deck.gl.
+"""Visualização web opcional por projeto: as 9 bibliotecas JavaScript.
 
-Decisão de arquitetura (2026-12-19, aprovada pelo Gustavo): as três
-bibliotecas são uma camada OPCIONAL do painel web, escolhida pelo tipo
-de dado de cada projeto — nunca forçadas em todo projeto e nunca
-substituindo Excel, Power BI ou DAX.
+Decisão de arquitetura (2026-12-19, ampliada em 2026-12-22 a pedido do
+Gustavo — "cadê em nosso painel nossas bibliotecas"): são NOVE
+bibliotecas visuais no inventário, contadas sem esconder nenhuma —
+ECharts, D3, deck.gl, MapLibre GL, Three.js, Vega-Lite, GSAP, Leaflet
+e Observable Plot. Vega-Lite conta como uma das nove e é a ponte com o
+Power BI (a mesma especificação declarativa roda no visual Deneb).
+Todas são camada OPCIONAL do painel web, escolhida pela forma do dado
+de cada análise — nunca forçadas em todo projeto e nunca substituindo
+Excel, Power BI ou DAX. Cada cartão declara selo da biblioteca, motivo
+da escolha e legenda de cor/forma acima do gráfico.
 
-- Apache ECharts: gráfico pronto (linha, barra, heatmap, empilhado)
-  quando há relatório com série/categoria para desenhar.
-- D3.js (+ d3-sankey): visual customizado que não existe pronto —
-  aqui, o fluxo Sankey "da origem ao gold" da esteira.
-- deck.gl: mapa em WebGL só quando há latitude/longitude de verdade
-  (relatório ``grafico: mapa`` ou agrupamento com latitude+longitude).
+- Apache ECharts: gráfico pronto (linha, barra, heatmap, empilhado,
+  Sankey, calendário, treemap) para série/categoria.
+- D3.js (+ d3-sankey): visual customizado (fluxo da esteira, chord,
+  coordenadas paralelas, árvore, rede).
+- deck.gl: mapa em WebGL (bolha/hexágono/heatmap/colunas/trips) só com
+  latitude/longitude de verdade.
+- MapLibre GL (``grafico: mapa_ruas``): mapa de ruas vetorial com
+  inclinação, para ler endereço/bairro com ponto geo real.
+- Leaflet (``grafico: mapa_leve``): mapa raster leve, poucos pontos,
+  aparelho fraco — o nicho dele, sem fingir que é o mais forte.
+- Three.js (``grafico: cena3d``): cena 3D de colunas clicável quando a
+  leitura pede altura/profundidade (categoria × categoria × valor).
+- Vega-Lite (``grafico: especificacao``/``vega``): especificação
+  declarativa reproduzível, a mesma gramática do Deneb no Power BI.
+- Observable Plot (``grafico: exploracao``): exploração rápida de
+  dispersão (medida × medida, cor por categoria).
+- GSAP (+ Flip): camada de ANIMAÇÃO de transição entre estados
+  (``grafico: animacao``/``mudanca`` e troca de medida/vista) — nunca
+  gráfico sozinho.
 
 Sem dado aplicável, a biblioteca NÃO carrega e a ausência fica
 declarada com motivo no manifesto e no próprio painel — nada de mapa
@@ -52,7 +71,62 @@ BIBLIOTECAS = {
         "versao": "9.2.11", "licenca": "MIT",
         "fallback": "sem a biblioteca, o mapa abre na tabela de valores por lugar",
     },
+    "maplibre": {
+        "rotulo": "MapLibre GL",
+        "uso": "mapa de ruas vetorial com inclinação (grafico: mapa_ruas), para ler bairro/endereço com ponto real",
+        "scripts": ["vendor/maplibre-gl.js"],
+        "estilos": ["vendor/maplibre-gl.css"],
+        "versao": "4.7.1", "licenca": "BSD-3-Clause",
+        "fallback": "sem a biblioteca, o mapa de ruas abre na tabela de valores por lugar",
+    },
+    "three": {
+        "rotulo": "Three.js",
+        "uso": "cena 3D de colunas clicável (grafico: cena3d): altura = valor, profundidade = segunda categoria",
+        "scripts": ["vendor/three.min.js"],
+        "versao": "r160", "licenca": "MIT",
+        "fallback": "sem a biblioteca, a cena 3D abre na tabela de valores",
+    },
+    "vega_lite": {
+        "rotulo": "Vega-Lite (ponte Power BI/Deneb)",
+        "uso": "especificação declarativa reproduzível (grafico: especificacao/vega), a mesma gramática do Deneb no Power BI",
+        "scripts": ["vendor/vega.min.js", "vendor/vega-lite.min.js"],
+        "versao": "Vega 6.4.3 + Vega-Lite 6.5.0", "licenca": "BSD-3-Clause",
+        "fallback": "sem a biblioteca, a especificação abre na tabela de valores",
+    },
+    "gsap": {
+        "rotulo": "GSAP (+ Flip)",
+        "uso": "animação de transição entre estados (grafico: animacao/mudanca, troca de medida/vista) — camada de movimento, não gráfico sozinho",
+        "scripts": ["vendor/gsap.min.js", "vendor/Flip.min.js"],
+        "versao": "3.15.1", "licenca": "GSAP Standard License (GreenSock, não é OSI)",
+        "fallback": "sem a biblioteca, a mudança de estado é instantânea e os números ficam na tabela",
+    },
+    "leaflet": {
+        "rotulo": "Leaflet",
+        "uso": "mapa raster leve para poucos pontos e aparelho fraco (grafico: mapa_leve)",
+        "scripts": ["vendor/leaflet.js"],
+        "estilos": ["vendor/leaflet.css"],
+        "versao": "1.9.4", "licenca": "BSD-2-Clause",
+        "fallback": "sem a biblioteca, o mapa leve abre na tabela de valores por lugar",
+    },
+    "observable_plot": {
+        "rotulo": "Observable Plot",
+        "uso": "exploração rápida de dispersão medida × medida com cor por categoria (grafico: exploracao); depende do D3, que entra junto só neste cartão",
+        "scripts": ["vendor/d3.min.js", "vendor/plot.umd.min.js"],
+        "versao": "0.6.19", "licenca": "ISC",
+        "fallback": "sem a biblioteca, a exploração abre na tabela de valores",
+    },
 }
+
+# Contagem declarada, sem esconder: 9 bibliotecas visuais no inventário.
+# Vega-Lite é uma das nove E a ponte com o Power BI (Deneb) — não é
+# "8 + 1 escondida": o manifesto e o rodapé do painel dizem as 9.
+TOTAL_BIBLIOTECAS = 9
+CONTAGEM_DECLARADA = (
+    "9 bibliotecas JavaScript visuais no inventário do painel: Apache "
+    "ECharts, D3.js, deck.gl, MapLibre GL, Three.js, Vega-Lite, GSAP, "
+    "Leaflet e Observable Plot. Vega-Lite conta como uma das nove e é "
+    "a ponte com o Power BI (Deneb). Só carrega a que este projeto usa; "
+    "a ausência de cada uma fica declarada com motivo.")
 
 
 # Limiares dos recursos elevados (2026-12-20): recurso só entra onde o
@@ -73,6 +147,10 @@ BIBLIOTECA_POR_GRAFICO = {
     "treemap": "echarts", "chord": "d3", "paralelas": "d3",
     "arvore": "d3", "mapa": "deck_gl", "trips": "deck_gl",
     "heatmap_geo": "deck_gl", "colunas3d": "deck_gl",
+    "mapa_ruas": "maplibre", "mapa_leve": "leaflet",
+    "cena3d": "three", "especificacao": "vega_lite",
+    "vega": "vega_lite", "exploracao": "observable_plot",
+    "animacao": "gsap", "mudanca": "gsap",
 }
 
 # visual avançado -> (biblioteca, o que o dado precisa ter)
@@ -88,7 +166,84 @@ VISUAIS_AVANCADOS = {
     "heatmap_geo": ("deck_gl", "muitos pontos com latitude/longitude"),
     "colunas3d": ("deck_gl", "valor agregado por lugar com coordenada"),
     "hexagono": ("deck_gl", "geo com 300+ lugares"),
+    "mapa_ruas": ("maplibre", "ponto com latitude/longitude para ler rua/bairro"),
+    "mapa_leve": ("leaflet", "poucos pontos com latitude/longitude (mapa leve)"),
+    "cena3d": ("three", "categoria × categoria × valor para ler em altura/profundidade"),
+    "especificacao": ("vega_lite", "categoria/tempo × valor com especificação declarativa reproduzível"),
+    "exploracao": ("observable_plot", "duas medidas numéricas comparáveis item a item"),
+    "animacao": ("gsap", "dois estados comparáveis (período × categoria) para animar a mudança"),
 }
+
+
+# Selo do cartão: biblioteca + motivo da escolha (forma do dado) +
+# legenda de cor/forma/tamanho, sempre dentro do cartão acima do
+# gráfico. {medida} e {serie} são preenchidos com o rótulo real.
+MOTIVO_POR_GRAFICO = {
+    "linha": "série no tempo pede linha com zoom e meta declarada",
+    "barras": "comparação de categorias pede ranking em barras",
+    "heatmap": "duas categorias cruzadas pedem matriz de calor",
+    "empilhado": "composição percentual por categoria pede barras empilhadas",
+    "sankey": "fluxo origem→destino sem ciclo pede faixas proporcionais",
+    "calendario": "dado dia a dia pede calendário de calor",
+    "treemap": "hierarquia com valor pede retângulos proporcionais",
+    "chord": "migração origem→destino com ida e volta pede cordas",
+    "paralelas": "itens em 4+ dimensões numéricas pedem coordenadas paralelas",
+    "arvore": "hierarquia navegável pede árvore com soma dos filhos",
+    "mapa": "latitude/longitude com volume pede mapa WebGL",
+    "trips": "trajetória com horário pede mapa animado no tempo",
+    "heatmap_geo": "muitos pontos geo pedem concentração, não bolha",
+    "colunas3d": "poucos lugares agregados pedem coluna 3D no mapa",
+    "mapa_ruas": "ponto geo para ler rua/bairro pede mapa de ruas vetorial com inclinação",
+    "mapa_leve": "poucos pontos geo em aparelho fraco pedem mapa raster leve",
+    "cena3d": "categoria × categoria × valor pede cena 3D clicável (altura e profundidade)",
+    "especificacao": "especificação declarativa reproduzível, a mesma que roda no Deneb do Power BI",
+    "vega": "especificação declarativa reproduzível, a mesma que roda no Deneb do Power BI",
+    "exploracao": "duas medidas item a item pedem dispersão de exploração rápida",
+    "animacao": "dois estados comparáveis pedem animação da mudança (ranking que se move)",
+    "mudanca": "dois estados comparáveis pedem animação da mudança (ranking que se move)",
+    "tabela": "leitura de conferência pede tabela, sem biblioteca de gráfico",
+}
+LEGENDA_POR_GRAFICO = {
+    "linha": "Cor = cada série ({serie}); altura da linha = {medida} no período; linha tracejada = meta declarada, quando existe.",
+    "barras": "Comprimento da barra = {medida}; azul = acima da média, laranja = abaixo da média (ou cor declarada da categoria); maior em cima.",
+    "heatmap": "Cor da célula = {medida} (claro = menor, escuro = maior; extremos na escala ao lado); linha × coluna = as duas categorias.",
+    "empilhado": "Cor = parte da composição ({serie}); comprimento de cada pedaço = participação em {medida}; cada barra soma 100%.",
+    "sankey": "Largura da faixa = {medida} que flui da origem ao destino; cor = etapa de origem.",
+    "calendario": "Cor do dia = {medida} (claro = menor, escuro = maior; extremos na escala); dia vazio = sem dado, nunca zero fingido.",
+    "treemap": "Área do retângulo = {medida}; cor = grupo maior; nome e valor escritos em cada retângulo.",
+    "chord": "Espessura da corda = {medida} da origem ao destino; cor = categoria de origem; arco = total da categoria.",
+    "paralelas": "Cada linha = um item ligando suas dimensões; cor = item; altura em cada eixo = valor daquela dimensão.",
+    "arvore": "Posição = hierarquia (pai → filhos); número ao lado do nome = soma de {medida} daquele ramo.",
+    "mapa": "Área da bolha/anel = parte do lugar no total de {medida}; cor = camada; posição = latitude/longitude reais.",
+    "trips": "Linha em movimento = trajetória no tempo; cor = camada; arco = origem→destino.",
+    "heatmap_geo": "Cor do fundo = concentração de {medida} (claro = pouca, escuro = muita); posição = latitude/longitude reais.",
+    "colunas3d": "Altura da coluna = {medida} do lugar; cor = camada; posição = latitude/longitude reais.",
+    "mapa_ruas": "Círculo no mapa de ruas: tamanho = {medida} do lugar, cor única azul, posição = latitude/longitude reais; clique no círculo para ver nome e valor.",
+    "mapa_leve": "Círculo no mapa leve: tamanho = {medida} do lugar, cor única azul, posição = latitude/longitude reais; clique no círculo para ver nome e valor.",
+    "cena3d": "Coluna 3D: altura = {medida}, cor = primeira categoria, profundidade (fileira) = segunda categoria; arraste para girar, clique numa coluna para filtrar.",
+    "especificacao": "Comprimento da barra = {medida}; cor = categoria; a especificação Vega-Lite completa fica aberta abaixo do gráfico.",
+    "vega": "Comprimento da barra = {medida}; cor = categoria; a especificação Vega-Lite completa fica aberta abaixo do gráfico.",
+    "exploracao": "Cada ponto = um item; posição horizontal/vertical = as duas medidas; cor = categoria; passe o mouse para ver os valores.",
+    "animacao": "Comprimento da barra = {medida} no período mostrado; cor = categoria; o movimento entre períodos é a mudança de valor e de posição no ranking.",
+    "mudanca": "Comprimento da barra = {medida} no período mostrado; cor = categoria; o movimento entre períodos é a mudança de valor e de posição no ranking.",
+    "tabela": "Sem cor nem forma: número publicado por linha, maior em cima.",
+}
+
+
+def selo_cartao(grafico, medida_rotulo="valor", serie_rotulo=None):
+    """Selo da biblioteca + motivo + legenda cor/forma do cartão."""
+    nome = BIBLIOTECA_POR_GRAFICO.get(grafico)
+    legenda = LEGENDA_POR_GRAFICO.get(
+        grafico, "Cor e forma declaradas no próprio gráfico; números na tabela.")
+    legenda = legenda.replace("{medida}", str(medida_rotulo or "valor"))                      .replace("{serie}", str(serie_rotulo or "categoria"))
+    return {
+        "biblioteca": nome,
+        "rotulo_biblioteca": (BIBLIOTECAS[nome]["rotulo"] if nome
+                              else "Tabela (sem biblioteca)"),
+        "motivo_biblioteca": MOTIVO_POR_GRAFICO.get(
+            grafico, "forma do dado deste relatório"),
+        "legenda": legenda,
+    }
 
 
 def _num(v):
@@ -134,6 +289,11 @@ def detectar_visuais(agrupar_por, linhas, medidas):
         len(d) == 10 and d[4] == "-" for d in dias if d != "None")
     hierarquia = len([c for c in por
                       if c not in ("latitude", "longitude")]) >= 2
+    categorias = [c for c in por if c not in ("latitude", "longitude")]
+    distintos = {c: {str(l.get(c)) for l in linhas} for c in categorias}
+    dois_estados = (len(categorias) >= 2
+                    and len(distintos[categorias[0]]) >= 2
+                    and len(distintos[categorias[1]]) >= 2)
     aplicavel = {
         "sankey": tem_origem_destino and not ciclo,
         "calendario": dia_a_dia,
@@ -146,6 +306,13 @@ def detectar_visuais(agrupar_por, linhas, medidas):
         "heatmap_geo": geo and pontos_geo >= LIMIAR_HEATMAP_GEO_PONTOS,
         "colunas3d": geo and 0 < pontos_geo <= LIMIAR_COLUNAS3D_LUGARES,
         "hexagono": geo and pontos_geo >= LIMIAR_HEXAGONO_PONTOS,
+        "mapa_ruas": geo,
+        "mapa_leve": geo and pontos_geo <= 1000,
+        "cena3d": bool(categorias and not geo and not tem_origem_destino
+                       and 2 <= len(linhas) <= 120),
+        "especificacao": bool(linhas and nomes_medidas and categorias),
+        "exploracao": len(nomes_medidas) >= 2 and len(linhas) >= 3,
+        "animacao": dois_estados,
     }
     return {
         nome: {"biblioteca": bib, "aplicavel": bool(aplicavel[nome]),
@@ -185,7 +352,7 @@ def recursos_deckgl(pontos_geo, *, grafico=None, tem_tempo=False):
 
 
 def configuracao_visualizacao(projeto: dict | None) -> dict:
-    """Lê ``visualizacao_web`` do projeto; padrão: as três habilitadas.
+    """Lê ``visualizacao_web`` do projeto; padrão: as nove habilitadas.
 
     Valor não-booleano é erro de configuração nomeado (a validação de
     config também reprova); aqui, qualquer coisa que não seja ``False``
@@ -227,11 +394,16 @@ def decidir_visualizacao(projeto: dict | None, *, relatorios, camadas_mapa,
     graficos = {(r.get("grafico") or "barras") for r in (relatorios or [])}
     libs_dos_relatorios = {BIBLIOTECA_POR_GRAFICO[g] for g in graficos
                            if g in BIBLIOTECA_POR_GRAFICO}
-    aplicavel = {
-        "echarts": "echarts" in libs_dos_relatorios,
-        "d3": bool(fluxo) or "d3" in libs_dos_relatorios,
-        "deck_gl": bool(camadas_mapa) or "deck_gl" in libs_dos_relatorios,
-    }
+    # GSAP é camada de animação: entra quando há transição de estado
+    # de verdade (fluxo com troca de vista, seletor de medida com 2+
+    # medidas, ou gráfico animacao/mudanca) — nunca sozinho.
+    transicao_estado = bool(fluxo) or any(
+        len(r.get("medidas") or []) >= 2 for r in (relatorios or [])) or any(
+        len(c.get("medidas") or []) >= 2 for c in (camadas_mapa or []))
+    aplicavel = {nome: nome in libs_dos_relatorios for nome in BIBLIOTECAS}
+    aplicavel["d3"] = bool(fluxo) or aplicavel["d3"]
+    aplicavel["deck_gl"] = bool(camadas_mapa) or aplicavel["deck_gl"]
+    aplicavel["gsap"] = aplicavel["gsap"] or transicao_estado
     motivos_ausencia = {
         "echarts": "nenhum relatório com gráfico ECharts neste projeto "
                    "(só KPI/tabela ou visual de outra biblioteca)",
@@ -239,6 +411,19 @@ def decidir_visualizacao(projeto: dict | None, *, relatorios, camadas_mapa,
               "visual sob medida não se aplica",
         "deck_gl": "sem latitude/longitude neste projeto: "
                    "mapa não se aplica e não é inventado",
+        "maplibre": "nenhum relatório mapa_ruas com latitude/longitude "
+                    "neste projeto: mapa de ruas não se aplica",
+        "three": "nenhum relatório cena3d neste projeto: cena 3D não se "
+                 "aplica a esta forma de dado",
+        "vega_lite": "nenhum relatório especificacao/vega neste projeto: "
+                     "a ponte declarativa com o Deneb não foi pedida",
+        "gsap": "sem transição de estado neste painel (sem fluxo, sem "
+                "seletor de medida e sem gráfico animacao/mudanca): "
+                "animação não entra sozinha",
+        "leaflet": "nenhum relatório mapa_leve com latitude/longitude "
+                   "neste projeto: mapa leve não se aplica",
+        "observable_plot": "nenhum relatório exploracao (medida × medida) "
+                           "neste projeto: exploração não se aplica",
     }
     bibliotecas = {}
     for nome, info in BIBLIOTECAS.items():
@@ -252,6 +437,8 @@ def decidir_visualizacao(projeto: dict | None, *, relatorios, camadas_mapa,
         bibliotecas[nome] = {
             "rotulo": info["rotulo"],
             "uso": info["uso"],
+            "versao": info["versao"],
+            "licenca": info["licenca"],
             "habilitada": hab,
             "aplicavel": apl,
             "ativa": bool(hab and apl),
@@ -259,7 +446,9 @@ def decidir_visualizacao(projeto: dict | None, *, relatorios, camadas_mapa,
             "fonte": f"vendorizada no painel (vendor/, versão {info['versao']}, licença {info['licenca']}) — desenha sem internet",
             "fallback": info["fallback"],
         }
-    return {"bibliotecas": bibliotecas}
+    return {"total_bibliotecas": TOTAL_BIBLIOTECAS,
+            "contagem_declarada": CONTAGEM_DECLARADA,
+            "bibliotecas": bibliotecas}
 
 
 def conferir_visualizacao(manifesto: dict, html_painel: str) -> list:
@@ -274,23 +463,38 @@ def conferir_visualizacao(manifesto: dict, html_painel: str) -> list:
     if not isinstance(viz, dict) or not isinstance(viz.get("bibliotecas"), dict):
         return ["painel web: manifesto sem a decisão de visualização web "
                 "(visualizacao_web) — ausência não declarada"]
+    if viz.get("total_bibliotecas") not in (None, TOTAL_BIBLIOTECAS):
+        problemas.append(
+            f"painel web: contagem de bibliotecas declarada "
+            f"({viz.get('total_bibliotecas')}) diverge do inventário "
+            f"({TOTAL_BIBLIOTECAS})")
+    # presença por tag data-biblioteca: o d3.min.js é compartilhado
+    # (D3 e dependência do Observable Plot) — quem manda é a tag, não
+    # a URL solta. URL sem tag conta como carregando (HTML antigo).
+    etiquetadas = {}
+    for m in _TAG_BIBLIOTECA.finditer(html_painel or ""):
+        url = m.group("src") or m.group("href")
+        if url:
+            etiquetadas.setdefault(m.group("nome"), set()).add(url)
+    urls_etiquetadas = set().union(*etiquetadas.values()) if etiquetadas else set()
     for nome, info in BIBLIOTECAS.items():
         estado = viz["bibliotecas"].get(nome)
         if not isinstance(estado, dict):
             problemas.append(f"painel web: biblioteca {nome} sem estado "
                              "declarado no manifesto")
             continue
-        for url in info["scripts"]:
-            presente = url in (html_painel or "")
+        for url in info["scripts"] + info.get("estilos", []):
+            presente = url in etiquetadas.get(nome, set()) or (
+                url in (html_painel or "") and url not in urls_etiquetadas)
             if estado.get("ativa") and not presente:
                 problemas.append(
                     f"painel web: {info['rotulo']} ativa no manifesto mas "
-                    f"o script não está no HTML ({url})")
+                    f"o arquivo não está no HTML ({url})")
             if not estado.get("ativa") and presente:
                 problemas.append(
                     f"painel web: {info['rotulo']} inativa "
                     f"({estado.get('motivo_ausencia') or 'sem motivo'}) mas "
-                    "o script continua carregando no HTML")
+                    "o arquivo continua carregando no HTML")
         if not estado.get("ativa") and not estado.get("motivo_ausencia"):
             problemas.append(
                 f"painel web: {info['rotulo']} fora do painel sem motivo "
@@ -312,6 +516,14 @@ def conferir_visualizacao(manifesto: dict, html_painel: str) -> list:
         "exportacao": "exportarPainel",
         "offline": "vendor/",
         "identidade_visual": "aplicarIdentidade",
+        "mapa_leve": "desenharMapaLeve",
+        "cena3d": "desenharCena3d",
+        "especificacao": "desenharEspecificacaoVega",
+        "vega": "desenharEspecificacaoVega",
+        "exploracao": "desenharExploracaoPlot",
+        "animacao": "desenharAnimacaoGsap",
+        "mudanca": "desenharAnimacaoGsap",
+        "selo_biblioteca": "selo-biblioteca",
     }
     for nome, marcador in marcadores.items():
         if (viz.get("recursos") or {}).get(nome) and marcador not in (html_painel or ""):
@@ -321,12 +533,18 @@ def conferir_visualizacao(manifesto: dict, html_painel: str) -> list:
     return problemas
 
 
-_SCRIPT_BIBLIOTECA = re.compile(
-    r'<script[^>]*data-biblioteca="(?P<nome>[a-z0-9_]+)"[^>]*></script>\n?')
+_TAG_BIBLIOTECA = re.compile(
+    r'<(?:script|link)[^>]*data-biblioteca="(?P<nome>[a-z0-9_]+)"[^>]*?'
+    r'(?:src="(?P<src>[^"]+)"|href="(?P<href>[^"]+)")[^>]*>'
+    r'(?:</script>)?\n?')
 
 
 def remover_scripts_inativos(html_painel: str, decisao: dict) -> str:
-    """Tira do HTML o <script> de biblioteca inativa neste projeto."""
+    """Tira do HTML <script>/<link> de biblioteca inativa neste projeto.
+
+    Só carrega script (e CSS) ativo: biblioteca fora do manifesto não
+    pesa no painel nem finge presença.
+    """
     ativas = {nome for nome, estado
               in (decisao.get("bibliotecas") or {}).items()
               if estado.get("ativa")}
@@ -334,7 +552,7 @@ def remover_scripts_inativos(html_painel: str, decisao: dict) -> str:
     def _troca(m):
         return m.group(0) if m.group("nome") in ativas else ""
 
-    return _SCRIPT_BIBLIOTECA.sub(_troca, html_painel)
+    return _TAG_BIBLIOTECA.sub(_troca, html_painel)
 
 
 _COR_HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
@@ -379,7 +597,9 @@ def recursos_produto(relatorios, camadas_mapa, bibliotecas) -> dict:
     total_cartoes = len(relatorios or []) + (1 if camadas_mapa else 0)
     return {
         "filtro_cruzado": bool(total_cartoes >= 2 and compartilhada),
-        "mapa_ruas": bool((bibliotecas.get("deck_gl") or {}).get("ativa")),
+        "mapa_ruas": bool((bibliotecas.get("deck_gl") or {}).get("ativa")
+                          or (bibliotecas.get("maplibre") or {}).get("ativa")),
+        "selo_biblioteca": True,
         "identidade_visual": True,
         "exportacao": True,
         "offline": True,

@@ -85,8 +85,47 @@ def montar_experimentos(secoes: dict, contexto: dict) -> list[dict]:
         hist = serie["historico"]
         hash_dados = _hash_json([str(d) for d in hist.index] +
                                 [round(float(v), 6) for v in hist.values])
+        mae_base = bt["resultados"][bt["melhor_baseline"]]["mae"]
         for nome, v in bt["resultados"].items():
             aprovado = nome == bt["escolhido"] and bt["aprovado"]
+            # "barrado" só para quem de fato não errou menos que a conta
+            # simples; modelo/baseline alternativo com erro menor que a
+            # referência é "não escolhido" — rotular de barrado contradizia
+            # os números publicados (frente B: floresta 41.852 e sazonal
+            # 56.414 < média histórica 77.873 constavam barrados)
+            if aprovado:
+                decisao = "aprovado"
+                motivo = ("bateu o baseline com margem e na maioria "
+                          "das janelas")
+            elif nome == bt["escolhido"]:
+                decisao = "referencia_publicada"
+                motivo = ("nenhum modelo passou no critério de aprovação "
+                          "(errar pelo menos 5% menos que a conta simples "
+                          "e vencer na maioria das janelas da metade de "
+                          "aprovação); publica-se a referência simples")
+            elif v["tipo"] == "baseline":
+                decisao = "nao_escolhido"
+                motivo = ("conta simples alternativa; a referência de "
+                          f"comparação é '{bt['melhor_baseline']}' "
+                          "(escolhida na metade de seleção do teste)")
+            elif nome == bt.get("melhor_modelo"):
+                decisao = "nao_escolhido" if v["mae"] < mae_base else "barrado"
+                motivo = ("errou menos que a conta simples no conjunto "
+                          "das janelas, mas não passou no critério de "
+                          "aprovação (margem de 5% e maioria das janelas "
+                          "da metade de aprovação)"
+                          if v["mae"] < mae_base else
+                          "não errou menos que a conta simples com a "
+                          "margem exigida no critério de aprovação")
+            else:
+                decisao = "nao_escolhido" if v["mae"] < mae_base else "barrado"
+                motivo = ("não foi o modelo de menor erro na metade de "
+                          "seleção do teste; só um modelo é publicado "
+                          "por tarefa"
+                          + (" (mesmo errando menos que a conta simples "
+                             "no conjunto das janelas)"
+                             if v["mae"] < mae_base else
+                             " e não errou menos que a conta simples"))
             registros.append({**base, "tipo_registro": "experimento",
                 "tarefa": "previsao_serie_temporal", "modelo": nome,
                 "familia": v["tipo"],
@@ -102,14 +141,9 @@ def montar_experimentos(secoes: dict, contexto: dict) -> list[dict]:
                                                                v["previstos"])]},
                 "metricas": {k: v[k] for k in ("mae", "rmse", "mape", "smape", "vies", "n")},
                 "baseline_referencia": bt["melhor_baseline"],
-                "mae_baseline": bt["resultados"][bt["melhor_baseline"]]["mae"],
-                "decisao": "aprovado" if aprovado else
-                           "referencia_publicada" if nome == bt["escolhido"] else "barrado",
-                "motivo": ("bateu o baseline com margem e na maioria das janelas"
-                           if aprovado else
-                           "nenhum modelo bateu o baseline; publica-se a referência simples"
-                           if nome == bt["escolhido"] else
-                           "não foi o melhor no backtest ou não bateu o baseline"),
+                "mae_baseline": mae_base,
+                "decisao": decisao,
+                "motivo": motivo,
                 "faixa_incerteza": bt["faixa"] if nome == bt["escolhido"] else None,
                 "cartao": next((c for c in secoes.get("cartoes", [])
                                 if c["Modelo"] == nome), None)})
@@ -145,9 +179,16 @@ def montar_experimentos(secoes: dict, contexto: dict) -> list[dict]:
                 "metricas": {k: v[k] for k in
                              ("auc", "precisao", "revocacao", "f1", "brier", "matriz", "n")},
                 "baseline_referencia": "Baseline: classe mais comum",
-                "decisao": "aprovado" if aprovado else "barrado",
+                "decisao": ("aprovado" if aprovado else
+                            "barrado" if nome == clf["melhor_modelo"]
+                            else "nao_escolhido"),
                 "motivo": ("superou o baseline em AUC e F1 fora da amostra" if aprovado
-                           else "não superou o baseline com margem"),
+                           else "não superou a conta simples com a margem "
+                                "exigida no teste fora da amostra"
+                           if nome == clf["melhor_modelo"] else
+                           "não foi o modelo de melhor desempenho no teste "
+                           "fora da amostra; só um modelo é publicado "
+                           "por tarefa"),
                 "limiar_sugerido": clf["limiar_sugerido"] if aprovado else None,
                 "calibracao": clf["calibracao"] if aprovado else None,
                 "cartao": next((c for c in secoes.get("cartoes", [])
@@ -294,6 +335,7 @@ def panorama(registros: list[dict], projeto: str | None = None) -> pd.DataFrame:
                     f"AUC {metricas['auc']:.3f}" if metricas.get("auc") is not None else "—")
         base = r.get("mae_baseline")
         status = {"aprovado": "✅ aprovado", "barrado": "⛔ barrado",
+                  "nao_escolhido": "não escolhido nesta rodada",
                   "referencia_publicada": "⚠️ referência simples publicada",
                   "registrado": "registrado"}.get(r.get("decisao"), r.get("decisao"))
         if r.get("decisao") == "aprovado" and status_monitor:
@@ -342,7 +384,7 @@ def escrever_cartoes_md(caminho_registro, registros: list[dict]) -> list[Path]:
         linhas = [f"# Cartão do modelo — {r.get('modelo')}", "",
                   f"- **Projeto:** {r.get('projeto')}",
                   f"- **Tarefa:** {r.get('tarefa')}",
-                  f"- **Status:** {'✅ aprovado (bateu o baseline no backtest)' if r.get('decisao') == 'aprovado' else '⚠️ referência simples publicada (nenhum modelo bateu o baseline)'}",
+                  f"- **Status:** {'✅ aprovado (bateu o baseline no backtest)' if r.get('decisao') == 'aprovado' else '⚠️ referência simples publicada (nenhum modelo passou no critério de aprovação contra o baseline)'}",
                   f"- **Treinou/testou em:** {str(r.get('executado_em_utc', ''))[:10]}",
                   f"- **Próxima revisão:** {r.get('proxima_revisao')}",
                   f"- **Motivo da aprovação:** {r.get('motivo')}", ""]

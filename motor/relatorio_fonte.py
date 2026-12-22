@@ -1178,10 +1178,14 @@ def gerar_relatorio_fonte(nome: str, cfg: dict, pasta_saida, conector=None) -> d
     # reprova nomeando, nunca some em silêncio por troca de esteira.
     from motor_lake.contrato_entregas import (
         conferir_conjunto, conferir_inventario, gerar_excel_paridade,
-        gravar_registro_inventario, registro_para_esteira)
+        gravar_registro_inventario, registro_do_projeto)
     relatorios_declarados = bool(contexto.get("relatorios"))
-    registro_inventario = registro_para_esteira(
-        "fontes", relatorios_declarados=relatorios_declarados)
+    registro_inventario = registro_do_projeto(
+        "fontes", contexto.get("projeto"),
+        tabelas={**(contexto.get("silver") or {}),
+                 **(contexto.get("dims") or {}),
+                 **(contexto.get("fatos") or {})},
+        relatorios_declarados=relatorios_declarados)
     paridade = gerar_excel_paridade(contexto, pasta, nome,
                                     registro=registro_inventario)
     gravar_registro_inventario(pasta, nome, registro_inventario)

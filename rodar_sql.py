@@ -143,7 +143,8 @@ def _gravar_status_snapshot(pasta: Path, run_id: str, estado: str, erro: Excepti
 def _garantia_entregas_sql(nome_banco, gold_info, report_tmp, relatorios,
                            governanca, dic_paths, reconciliacao,
                            pasta_silver=None, pasta_modelo=None,
-                           resumos_silver=None, relatorios_negocio=None):
+                           resumos_silver=None, relatorios_negocio=None,
+                           projeto=None):
     """Trava transversal da esteira SQL, antes da troca atômica.
 
     Nenhuma entrega errada em silêncio: dicionário DAX auditado contra
@@ -165,10 +166,13 @@ def _garantia_entregas_sql(nome_banco, gold_info, report_tmp, relatorios,
     # mesmo conjunto das demais esteiras, gerado do que já publicou.
     from motor_lake.contrato_entregas import (
         conferir_conjunto, conferir_inventario, gerar_paridade_sql,
-        gravar_registro_inventario, registro_para_esteira)
+        gravar_registro_inventario, registro_do_projeto)
     relatorios_declarados = bool(relatorios_negocio)
-    registro_inventario = registro_para_esteira(
-        "sql", relatorios_declarados=relatorios_declarados)
+    registro_inventario = registro_do_projeto(
+        "sql", projeto,
+        tabelas={k: v for k, v in (relatorios_negocio or {}).items()
+                 if hasattr(v, "columns")},
+        relatorios_declarados=relatorios_declarados)
     gerar_paridade_sql(report_tmp, nome_banco, relatorios=relatorios,
                        governanca=governanca, pasta_silver=pasta_silver,
                        pasta_modelo=pasta_modelo,
@@ -465,7 +469,7 @@ def main() -> None:
             args.banco, gold_info, report_tmp, relatorios, governanca,
             dic_paths, reconciliacao, pasta_silver=pasta_silver_tmp,
             pasta_modelo=pasta_modelo_tmp, resumos_silver=resumos_silver,
-            relatorios_negocio=relatorios_negocio)
+            relatorios_negocio=relatorios_negocio, projeto=cfg_banco)
         if problemas_garantia:
             from motor_lake.garantia_entregas import ErroGarantiaEntrega
             raise ErroGarantiaEntrega(

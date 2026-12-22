@@ -855,8 +855,9 @@ def cartao_modelo(nome, tarefa, dados_treino, features, erro_backtest,
         "Erro no backtest": erro_backtest,
         "Aprovado (bateu o baseline)": (
             "sim" if aprovado else
-            "referência simples publicada (nenhum modelo bateu o baseline; "
-            "não é previsão validada)" if referencia else
+            "referência simples publicada (nenhum modelo passou no "
+            "critério de aprovação contra o baseline; não é previsão "
+            "validada)" if referencia else
             "NÃO — não publicar como previsão"),
         "Serve para": serve_para, "Não serve para": nao_serve_para,
         "Premissas": premissas, "Semente": SEED, "Protocolo": VERSAO_PROTOCOLO,
@@ -947,7 +948,7 @@ def executar(contexto: dict) -> dict:
                 bt["escolhido"], f"prever {col_valor} ({agg} por período)",
                 f"{len(serie)} períodos, {serie.index.min():%m/%Y} a {serie.index.max():%m/%Y}",
                 ["lags, médias móveis, calendário e eventos declarados"],
-                f"MAE {mae:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") + " em {bt['janelas']} janelas de backtest temporal",
+                f"MAE {mae:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") + f" em {bt['janelas']} janelas de backtest temporal",
                 bt["aprovado"],
                 "planejar o próximo horizonte com faixa de incerteza",
                 "decisão automática sem revisão humana; horizontes longos sem revalidar",
@@ -961,7 +962,10 @@ def executar(contexto: dict) -> dict:
                     f"{prox['max80']:,.0f}); bateu o baseline no backtest.")
             else:
                 secoes["resumo_executivo"] = (
-                    "Nenhum modelo bateu o baseline no backtest: a previsão publicada "
+                    "Nenhum modelo passou no critério de aprovação contra o "
+                    "baseline no backtest (errar pelo menos 5% menos e vencer "
+                    "na maioria das janelas da metade de aprovação): a "
+                    "previsão publicada "
                     f"é a referência simples ({bt['escolhido']}), sem fingir precisão.")
         except SemML as erro:
             erros.append(f"Série temporal: {erro}")

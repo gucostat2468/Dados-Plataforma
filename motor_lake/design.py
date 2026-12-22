@@ -100,6 +100,49 @@ def tipo_sem_milhar(nome_coluna, tipo):
     return tipo
 
 
+def texto_numero_ptbr(valor, formato) -> str:
+    """O número como ele aparece na célula formatada (pt-BR).
+
+    Serve para medir a largura da coluna pelo texto FORMATADO: medir
+    pelo valor cru ("13491645.95", 11) subdimensionava a coluna de
+    moeda e "R$ 13.491.645,95" (16) saía da célula / virava ###.
+    """
+    try:
+        numero = float(valor)
+    except (TypeError, ValueError):
+        return str(valor)
+    if formato in ("moeda", "moeda0"):
+        from motor_lake import config as cfg
+        casas = 2 if formato == "moeda" else 0
+        corpo = f"{abs(numero):,.{casas}f}".replace(",", "X") \
+            .replace(".", ",").replace("X", ".")
+        return f"{'-' if numero < 0 else ''}{cfg.simbolo_atual()} {corpo}"
+    if formato in ("percentual", "percentual0"):
+        casas = 1 if formato == "percentual" else 0
+        return f"{numero * 100:.{casas}f}".replace(".", ",") + "%"
+    if formato == "ano":
+        return f"{numero:.0f}"
+    casas = {"inteiro": 0, "decimal": 1, "decimal2": 2}.get(formato, 2)
+    return f"{numero:,.{casas}f}".replace(",", "X") \
+        .replace(".", ",").replace("X", ".")
+
+
+def largura_coluna_numero(valores, formato, *, minima=13, maxima=42,
+                          fator_fonte=1.0) -> float:
+    """Largura (unidades Excel) p/ o maior número formatado caber inteiro."""
+    maior = 0
+    for valor in valores:
+        if valor is None:
+            continue
+        try:
+            if valor != valor:  # NaN
+                continue
+        except Exception:  # noqa: BLE001 - valor exótico: mede pelo texto
+            pass
+        maior = max(maior, len(texto_numero_ptbr(valor, formato)))
+    return min(max((maior + 2) * fator_fonte, minima), maxima)
+
+
 ROTULOS_ESPECIAIS = {
     "ano_mes": "Ano-mês", "uf": "UF", "evento_principal": "Evento",
     "data": "Data", "ano": "Ano", "mes": "Mês", "nome_mes": "Mês",

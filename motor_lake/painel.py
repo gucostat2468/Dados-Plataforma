@@ -17,7 +17,8 @@ from motor_lake.visualizacao_web import (BIBLIOTECAS,
                                          recursos_echarts,
                                          recursos_produto,
                                          relatorio_tem_geo,
-                                         remover_scripts_inativos)
+                                         remover_scripts_inativos,
+                                         selo_cartao)
 
 TEMPLATES = Path(__file__).resolve().parent / "templates"
 
@@ -107,7 +108,10 @@ def _viz_com_recursos(projeto, relatorios_man, camadas_mapa, fluxo):
     # visual avançado declarado no gráfico também é recurso do painel
     for rel in relatorios_man:
         if rel.get("grafico") in ("sankey", "calendario", "treemap",
-                                  "chord", "paralelas", "arvore"):
+                                  "chord", "paralelas", "arvore",
+                                  "mapa_ruas", "mapa_leve", "cena3d",
+                                  "especificacao", "vega", "exploracao",
+                                  "animacao", "mudanca"):
             recursos[rel["grafico"]] = True
     recursos["rede_fisica"] = bool(fluxo)
     recursos.update(recursos_produto(relatorios_man, camadas_mapa,
@@ -230,6 +234,7 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
                                    "data_hora", "momento"))),
                 "visuais_avancados": detectar_visuais(
                     por, raw.get("linhas"), raw.get("medidas")),
+                **selo_cartao(graf, titulo_legivel(principal or "valor")),
             })
             continue
 
@@ -240,7 +245,12 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
             "arquivo": f"dados/{nr}.json",
             "grafico": graf,
             "largo": graf in ("linha", "sankey", "calendario", "treemap",
-                              "chord", "paralelas", "arvore"),
+                              "chord", "paralelas", "arvore", "mapa_ruas",
+                              "mapa_leve", "cena3d", "especificacao",
+                              "vega", "exploracao", "animacao", "mudanca"),
+            **selo_cartao(
+                graf, titulo_legivel(principal or "valor"),
+                titulo_legivel(por[1]) if len(por) > 1 else None),
             "agrupar_por": por,
             "x": por[0] if por else None,
             "serie": por[1] if len(por) > 1 else None,
@@ -321,8 +331,9 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
     for nome_lib, estado in manifesto["visualizacao_web"]["bibliotecas"].items():
         if estado.get("ativa"):
             pasta_vendor.mkdir(parents=True, exist_ok=True)
-            for script in BIBLIOTECAS[nome_lib]["scripts"]:
-                copiar_atomico(TEMPLATES / script, pasta_dest / script)
+            for arquivo in (BIBLIOTECAS[nome_lib]["scripts"]
+                            + BIBLIOTECAS[nome_lib].get("estilos", [])):
+                copiar_atomico(TEMPLATES / arquivo, pasta_dest / arquivo)
     escrever_texto_atomico(pasta_dest / "manifesto.json", json.dumps(manifesto, ensure_ascii=False, indent=2))
     # título da aba/leitor de tela diz DE QUAL projeto é o painel
     indice = pasta_dest / "index.html"
