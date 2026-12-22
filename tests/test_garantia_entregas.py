@@ -272,7 +272,7 @@ def test_garantia_sql_reprova_sem_dax_prometido(tmp_path):
     report.mkdir()
     completo = report / "banco_relatorio_executivo_analitico.xlsx"
     pd.DataFrame({"a": [1]}).to_excel(completo, index=False)
-    governanca_xlsx = report / "banco_governanca.xlsx"
+    governanca_xlsx = report / "banco_governanca_rastreabilidade.xlsx"
     pd.DataFrame({"a": [1]}).to_excel(governanca_xlsx, index=False)
     governanca_json = report / "banco_governanca.json"
     governanca_json.write_text("{}", encoding="utf-8")

@@ -186,6 +186,15 @@ def _filtro_legivel(filtro):
     return filtro_legivel(filtro)
 
 
+def _escrever_numero_ou_texto(ws, i, j, v, formato, estilo_texto=None):
+    """Valor mascarado (LGPD, ex. '1***') não é número: escreve o texto
+    mascarado em vez de derrubar o livro inteiro com ValueError."""
+    try:
+        ws.write_number(i, j, float(v), formato)
+    except (TypeError, ValueError):
+        ws.write(i, j, str(v), estilo_texto)
+
+
 def _escrever_tabela(ws, e, df, formatos, r):
     # limite físico do Excel: relatório gigante é cortado com aviso
     # visível na própria aba, nunca quebra a escrita
@@ -212,7 +221,10 @@ def _escrever_tabela(ws, e, df, formatos, r):
                 if pd.isna(v):
                     ws.write_blank(i, j, None)
                 else:
-                    ws.write_number(i, j, float(v), e.numero.get(tipo_sem_milhar(c, formatos[c])))
+                    _escrever_numero_ou_texto(
+                        ws, i, j, v,
+                        e.numero.get(tipo_sem_milhar(c, formatos[c])),
+                        e.texto_direita)
             elif pd.isna(v):
                 ws.write(i, j, rotulo_valor(v), e.nao_informado)
             else:
@@ -250,7 +262,10 @@ def _escrever_resumo(ws, e, df, formatos):
         elif c not in formatos:            # texto (ex.: a zona do NPS)
             ws.write(i, 1, str(v), e.texto_direita)
         else:
-            ws.write_number(i, 1, float(v), e.numero_grande.get(tipo_sem_milhar(c, formatos.get(c, "decimal"))))
+            _escrever_numero_ou_texto(
+                ws, i, 1, v,
+                e.numero_grande.get(tipo_sem_milhar(
+                    c, formatos.get(c, "decimal"))), e.texto_direita)
     ws.set_column(0, 0, 28)
     ws.set_column(1, 1, 22)
     ws.print_area(0, 0, l0 + len(df.columns), 1)

@@ -2137,6 +2137,21 @@ def _garantia_entregas_arquivos(nome, projeto, resultado, tmp, dims_pub,
 
     problemas, entregas = [], {}
     gold, silver_dir = tmp / "gold", tmp / "silver"
+    # PARIDADE 7+1 + INVENTÁRIO 80 (regra 2026-12-22), também em arquivos
+    from motor_lake.contrato_entregas import (
+        conjunto_esperado, conferir_inventario, gravar_registro_inventario,
+        registro_para_esteira)
+    _registro_inv = registro_para_esteira(
+        "arquivos", relatorios_declarados=bool(relatorios_pub))
+    problemas += conferir_inventario(_registro_inv)
+    for _arquivo in conjunto_esperado(
+            nome, publicado=True,
+            relatorios_declarados=bool(relatorios_pub)):
+        if not (gold / _arquivo).is_file() and not (silver_dir / _arquivo).is_file():
+            problemas.append(
+                f"paridade de relatórios: {_arquivo} faltando sem "
+                "ausência declarada (conjunto 7 base + 1 condicional)")
+    gravar_registro_inventario(gold, nome, _registro_inv)
     for chave, entrega in (("aviso_relatorio_completo", "relatório completo"),
                            ("aviso_relatorio_erros", "erros/governança"),
                            ("aviso_guia_power_bi", "guia Power BI/DAX"),
@@ -3299,6 +3314,15 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
                 qualidade_ctx,
                 pasta_controle / f"{nome}_governanca_rastreabilidade.xlsx",
                 projeto=projeto)
+            # não publicou: 3 Excel de controle em qualquer esteira
+            # (qualidade entra junto de erros e governança)
+            from motor_lake.contrato_entregas import (
+                checklist_df, registro_para_esteira)
+            escrever_excel(
+                {"resumo": pd.DataFrame([qualidade_ctx["resumo"]]),
+                 "checklist_inventario_80": checklist_df(
+                     registro_para_esteira("arquivos"))},
+                pasta_controle / f"{nome}_qualidade.xlsx", legivel=True)
             gravar_auditoria_jsonl(pasta_controle / "auditoria_qualidade.jsonl",
                                    qualidade_ctx)
         except Exception as erro:  # noqa: BLE001

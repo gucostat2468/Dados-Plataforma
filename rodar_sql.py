@@ -141,7 +141,9 @@ def _gravar_status_snapshot(pasta: Path, run_id: str, estado: str, erro: Excepti
 
 
 def _garantia_entregas_sql(nome_banco, gold_info, report_tmp, relatorios,
-                           governanca, dic_paths, reconciliacao):
+                           governanca, dic_paths, reconciliacao,
+                           pasta_silver=None, pasta_modelo=None,
+                           resumos_silver=None, relatorios_negocio=None):
     """Trava transversal da esteira SQL, antes da troca atômica.
 
     Nenhuma entrega errada em silêncio: dicionário DAX auditado contra
@@ -159,6 +161,28 @@ def _garantia_entregas_sql(nome_banco, gold_info, report_tmp, relatorios,
 
     problemas = []
     report_tmp = Path(report_tmp)
+    # PARIDADE 7+1 + INVENTÁRIO 80 (regra 2026-12-22): SQL entrega o
+    # mesmo conjunto das demais esteiras, gerado do que já publicou.
+    from motor_lake.contrato_entregas import (
+        conferir_conjunto, conferir_inventario, gerar_paridade_sql,
+        gravar_registro_inventario, registro_para_esteira)
+    relatorios_declarados = bool(relatorios_negocio)
+    registro_inventario = registro_para_esteira(
+        "sql", relatorios_declarados=relatorios_declarados)
+    gerar_paridade_sql(report_tmp, nome_banco, relatorios=relatorios,
+                       governanca=governanca, pasta_silver=pasta_silver,
+                       pasta_modelo=pasta_modelo,
+                       resumos_silver=resumos_silver,
+                       relatorios_negocio=relatorios_negocio,
+                       registro=registro_inventario)
+    gravar_registro_inventario(report_tmp, nome_banco, registro_inventario)
+    problemas += conferir_inventario(registro_inventario)
+    problemas += conferir_conjunto(
+        report_tmp, nome_banco, publicado=True,
+        relatorios_declarados=relatorios_declarados,
+        ausencias_declaradas={} if relatorios_declarados else {
+            f"{nome_banco}_relatorios.xlsx": "projeto não declara "
+            "relatórios de negócio no YAML"})
     if not reconciliacao.get("aprovado"):
         problemas.append("reconciliação Silver×Gold/Parquet não aprovada")
     nome_html = (f"{nome_banco}_guia_modelagem.html"
@@ -172,6 +196,14 @@ def _garantia_entregas_sql(nome_banco, gold_info, report_tmp, relatorios,
         "dicionario_dax": [f"{nome_banco}_dicionario_dax.md",
                            f"{nome_banco}_medidas.dax"],
         "star_schema_html": [nome_html],
+        "paridade_7_mais_1": [
+            f"{nome_banco}_dados.xlsx", f"{nome_banco}_qualidade.xlsx",
+            f"{nome_banco}_modelo.xlsx",
+            f"{nome_banco}_relatorio_completo.xlsx",
+            f"{nome_banco}_relatorio_erros.xlsx",
+            f"{nome_banco}_devolucao_erros.xlsx"]
+        + ([f"{nome_banco}_relatorios.xlsx"]
+           if relatorios_declarados else []),
     }
     entregas = {}
     for entrega, arquivos in prometidos.items():
@@ -431,7 +463,9 @@ def main() -> None:
         # troca atômica e o publicado anterior fica intacto.
         problemas_garantia = _garantia_entregas_sql(
             args.banco, gold_info, report_tmp, relatorios, governanca,
-            dic_paths, reconciliacao)
+            dic_paths, reconciliacao, pasta_silver=pasta_silver_tmp,
+            pasta_modelo=pasta_modelo_tmp, resumos_silver=resumos_silver,
+            relatorios_negocio=relatorios_negocio)
         if problemas_garantia:
             from motor_lake.garantia_entregas import ErroGarantiaEntrega
             raise ErroGarantiaEntrega(
