@@ -25,7 +25,8 @@ import pandas as pd
 from motor_lake import config as cfg
 from motor_lake.design import (AZUL, AZUL_CLARO, BORDA, CINZA_TEXTO, FORMATO_EXCEL,
                                NAVY, ROTULOS_ESPECIAIS, configurar_pagina, filtro_legivel,
-                               nome_exibicao, rotulo_valor, tipo_sem_milhar)
+                               largura_coluna_numero, nome_exibicao, rotulo_valor,
+                               tipo_sem_milhar)
 
 # Dado de origem nunca vira fórmula/link executável no Excel de quem abre
 _OPCOES_SEGURAS = {"strings_to_formulas": False, "strings_to_urls": False,
@@ -186,6 +187,15 @@ def _filtro_legivel(filtro):
     return filtro_legivel(filtro)
 
 
+def _escrever_numero_ou_texto(ws, i, j, v, formato, estilo_texto=None):
+    """Valor mascarado (LGPD, ex. '1***') não é número: escreve o texto
+    mascarado em vez de derrubar o livro inteiro com ValueError."""
+    try:
+        ws.write_number(i, j, float(v), formato)
+    except (TypeError, ValueError):
+        ws.write(i, j, str(v), estilo_texto)
+
+
 def _escrever_tabela(ws, e, df, formatos, r):
     # limite físico do Excel: relatório gigante é cortado com aviso
     # visível na própria aba, nunca quebra a escrita
@@ -212,7 +222,10 @@ def _escrever_tabela(ws, e, df, formatos, r):
                 if pd.isna(v):
                     ws.write_blank(i, j, None)
                 else:
-                    ws.write_number(i, j, float(v), e.numero.get(tipo_sem_milhar(c, formatos[c])))
+                    _escrever_numero_ou_texto(
+                        ws, i, j, v,
+                        e.numero.get(tipo_sem_milhar(c, formatos[c])),
+                        e.texto_direita)
             elif pd.isna(v):
                 ws.write(i, j, rotulo_valor(v), e.nao_informado)
             else:
@@ -226,7 +239,14 @@ def _escrever_tabela(ws, e, df, formatos, r):
                 ws.write(i, len(colunas), f"Cautela: base abaixo de {base['minimo']}", e.alerta)
     total = len(colunas) + (1 if base else 0)
     for j, c in enumerate(colunas):
-        largura = 16 if c in formatos else min(max(len(_legivel(c)) + 4, int(df[c].astype(str).str.len().max() or 0) + 2, 14), 40)
+        if c in formatos:
+            # largura pelo texto FORMATADO pt-BR: 16 fixo cortava
+            # "R$ 13.491.645,95" (16 caracteres) da célula
+            largura = largura_coluna_numero(
+                df[c].tolist(), tipo_sem_milhar(c, formatos[c]),
+                minima=max(16, len(_legivel(c)) + 2), maxima=44)
+        else:
+            largura = min(max(len(_legivel(c)) + 4, int(df[c].astype(str).str.len().max() or 0) + 2, 14), 40)
         ws.set_column(j, j, largura)
     if base:
         ws.set_column(len(colunas), len(colunas), 30)
@@ -250,9 +270,19 @@ def _escrever_resumo(ws, e, df, formatos):
         elif c not in formatos:            # texto (ex.: a zona do NPS)
             ws.write(i, 1, str(v), e.texto_direita)
         else:
-            ws.write_number(i, 1, float(v), e.numero_grande.get(tipo_sem_milhar(c, formatos.get(c, "decimal"))))
+            _escrever_numero_ou_texto(
+                ws, i, 1, v,
+                e.numero_grande.get(tipo_sem_milhar(
+                    c, formatos.get(c, "decimal"))), e.texto_direita)
     ws.set_column(0, 0, 28)
-    ws.set_column(1, 1, 22)
+    # valor em fonte 12 negrito: largura pelo maior número formatado
+    largura_valor = 22
+    for c in df.columns:
+        if c in formatos and len(df):
+            largura_valor = max(largura_valor, largura_coluna_numero(
+                [linha[c]], tipo_sem_milhar(c, formatos[c]),
+                minima=22, maxima=48, fator_fonte=1.15))
+    ws.set_column(1, 1, largura_valor)
     ws.print_area(0, 0, l0 + len(df.columns), 1)
 
 

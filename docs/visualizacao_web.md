@@ -119,11 +119,34 @@ pela trava HTML × manifesto.
    **Limpar filtro**. Número é o publicado, só recortado — nunca
    recalculado. Só é declarado quando há 2+ cartões com dimensão
    compartilhada.
-2. **Mapa de ruas de verdade.** Tiles abertos do OpenStreetMap
-   (`TileLayer`+`BitmapLayer`, sem token pago), com atribuição
-   "© contribuidores do OpenStreetMap" na legenda e bairro/rua no
-   zoom. Sem internet os tiles não vêm: fundo simples + contorno
-   declarado e números na tabela por lugar.
+2. **Mapa de verdade, offline primeiro (correção de 22/12/2026).**
+   Defeito apontado pelo Gustavo: sem internet o MapLibre desenhava
+   círculos em fundo branco, o Leaflet em fundo cinza e o deck.gl
+   cilindros em fundo vazio, porque os três dependiam de tile e de
+   contorno externo. Agora a **base cartográfica offline
+   vendorizada** (`vendor/base-cartografica-br.js`, gerada por
+   `motor_lake/gerar_base_cartografica.py`) desenha **sempre**:
+   contorno dos municípios e das UFs do **IBGE** (dado público
+   oficial) e rodovias do **Natural Earth** (domínio público), com
+   procedência em `LICENCA-base-cartografica.txt`. Tile de rua do
+   OpenStreetMap (`TileLayer`+`BitmapLayer`, sem token pago,
+   atribuição "© contribuidores do OpenStreetMap") é só **melhoria
+   online** translúcida por cima, e só entra depois de uma sonda
+   confirmar rede — offline nenhum tile é pedido e o console fica
+   limpo. **Nível declarado na tela:** município/UF/rodovia; rua e
+   bairro só com tile online ou se o dado do projeto trouxer esse
+   nível — nunca inventado. Cada mapa tem visual próprio no máximo
+   da biblioteca: MapLibre com município do lugar elevado em 3D
+   (`fill-extrusion`, altura = valor) e inclinação; Leaflet com
+   base em painéis próprios e rótulo com direção sem sobrepor;
+   deck.gl com colunas 3D (altura **e** cor = valor), halo, sigla
+   da UF e rótulo nome+valor. Nos três: cor por valor com escala e
+   extremos nomeados, tamanho proporcional, ranking lateral
+   clicável (filtra os outros cartões), norte, escala métrica onde
+   a biblioteca oferece, tooltip nome+valor+participação+município
+   e clique filtrando. A base só carrega/copia quando alguma
+   biblioteca de mapa está ativa, e a trava HTML × manifesto
+   reprova mapa ativo sem base (e base sem mapa).
 3. **Identidade visual por projeto.** No YAML do projeto/banco:
 
    ```yaml
@@ -149,3 +172,42 @@ pela trava HTML × manifesto.
    licenças ao lado, ~2,9 MB no repositório) e copiadas para
    `vendor/` ao lado do painel **só quando ativas**. Empresa que
    bloqueia CDN vê os gráficos; a tabela de apoio continua.
+
+## Regra permanente — máximo visual e de performance (2026-12-22)
+
+Definida por Gustavo e válida para **todos os projetos**, atuais e
+futuros: teto de performance e do potencial que a expertise e as
+bibliotecas podem proporcionar, em painel **e** Excel — visual lindo,
+profissional, moderno e fácil de compreender, nunca gráfico básico só
+para dizer que ligou. Cada dashboard pode usar **qualquer uma das 9
+bibliotecas** (ECharts, D3, deck.gl, MapLibre GL, Three.js,
+Vega-Lite/Deneb, GSAP, Leaflet, Observable Plot), podendo usar mais de
+uma por projeto: a escolha depende da necessidade e de qual combina
+mais visualmente com aquela análise, com selo, motivo e legenda de
+cor/forma/escala dentro do cartão, acima do gráfico. Quantidade de
+dashboards segue as variáveis e perspectivas do projeto, sem teto
+artificial e sem repetição. Prova de entrega inclui **print e vídeo de
+tudo** (painéis e Excel), renderizados sobre o código fechado.
+Recurso declarado no manifesto sem marcador no HTML reprova a
+publicação (trava em `conferir_visualizacao`).
+
+Complemento permanente (22/12/2026): vale para **todos** os
+dashboards do painel, não só mapa. O Gustavo fala "8 bibliotecas";
+o inventário tem **9 incluindo Vega-Lite/Deneb** — a contagem é
+declarada sem esconder nenhuma. Cada cartão no máximo potencial da
+biblioteca que mais combina com aquela análise, qualidade das
+vitrines aprovadas, nenhum gráfico básico, genérico ou que não
+desenha. Auditoria cartão por cartão na prova
+(`tests/prova_visual_painel.py`, Chromium real offline): linha com área
+em gradiente, extremos nomeados e média/meta; barras com gradiente
+e participação no rótulo; heatmap com contraste por célula; Sankey
+com valor no nó; calendário com dia na célula; treemap com
+participação; chord com total; paralelas com destaque e valores;
+árvore com nó proporcional; cena 3D enquadrada com sombra,
+arestas, rótulos legíveis e legenda no palco; Vega-Lite com total
+da pilha, cantos arredondados e ordem pelo total; Observable Plot
+com rótulo em cada ponto, medianas e contorno de densidade; GSAP
+com posição, participação e variação entre estados (Flip
+registrado antes do `getState`). A prova reprova cartão que não
+desenha (pixels não-brancos), mapa sem base/rótulo/ranking/escala,
+transbordo em 375px e erro de console offline.

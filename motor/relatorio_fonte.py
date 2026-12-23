@@ -1173,6 +1173,22 @@ def gerar_relatorio_fonte(nome: str, cfg: dict, pasta_saida, conector=None) -> d
     except Exception as erro_qualidade:  # complementar ao completo, mas visível
         aviso_qualidade = f"{type(erro_qualidade).__name__}: {erro_qualidade}"
         erros = governanca = devolucao = sugeridas = auditoria = None
+    # PARIDADE 7+1 + INVENTÁRIO 80 (regra 2026-12-22): fontes entregam o
+    # mesmo conjunto das demais esteiras; item do inventário sem registro
+    # reprova nomeando, nunca some em silêncio por troca de esteira.
+    from motor_lake.contrato_entregas import (
+        conferir_conjunto, conferir_inventario, gerar_excel_paridade,
+        gravar_registro_inventario, registro_do_projeto)
+    relatorios_declarados = bool(contexto.get("relatorios"))
+    registro_inventario = registro_do_projeto(
+        "fontes", contexto.get("projeto"),
+        tabelas={**(contexto.get("silver") or {}),
+                 **(contexto.get("dims") or {}),
+                 **(contexto.get("fatos") or {})},
+        relatorios_declarados=relatorios_declarados)
+    paridade = gerar_excel_paridade(contexto, pasta, nome,
+                                    registro=registro_inventario)
+    gravar_registro_inventario(pasta, nome, registro_inventario)
     # TRAVA DE GARANTIA DAS ENTREGAS (fontes): nenhuma entrega errada em
     # silêncio. Erros/governança que falharam (antes só "aviso"), arquivo
     # prometido faltando ou planilha quebrada reprovam a entrega.
@@ -1180,6 +1196,13 @@ def gerar_relatorio_fonte(nome: str, cfg: dict, pasta_saida, conector=None) -> d
         ErroGarantiaEntrega, conferir_arquivo_prometido, conferir_planilha,
         conferir_texto_entregue, escrever_manifesto_garantia)
     problemas = []
+    problemas += conferir_inventario(registro_inventario)
+    problemas += conferir_conjunto(
+        pasta, nome, publicado=True,
+        relatorios_declarados=relatorios_declarados,
+        ausencias_declaradas={} if relatorios_declarados else {
+            f"{nome}_relatorios.xlsx": "projeto não declara relatórios "
+            "de negócio no YAML"})
     if aviso_qualidade:
         problemas.append(f"erros/governança: geração falhou e antes saía "
                          f"como aviso com entrega mesmo assim: "
@@ -1201,6 +1224,13 @@ def gerar_relatorio_fonte(nome: str, cfg: dict, pasta_saida, conector=None) -> d
         "governanca": {"arquivos": [f"{nome}_governanca_rastreabilidade.xlsx"],
                        "checagens": ["arquivo prometido existe",
                                      "planilha íntegra"]},
+        "paridade_7_mais_1": {
+            "arquivos": [f"{nome}_dados.xlsx", f"{nome}_qualidade.xlsx",
+                         f"{nome}_modelo.xlsx"]
+            + ([f"{nome}_relatorios.xlsx"] if relatorios_declarados else []),
+            "checagens": ["conjunto 7 base + 1 condicional igual às "
+                          "demais esteiras", "inventário de 80 itens "
+                          "registrado item a item"]},
         "star_schema_html": {
             "arquivos": [f"{nome}_star_schema.html"],
             "checagens": ["HTML íntegro"],
@@ -1214,7 +1244,9 @@ def gerar_relatorio_fonte(nome: str, cfg: dict, pasta_saida, conector=None) -> d
         for arquivo in info["arquivos"]:
             problemas += conferir_arquivo_prometido(pasta / arquivo,
                                                     entrega)
-    for caminho in (completo, erros, governanca, devolucao):
+    for caminho in (completo, erros, governanca, devolucao,
+                    paridade["dados"], paridade["qualidade"],
+                    paridade["modelo"], paridade["relatorios"]):
         if caminho is not None and Path(caminho).is_file():
             problemas += conferir_planilha(caminho, Path(caminho).name)
     problemas += conferir_texto_entregue(
@@ -1229,6 +1261,7 @@ def gerar_relatorio_fonte(nome: str, cfg: dict, pasta_saida, conector=None) -> d
             "aviso_qualidade": aviso_qualidade,
             "modelo": pasta_modelo, "manifesto": manifesto,
             "modelo_resumo": contexto["_modelo_fonte"],
+            "paridade": paridade, "inventario_80": registro_inventario,
             "linhagem": linhagem,
             "tabelas": {n: len(df) for n, df in tabelas.items()}}
 
