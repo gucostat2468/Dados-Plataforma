@@ -88,7 +88,9 @@ def test_vendorizado_offline_com_licenca_ao_lado():
     licencas = {p.name for p in (TEMPLATES / "vendor").glob("LICENCA-*.txt")}
     assert {"LICENCA-maplibre.txt", "LICENCA-three.txt", "LICENCA-vega.txt",
             "LICENCA-leaflet.txt", "LICENCA-observable-plot.txt",
-            "LICENCA-gsap.txt"} <= licencas
+            "LICENCA-gsap.txt", "LICENCA-base-cartografica.txt"} <= licencas
+    # base cartográfica offline vendorizada ao lado das bibliotecas
+    assert (TEMPLATES / "vendor" / "base-cartografica-br.js").exists()
     # GSAP não é OSI: a licença declara isso sem disfarce
     assert "não é" in BIBLIOTECAS["gsap"]["licenca"]
 
@@ -217,12 +219,16 @@ def test_trava_e_remocao_cobrem_script_e_css():
             'href="vendor/maplibre-gl.css">\n'
             '<script data-biblioteca="maplibre" '
             'src="vendor/maplibre-gl.js"></script>\n'
+            '<script data-biblioteca="base_cartografica" '
+            'src="vendor/base-cartografica-br.js"></script>\n'
             '<script data-biblioteca="leaflet" '
             'src="vendor/leaflet.js"></script>\n')
     problemas = conferir_visualizacao(manifesto, html)
     assert any("Leaflet" in p and "inativa" in p for p in problemas)
     limpo = remover_scripts_inativos(html, decisao)
     assert "leaflet" not in limpo and "maplibre-gl.css" in limpo
+    # base cartográfica acompanha o mapa ativo
+    assert "base-cartografica-br.js" in limpo
     assert conferir_visualizacao(manifesto, limpo) == []
     # contagem divergente reprova
     decisao["total_bibliotecas"] = 8

@@ -7,7 +7,8 @@ from pathlib import Path
 from motor_lake.caminhos import GOLD, PAINEL, copiar_atomico, escrever_texto_atomico
 from motor_lake.funcionalidades import (configuracao_funcionalidades,
                                         conferir_camada_semantica)
-from motor_lake.visualizacao_web import (BIBLIOTECAS,
+from motor_lake.visualizacao_web import (BASE_CARTOGRAFICA, BIBLIOTECAS,
+                                         BIBLIOTECAS_MAPA,
                                          conferir_visualizacao,
                                          configuracao_visualizacao,
                                          decidir_visualizacao,
@@ -334,6 +335,14 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
             for arquivo in (BIBLIOTECAS[nome_lib]["scripts"]
                             + BIBLIOTECAS[nome_lib].get("estilos", [])):
                 copiar_atomico(TEMPLATES / arquivo, pasta_dest / arquivo)
+    # base cartográfica offline (IBGE/Natural Earth): acompanha o
+    # painel só quando alguma biblioteca de mapa está ativa — sem
+    # ela, offline o mapa desenharia em fundo vazio (defeito 22/12)
+    if any(manifesto["visualizacao_web"]["bibliotecas"]
+           .get(n, {}).get("ativa") for n in BIBLIOTECAS_MAPA):
+        pasta_vendor.mkdir(parents=True, exist_ok=True)
+        copiar_atomico(TEMPLATES / BASE_CARTOGRAFICA,
+                       pasta_dest / BASE_CARTOGRAFICA)
     escrever_texto_atomico(pasta_dest / "manifesto.json", json.dumps(manifesto, ensure_ascii=False, indent=2))
     # título da aba/leitor de tela diz DE QUAL projeto é o painel
     indice = pasta_dest / "index.html"

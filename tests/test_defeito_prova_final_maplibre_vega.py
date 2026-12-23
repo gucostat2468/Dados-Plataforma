@@ -4,10 +4,12 @@ MapLibre sem internet: a frase de fallback repetia uma vez por erro de
 tile (15x desktop / 6x celular), inflando o cartão e contradizendo a
 tela (os círculos desenharam; só os tiles faltaram). Causa: a trava
 procurava ".sem-mapa" dentro da área, mas o aviso entrava como irmão
-(area.after). Correção: aviso único por cartão, como o Leaflet, com
-texto honesto distinguindo fundo que não carregou de mapa que não
-desenhou. Vega-Lite: rótulo parcial com contraste/tamanho fracos e
-eixo en-US viram rótulo 12px negrito com halo e locale pt-BR.
+(area.after). Correção: aviso único por cartão, como o Leaflet.
+Evolução (defeito "mapa não desenhou", 22/12/2026): a base
+cartográfica offline vendorizada desenha sempre e o tile só entra
+com rede confirmada pela sonda — o texto do aviso acompanha.
+Vega-Lite: rótulo parcial com contraste/tamanho fracos e eixo en-US
+viram rótulo 12px negrito com halo e locale pt-BR.
 """
 import re
 from pathlib import Path
@@ -36,16 +38,16 @@ def test_maplibre_aviso_tiles_unico_por_cartao():
     assert "avisoTiles.remove()" in corpo
 
 
-def test_maplibre_texto_honesto_circulos_desenharam():
+def test_maplibre_texto_honesto_base_offline_desenhada():
     corpo = _funcao("desenharMapaRuas")
-    # nunca mais "o mapa não desenhou" quando só o fundo faltou
+    # nunca mais "o mapa não desenhou" nem fundo vazio: a base
+    # cartográfica offline (IBGE/Natural Earth) desenha sempre e o
+    # aviso diz que só a melhoria de tiles não veio
     assert "O mapa de ruas não desenhou aqui" not in HTML
-    assert "o fundo de ruas (tiles do OpenStreetMap indisponíveis) " \
-           "não carregou" in corpo
-    assert "Os círculos continuam desenhados aqui" in corpo
-    # o texto acompanha o estado: load marca círculos e atualiza aviso
-    assert "circulosDesenharam = true" in corpo
-    assert "if (!avisoTiles.hidden) mostrarAvisoTiles();" in corpo
+    assert "o mapa continua desenhado na base offline" in corpo
+    assert "baseCartografica()" in corpo
+    # tile só entra com rede confirmada pela sonda
+    assert "tilesOnlineConfirmados()" in corpo
 
 
 def test_leaflet_aviso_unico_tambem_entre_redesenhos():

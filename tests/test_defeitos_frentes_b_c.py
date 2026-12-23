@@ -52,11 +52,14 @@ def test_baixar_png_modo_tabela_reexibe_grafico():
     assert 'area.style.display = "none"' in HTML
 
 
-def test_offline_tiles_declarado_com_fallback_rotulado():
+def test_offline_tiles_declarado_com_base_desenhada():
+    # evolução 22/12/2026: offline não é mais "fundo sem ruas" — a
+    # base cartográfica vendorizada desenha e o aviso diz que só o
+    # tile (melhoria online) está indisponível
     assert "tileerror" in HTML
-    assert "Sem internet: o fundo de ruas" in HTML
+    assert "Tiles de rua do OpenStreetMap indisponíveis agora" in HTML
+    assert "o mapa continua desenhado na base offline" in HTML
     assert "bindTooltip" in HTML  # nome permanente na bolha Leaflet
-    assert "tiles do OpenStreetMap indisponíveis" in HTML
 
 
 def test_deckgl_sem_webgl_mensagem_nao_branco():

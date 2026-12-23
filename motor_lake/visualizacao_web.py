@@ -40,9 +40,21 @@ deck_gl: false}`` no projetos.yaml/bancos.yaml.
 Fonte das bibliotecas: vendorizadas no repositório
 (``motor_lake/templates/vendor/``, com licenças ao lado) e copiadas
 para a pasta do painel só quando ativas — o painel desenha sem
-internet e em empresa que bloqueia CDN. O mapa de ruas usa tiles
-abertos do OpenStreetMap quando há internet; sem internet, cai para
-o fundo simples declarado e os números continuam na tabela.
+internet e em empresa que bloqueia CDN.
+
+Base cartográfica OFFLINE (correção de 22/12/2026, defeito apontado
+pelo Gustavo: sem internet o mapa virava círculos em fundo branco/
+cinza/vazio): ``vendor/base-cartografica-br.js`` traz contorno de
+municípios e UFs (IBGE, dado público oficial) e rodovias (Natural
+Earth, domínio público), gerado por
+``motor_lake/gerar_base_cartografica.py`` com procedência em
+``LICENCA-base-cartografica.txt``. Ela desenha SEMPRE, offline e
+online; tile de rua do OpenStreetMap é só melhoria por cima quando
+há internet, nunca requisito para parecer mapa. Nível declarado:
+município/UF/rodovia — rua/bairro só com tile online ou dado do
+projeto nesse nível, nunca inventado. A base só carrega/copia
+quando alguma biblioteca de mapa (deck.gl, MapLibre, Leaflet) está
+ativa no projeto.
 """
 from __future__ import annotations
 
@@ -116,6 +128,17 @@ BIBLIOTECAS = {
         "fallback": "sem a biblioteca, a exploração abre na tabela de valores",
     },
 }
+
+# Base cartográfica offline compartilhada pelas 3 bibliotecas de mapa
+# (não é biblioteca: é dado geográfico aberto vendorizado). Só entra
+# no painel quando deck.gl, MapLibre ou Leaflet está ativo.
+BASE_CARTOGRAFICA = "vendor/base-cartografica-br.js"
+BIBLIOTECAS_MAPA = ("deck_gl", "maplibre", "leaflet")
+FONTE_BASE_CARTOGRAFICA = (
+    "base cartográfica offline vendorizada (municípios/UFs do IBGE, "
+    "dado público oficial; rodovias do Natural Earth, domínio "
+    "público) desenhada sempre; tiles do OpenStreetMap só como "
+    "melhoria online, nunca requisito")
 
 # Contagem declarada, sem esconder: 9 bibliotecas visuais no inventário.
 # Vega-Lite é uma das nove E a ponte com o Power BI (Deneb) — não é
@@ -204,8 +227,8 @@ MOTIVO_POR_GRAFICO = {
     "tabela": "leitura de conferência pede tabela, sem biblioteca de gráfico",
 }
 LEGENDA_POR_GRAFICO = {
-    "linha": "Cor = cada série ({serie}); altura da linha = {medida} no período; linha tracejada = meta declarada, quando existe.",
-    "barras": "Comprimento da barra = {medida}; azul = acima da média, laranja = abaixo da média (ou cor declarada da categoria); maior em cima.",
+    "linha": "Cor = cada série ({serie}); altura da linha = {medida} no período; área em gradiente = volume da tendência; pinos = maior e menor do período; número no fim da linha = último valor; linha tracejada = meta declarada, ou a média do período quando não há meta.",
+    "barras": "Comprimento da barra = {medida}; número ao lado = valor e participação no total; azul = acima da média, laranja = abaixo da média (ou cor declarada da categoria); linha tracejada = média; maior em cima.",
     "heatmap": "Cor da célula = {medida} (claro = menor, escuro = maior; extremos na escala ao lado); linha × coluna = as duas categorias.",
     "empilhado": "Cor = parte da composição ({serie}); comprimento de cada pedaço = participação em {medida}; cada barra soma 100%.",
     "sankey": "Largura da faixa = {medida} que flui da origem ao destino; cor = etapa de origem.",
@@ -214,16 +237,16 @@ LEGENDA_POR_GRAFICO = {
     "chord": "Espessura da corda = {medida} da origem ao destino; cor = categoria de origem; arco = total da categoria.",
     "paralelas": "Cada linha = um item ligando suas dimensões; cor = item; altura em cada eixo = valor daquela dimensão.",
     "arvore": "Posição = hierarquia (pai → filhos); número ao lado do nome = soma de {medida} daquele ramo.",
-    "mapa": "Área da bolha/anel = parte do lugar no total de {medida}; cor = camada; posição = latitude/longitude reais.",
+    "mapa": "Área da bolha/anel = parte do lugar no total de {medida}; cor da coluna/bolha = valor (claro = menor, escuro = maior, extremos na escala do mapa); posição = latitude/longitude reais sobre a base offline de municípios/UFs/rodovias (IBGE/Natural Earth).",
     "trips": "Linha em movimento = trajetória no tempo; cor = camada; arco = origem→destino.",
     "heatmap_geo": "Cor do fundo = concentração de {medida} (claro = pouca, escuro = muita); posição = latitude/longitude reais.",
-    "colunas3d": "Altura da coluna = {medida} do lugar; cor = camada; posição = latitude/longitude reais.",
-    "mapa_ruas": "Círculo no mapa de ruas: tamanho = {medida} do lugar, cor única azul, posição = latitude/longitude reais; clique no círculo para ver nome e valor.",
-    "mapa_leve": "Círculo no mapa leve: tamanho = {medida} do lugar, cor única azul, posição = latitude/longitude reais; clique no círculo para ver nome e valor.",
-    "cena3d": "Coluna 3D: altura = {medida}, cor = primeira categoria, profundidade (fileira) = segunda categoria; arraste para girar, clique numa coluna para filtrar.",
+    "colunas3d": "Altura da coluna = {medida} do lugar; cor da coluna = valor (claro = menor, escuro = maior, extremos na escala do mapa); posição = latitude/longitude reais sobre a base offline de municípios/UFs/rodovias (IBGE/Natural Earth).",
+    "mapa_ruas": "Círculo sobre a base offline de municípios/UFs/rodovias (IBGE/Natural Earth): tamanho e cor = {medida} do lugar (claro = menor, escuro = maior, extremos na escala do mapa); município do lugar elevado em 3D com altura = valor; posição = latitude/longitude reais; clique filtra os outros gráficos. Rua/bairro só com tile online do OpenStreetMap.",
+    "mapa_leve": "Círculo sobre a base offline de municípios/UFs/rodovias (IBGE/Natural Earth): tamanho e cor = {medida} do lugar (claro = menor, escuro = maior, extremos na escala do mapa); posição = latitude/longitude reais; clique filtra os outros gráficos. Rua/bairro só com tile online do OpenStreetMap.",
+    "cena3d": "Coluna 3D: altura = {medida} (valor escrito no topo), cor = primeira categoria (legenda no palco), profundidade (fileira) = segunda categoria; arraste para girar, clique numa coluna para filtrar.",
     "especificacao": "Comprimento da barra = {medida}; cor = categoria; a especificação Vega-Lite completa fica aberta abaixo do gráfico.",
     "vega": "Comprimento da barra = {medida}; cor = categoria; a especificação Vega-Lite completa fica aberta abaixo do gráfico.",
-    "exploracao": "Cada ponto = um item; posição horizontal/vertical = as duas medidas; cor = categoria; passe o mouse para ver os valores.",
+    "exploracao": "Cada ponto = um item, com nome e valor escritos; posição horizontal/vertical = as duas medidas; cor = categoria; linhas tracejadas = medianas (acima/abaixo do típico); contorno azul = onde os itens se concentram.",
     "animacao": "Comprimento da barra = {medida} no período mostrado; cor = categoria; o movimento entre períodos é a mudança de valor e de posição no ranking.",
     "mudanca": "Comprimento da barra = {medida} no período mostrado; cor = categoria; o movimento entre períodos é a mudança de valor e de posição no ranking.",
     "tabela": "Sem cor nem forma: número publicado por linha, maior em cima.",
@@ -443,7 +466,11 @@ def decidir_visualizacao(projeto: dict | None, *, relatorios, camadas_mapa,
             "aplicavel": apl,
             "ativa": bool(hab and apl),
             "motivo_ausencia": motivo,
-            "fonte": f"vendorizada no painel (vendor/, versão {info['versao']}, licença {info['licenca']}) — desenha sem internet",
+            "fonte": (f"vendorizada no painel (vendor/, versão "
+                      f"{info['versao']}, licença {info['licenca']}) — "
+                      "desenha sem internet"
+                      + (f"; {FONTE_BASE_CARTOGRAFICA}"
+                         if nome in BIBLIOTECAS_MAPA else "")),
             "fallback": info["fallback"],
         }
     return {"total_bibliotecas": TOTAL_BIBLIOTECAS,
@@ -499,6 +526,25 @@ def conferir_visualizacao(manifesto: dict, html_painel: str) -> list:
             problemas.append(
                 f"painel web: {info['rotulo']} fora do painel sem motivo "
                 "declarado")
+    # base cartográfica offline: presente se e somente se alguma
+    # biblioteca de mapa está ativa — mapa ativo sem base volta ao
+    # defeito do fundo vazio; base sem mapa é peso à toa
+    mapa_ativo = any((viz["bibliotecas"].get(n) or {}).get("ativa")
+                     for n in BIBLIOTECAS_MAPA)
+    # presença é a TAG que carrega o arquivo (o nome também aparece
+    # em comentário do código, que não carrega nada)
+    base_presente = bool(re.search(
+        r'<script[^>]*data-biblioteca="base_cartografica"[^>]*src="'
+        + re.escape(BASE_CARTOGRAFICA) + r'"', html_painel or ""))
+    if mapa_ativo and not base_presente:
+        problemas.append(
+            "painel web: biblioteca de mapa ativa mas a base "
+            f"cartográfica offline não está no HTML ({BASE_CARTOGRAFICA})"
+            " — sem internet o mapa desenharia em fundo vazio")
+    if base_presente and not mapa_ativo:
+        problemas.append(
+            "painel web: base cartográfica offline carregando sem "
+            "nenhuma biblioteca de mapa ativa (peso à toa)")
     marcadores = {
         "data_zoom": "dataZoom", "amostragem_lttb": "sampling",
         "progressivo": "progressive", "meta_declarada": "markLine",
@@ -513,6 +559,7 @@ def conferir_visualizacao(manifesto: dict, html_painel: str) -> list:
         "visao_salva": "salvarVisao",
         "detalhe_ao_clicar": "mostrarDetalheAoClicar",
         "mapa_ruas": "TileLayer",
+        "base_cartografica": "baseCartografica",
         "exportacao": "exportarPainel",
         "offline": "vendor/",
         "identidade_visual": "aplicarIdentidade",
@@ -552,6 +599,10 @@ def remover_scripts_inativos(html_painel: str, decisao: dict) -> str:
     ativas = {nome for nome, estado
               in (decisao.get("bibliotecas") or {}).items()
               if estado.get("ativa")}
+    # a base cartográfica não é biblioteca: entra se qualquer mapa
+    # (deck.gl/MapLibre/Leaflet) estiver ativo, sai se nenhum estiver
+    if ativas & set(BIBLIOTECAS_MAPA):
+        ativas.add("base_cartografica")
 
     def _troca(m):
         return m.group(0) if m.group("nome") in ativas else ""
@@ -603,6 +654,9 @@ def recursos_produto(relatorios, camadas_mapa, bibliotecas) -> dict:
         "filtro_cruzado": bool(total_cartoes >= 2 and compartilhada),
         "mapa_ruas": bool((bibliotecas.get("deck_gl") or {}).get("ativa")
                           or (bibliotecas.get("maplibre") or {}).get("ativa")),
+        "base_cartografica": bool(
+            any((bibliotecas.get(n) or {}).get("ativa")
+                for n in BIBLIOTECAS_MAPA)),
         "selo_biblioteca": True,
         "identidade_visual": True,
         "exportacao": True,
