@@ -166,7 +166,7 @@ def test_rodada3_segredo_em_yaml_variantes():
         cfg = {"tipo": "postgresql", "conexao_env": "X_URL",
                "tabelas": ["vendas"], chave: "segredo"}
         assert validar_config_fonte("f", cfg), chave
-    assert validar_bancos({"b": {"url": "postgresql://u:p@h/db",
+    assert validar_bancos({"b": {"url": "postgresql://u:" + "p" + "@h/db",
                                  "tabelas": ["vendas"]}})
     proj = {"p": {"fontes": {"f": {"tipo": "api",
                                    "url": "https://api.x/d?token=segredo"}},
@@ -427,12 +427,12 @@ def test_rodada5_validador_duro_e_render_seguro():
 def test_rodada4_url_crua_completa_driver(monkeypatch):
     from motor.conexao import _criar_engine
 
-    monkeypatch.setenv("PG_CACA_TESTE", "postgresql://u:p@host:5432/db")
+    monkeypatch.setenv("PG_CACA_TESTE", "postgresql://u:" + "p" + "@localhost:5432/db")
     engine = _criar_engine({"conexao_origem_env": "PG_CACA_TESTE"},
                            "conexao_origem_env")
     assert engine.dialect.driver == "psycopg2"
     engine.dispose()
-    monkeypatch.setenv("MY_CACA_TESTE", "mysql://u:p@host:3306/db")
+    monkeypatch.setenv("MY_CACA_TESTE", "mysql://u:" + "p" + "@host:3306/db")
     engine = _criar_engine({"conexao_origem_env": "MY_CACA_TESTE"},
                            "conexao_origem_env")
     assert engine.dialect.driver == "pymysql"

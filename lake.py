@@ -369,7 +369,11 @@ def cmd_api_gold(alvo: str, porta: int = 8765) -> None:
     from http.server import BaseHTTPRequestHandler
     from urllib.parse import parse_qs, urlparse
 
-    from motor_lake.funcionalidades import atender_api_gold
+    import hashlib
+    import os
+
+    from motor.plataforma import LimitadorTaxa
+    from motor_lake.funcionalidades import atender_api_gold, erro_api
     raiz = raiz_do_lake()
     projetos = cfg.carregar()
     if alvo not in projetos:
@@ -385,18 +389,41 @@ def cmd_api_gold(alvo: str, porta: int = 8765) -> None:
                 relatorios[arquivo.stem] = json.loads(
                     arquivo.read_text(encoding="utf-8"))
 
+    # Rate limit por IP+impressão do token (nunca o token cru na chave):
+    # teto configurável no .env, padrão 60/min; estourou = 429.
+    try:
+        limite_minuto = int(os.getenv("API_GOLD_RATE_LIMIT_POR_MINUTO", "60"))
+    except ValueError:
+        raise SystemExit("❌ API_GOLD_RATE_LIMIT_POR_MINUTO precisa ser "
+                         "inteiro >= 1 no .env")
+    if limite_minuto < 1:
+        raise SystemExit("❌ API_GOLD_RATE_LIMIT_POR_MINUTO precisa ser "
+                         "inteiro >= 1 no .env")
+    limitador = LimitadorTaxa(limite=limite_minuto, janela_segundos=60.0)
+
     class Manipulador(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - nome da stdlib
             url = urlparse(self.path)
             parametros = {k: v[0] for k, v in parse_qs(url.query).items()}
-            status, corpo = atender_api_gold(
-                projeto, caminho=url.path, parametros=parametros,
-                cabecalho_autorizacao=self.headers.get("Authorization", ""),
-                metricas=metricas, relatorios=relatorios)
+            autorizacao = self.headers.get("Authorization", "")
+            impressao = hashlib.sha256(autorizacao.encode()).hexdigest()[:16]
+            permitido, retry = limitador.permitir(
+                f"{self.client_address[0]}|{impressao}")
+            if permitido:
+                status, corpo = atender_api_gold(
+                    projeto, caminho=url.path, parametros=parametros,
+                    cabecalho_autorizacao=autorizacao,
+                    metricas=metricas, relatorios=relatorios)
+            else:
+                status, corpo = 429, erro_api(
+                    "rate_limit", "muitas requisições; aguarde e tente "
+                    "de novo", 429)
             dados = json.dumps(corpo, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(dados)))
+            if status == 429:
+                self.send_header("Retry-After", str(retry))
             self.end_headers()
             self.wfile.write(dados)
 
