@@ -65,7 +65,7 @@ from pathlib import Path
 LARGURA, ALTURA, MARGEM, GUTTER = 1920, 1080, 48, 24
 SIDEBAR = 248  # largura da barra de navegação do background
 TOPO = 148     # título + chips de filtro
-SENSIVEIS = ("cpf", "cnpj", "email", "e-mail", "telefone", "celular",
+SENSIVEIS = ("cpf", "cnpj", "email", "e-mail", "e_mail", "mail", "telefone", "celular",
              "cartao", "senha", "endereco", "nascimento", "saude",
              "diagnostico", "rg", "conta_bancaria", "pix")
 PRINTS_PADRAO = Path(__file__).parent / "assets" / "prints-powerbi-ptbr"
@@ -107,7 +107,9 @@ def coluna_sensivel(coluna: dict) -> bool:
     tipo = _sem_acento(str(coluna.get("tipo", "")))
     if coluna.get("lgpd") or tipo in ("cpf", "email", "telefone"):
         return True
-    return any(s in nome for s in SENSIVEIS)
+    tokens = set(re.split(r"[^a-z0-9]+", nome))
+    # token inteiro: "rg" não pode bloquear margem/carga/energia
+    return any(s in tokens or (len(s) > 3 and s in nome) for s in SENSIVEIS)
 
 
 # ------------------------------------------------------------------- portões
@@ -279,8 +281,16 @@ def gerar(p: dict, saida: Path, prints_dir: Path = PRINTS_PADRAO) -> dict:
                   for c in t.get("colunas", []) if coluna_sensivel(c)]
     abas = []
     for aba in decidir_abas(p):
-        qs = montar_quadrados(aba, medidas)
-        abas.append({**aba, "quadrados": qs})
+        sinais = [s for s in aba.get("sinais", []) if s in VISUAL_POR_SINAL]
+        # KPI + uma fileira cabem na página; sinal excedente vira aba de
+        # continuação nomeada, nunca quadrado fora da grade em silêncio
+        partes = [sinais[i:i + 2] for i in range(0, len(sinais), 2)] or [[]]
+        for j, parte in enumerate(partes):
+            sub = {**aba, "sinais": parte}
+            if j:
+                sub["nome"] = f"{aba['nome']} (continuação {j + 1})"
+            qs = montar_quadrados(sub, medidas if j == 0 else [])
+            abas.append({**sub, "quadrados": qs})
     mapa = {"projeto": p["projeto"], "empresa": p["empresa"],
             "nicho_confirmado": p["nicho_confirmado"],
             "grade": {"largura": LARGURA, "altura": ALTURA,

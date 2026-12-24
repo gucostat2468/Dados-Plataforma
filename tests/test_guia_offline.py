@@ -55,3 +55,17 @@ def test_projetos_diferentes_guias_diferentes(tmp_path):
     a = gerar(BASE, tmp_path / "a")
     b = gerar(outro, tmp_path / "b")
     assert b["abas"] > a["abas"]  # decisão pelo projeto, não molde fixo
+
+
+def test_lgpd_sem_falso_positivo_margem_carga_energia():
+    # regressão bateria 2026-12-24: "rg" dentro da palavra bloqueava negócio
+    for nome in ("margem_bruta", "carga_kg", "energia_kwh"):
+        assert not coluna_sensivel({"nome": nome, "tipo": "numero"})
+    assert coluna_sensivel({"nome": "rg_cliente", "tipo": "texto"})
+
+
+def test_muitos_sinais_nunca_fora_da_grade(tmp_path):
+    p = {**BASE, "personas": ["a", "b", "c", "d"],
+         "sinais": ["tempo", "categoria", "geo", "funil", "relacao", "composicao"]}
+    r = gerar(p, tmp_path / "g")
+    assert r["gerado"] and r["fora_da_grade"] == []
