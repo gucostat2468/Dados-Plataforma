@@ -1,0 +1,38 @@
+# Proposta: CI com PostgreSQL real (colar em .github/workflows/testes.yml
+# direto na web do GitHub, porque o app do Muse não tem permissão workflows)
+name: Testes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dp_teste
+          POSTGRES_PASSWORD: dp_teste_local_ci
+          POSTGRES_DB: dp_teste
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PG_TESTE_URL: postgresql+psycopg://dp_teste:dp_teste_local_ci@localhost:5432/dp_teste
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Instalar dependências
+        run: pip install -r requirements-dev.txt
+      - name: Rodar a suíte completa
+        run: python -m pytest -q
