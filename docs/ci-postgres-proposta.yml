@@ -15,7 +15,7 @@ jobs:
         image: postgres:16
         env:
           POSTGRES_USER: dp_teste
-          POSTGRES_PASSWORD: dp_teste_local_ci
+          POSTGRES_PASSWORD: ${{ secrets.PG_TESTE_SENHA }}
           POSTGRES_DB: dp_teste
         ports:
           - 5432:5432
@@ -25,7 +25,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      PG_TESTE_URL: postgresql+psycopg://dp_teste:dp_teste_local_ci@localhost:5432/dp_teste
+      PG_TESTE_URL: postgresql+psycopg://dp_teste:${{ secrets.PG_TESTE_SENHA }}@localhost:5432/dp_teste
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

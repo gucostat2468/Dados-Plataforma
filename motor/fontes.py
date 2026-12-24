@@ -786,11 +786,18 @@ def criar_conector(cfg: dict):
     # outra da mesma fonte reconecta em vez de derrubar a leitura com
     # "server closed the connection"; connect_timeout: host fora do ar
     # falha em segundos com erro claro, não depois do TCP desistir.
-    connect_args = {"postgresql": {"connect_timeout": TIMEOUT_CONEXAO_SEGUNDOS},
-                    "mysql": {"connect_timeout": TIMEOUT_CONEXAO_SEGUNDOS,
+    connect_args = {"mysql": {"connect_timeout": TIMEOUT_CONEXAO_SEGUNDOS,
                               "read_timeout": int(timeout) + 30},
                     "sqlite": {"timeout": TIMEOUT_CONEXAO_SEGUNDOS}}.get(tipo, {})
+    if tipo == "postgresql":
+        # TLS em host remoto + somente leitura/timeouts no servidor
+        from motor.conexao import validar_url_postgres
+        try:
+            connect_args = validar_url_postgres(url, "origem")
+        except ValueError as erro:
+            raise ErroFonte(str(erro)) from erro
     engine = create_engine(url, pool_pre_ping=True, pool_recycle=1800,
+                           pool_size=2, max_overflow=0, pool_timeout=15,
                            connect_args=connect_args)
     return ConectorSQL(tipo, engine, schema=cfg.get("schema"),
                        timeout_segundos=timeout)

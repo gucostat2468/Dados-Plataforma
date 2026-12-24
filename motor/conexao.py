@@ -2,6 +2,7 @@ import os
 import re
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
@@ -34,7 +35,37 @@ def carregar_config_bancos(caminho: Path = Path("config/bancos.yaml")) -> dict:
     return bancos
 
 
-def _criar_engine(cfg_banco: dict, chave_env: str, legado: str | None = None) -> Engine:
+_HOSTS_LOCAIS = {"localhost", "127.0.0.1", "::1", ""}
+
+
+def validar_url_postgres(url: str, papel: str = "origem") -> dict:
+    """Trava de rede/sessão do PostgreSQL (defesa em profundidade).
+
+    Host remoto sem TLS (sslmode=require/verify-ca/verify-full) reprova
+    nomeando — senha e dado nunca trafegam em claro fora da máquina/VPN
+    declarada. Retorna connect_args com timeouts e, na origem,
+    default_transaction_read_only=on imposto pelo servidor.
+    Limite honesto: isto reduz superfície; não promete invasão impossível.
+    """
+    partes = urlparse(str(url))
+    host = (partes.hostname or "").casefold()
+    sslmode = (parse_qs(partes.query).get("sslmode") or [""])[0].casefold()
+    if host not in _HOSTS_LOCAIS and sslmode not in {
+            "require", "verify-ca", "verify-full"}:
+        raise ValueError(
+            f"PostgreSQL {papel}: host remoto sem TLS reprovado. "
+            "Acrescente ?sslmode=verify-full na URL do .env (ou use "
+            "localhost/VPN); nunca exponha a porta 5432 na internet.")
+    opcoes = ["-c statement_timeout=600000", "-c lock_timeout=30000",
+              "-c idle_in_transaction_session_timeout=120000"]
+    if papel == "origem":
+        opcoes.append("-c default_transaction_read_only=on")
+    return {"connect_timeout": 15, "options": " ".join(opcoes),
+            "application_name": f"dados-plataforma-{papel}"}
+
+
+def _criar_engine(cfg_banco: dict, chave_env: str, legado: str | None = None,
+                  papel: str = "origem") -> Engine:
     env_var = cfg_banco.get(chave_env) or (cfg_banco.get(legado) if legado else None)
     # sem fallback para url no YAML: credencial só pelo .env
     url = os.getenv(env_var) if env_var else None
@@ -56,7 +87,11 @@ def _criar_engine(cfg_banco: dict, chave_env: str, legado: str | None = None) ->
             break
     kwargs = {"pool_pre_ping": True, "future": True}
     if not url.startswith("sqlite"):
-        kwargs.update(pool_size=2, max_overflow=2)
+        # pool pequeno e sem transbordo: teto de conexões contra abuso
+        kwargs.update(pool_size=2, max_overflow=0, pool_timeout=15,
+                      pool_recycle=1800)
+    if url.startswith("postgresql"):
+        kwargs["connect_args"] = validar_url_postgres(url, papel)
     try:
         return create_engine(url, **kwargs)
     except ModuleNotFoundError as erro:
@@ -85,7 +120,7 @@ def criar_engine_destino(cfg_banco: dict) -> Engine:
             "Destino analítico não configurado. Defina conexao_destino_env em config/bancos.yaml "
             "e a URL correspondente no .env. A origem nunca será usada para gravar camadas."
         )
-    engine = _criar_engine(cfg_banco, "conexao_destino_env")
+    engine = _criar_engine(cfg_banco, "conexao_destino_env", papel="destino")
     if engine.dialect.name != "postgresql" or engine.dialect.driver != "psycopg2":
         engine.dispose()
         raise ValueError("O destino precisa usar PostgreSQL com o driver psycopg2 instalado.")

@@ -22,6 +22,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -42,7 +44,10 @@ _SEGREDO = [
     ("atribuicao de segredo", re.compile(
         r"(?i)\b(?:senha|password|secret|token|api[_-]?key)\s*[:=]\s*['\"][^'\"]{8,}['\"]")),
 ]
-_PLACEHOLDER = re.compile(r"(?i)exemplo|placeholder|troque|seu[_-]|<[^>]+>|\$\{|\{\{")
+# Placeholder aceito é só marcador inequívoco (<SENHA_NO_ENV>, ${VAR},
+# {{ secrets.X }}, ***). A palavra "senha"/"exemplo" num valor NÃO isenta:
+# segredo nenhum mora em código/arquivo, nem de mentira — mora no .env.
+_PLACEHOLDER = re.compile(r"<[^>]+>|\$\{[^}]+\}|\{\{[^}]+\}\}|\*\*\*")
 
 
 class PlataformaErro(ValueError):
@@ -127,13 +132,48 @@ def varrer_segredos(texto: str, origem: str = "texto") -> list[str]:
     return achados
 
 
-def varrer_arquivos(raiz: str | Path, extensoes=(".py", ".md", ".yaml", ".yml", ".json", ".toml")) -> list[str]:
+def varrer_arquivos(raiz: str | Path, extensoes=(
+        ".py", ".md", ".yaml", ".yml", ".json", ".toml", ".txt", ".cfg",
+        ".ini", ".example")) -> list[str]:
     raiz = Path(raiz)
     achados: list[str] = []
     for p in sorted(raiz.rglob("*")):
-        if p.is_file() and p.suffix in extensoes and ".git" not in p.parts:
+        if (p.is_file() and p.suffix in extensoes
+                and ".git" not in p.parts and "__pycache__" not in p.parts
+                and "vendor" not in p.parts):  # biblioteca de terceiro minificada
             achados += varrer_segredos(p.read_text(encoding="utf-8", errors="ignore"), str(p))
     return achados
+
+
+class LimitadorTaxa:
+    """Rate limit de janela fixa por chave (IP/token), thread-safe.
+
+    Defesa em profundidade contra abuso/força bruta na API local: estourou
+    o teto, responde 429 com Retry-After. Não é garantia absoluta contra
+    invasão — rede fechada, token no .env e menor privilégio completam.
+    """
+
+    def __init__(self, limite: int = 60, janela_segundos: float = 60.0):
+        if not isinstance(limite, int) or isinstance(limite, bool) or limite < 1:
+            raise PlataformaErro(f"rate limit: limite inválido {limite!r} (inteiro >= 1)")
+        if janela_segundos <= 0:
+            raise PlataformaErro("rate limit: janela precisa ser positiva")
+        self.limite = limite
+        self.janela = float(janela_segundos)
+        self._contagem: dict[str, tuple[float, int]] = {}
+        self._trava = threading.Lock()
+
+    def permitir(self, chave: str, agora: float | None = None) -> tuple[bool, int]:
+        """(permitido, retry_after_segundos). Chave nunca é o segredo cru."""
+        agora = time.monotonic() if agora is None else agora
+        with self._trava:
+            inicio, n = self._contagem.get(chave, (agora, 0))
+            if agora - inicio >= self.janela:
+                inicio, n = agora, 0
+            if n >= self.limite:
+                return False, max(1, int(self.janela - (agora - inicio)) + 1)
+            self._contagem[chave] = (inicio, n + 1)
+            return True, 0
 
 
 # --- P0: backup e restauração provados por hash -----------------------------

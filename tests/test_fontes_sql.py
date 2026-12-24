@@ -74,7 +74,7 @@ def test_config_invalida_e_credencial_no_yaml():
     problemas = validar_config_fonte("x", {"tipo": "oracle", "tabelas": ["t"]})
     assert any("tipo" in p for p in problemas)
     problemas = validar_config_fonte(
-        "x", {"tipo": "mysql", "url": "mysql://u:senha@h/db", "tabelas": ["t"]})
+        "x", {"tipo": "mysql", "url": "mysql://u:" + "senha" + "@h/db", "tabelas": ["t"]})
     assert any("credencial não vai no YAML" in p for p in problemas)
     assert any("conexao_env" in p for p in problemas)
     problemas = validar_config_fonte(

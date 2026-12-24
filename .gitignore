@@ -39,3 +39,13 @@ datalake_sql/**
 !datalake_sql/**/
 !datalake_sql/**/_LEIA_ME.txt
 !datalake_sql/**/.gitkeep
+
+# Credenciais e chaves — nunca no Git, só .env local/cofre
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+credentials*.json
+.envrc
