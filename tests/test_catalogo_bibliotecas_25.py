@@ -1,0 +1,96 @@
+"""Acervo de 25 bibliotecas no motor + seletor por dashboard (2026-12-25)."""
+import pytest
+
+from motor_lake.catalogo_bibliotecas import (
+    CATALOGO, FORMAS, escolher_biblioteca, escolher_para_projeto)
+
+
+def test_acervo_tem_25_nucleo_9_especialistas_16():
+    assert len(CATALOGO) == 25
+    assert sum(i["camada"] == "nucleo" for i in CATALOGO.values()) == 9
+    assert sum(i["camada"] == "especialista" for i in CATALOGO.values()) == 16
+    for nome, info in CATALOGO.items():
+        assert info["licenca"] and info["vence_em"] and info["nao_usar"], nome
+        assert info["status_motor"] in ("vendorizada", "catalogada"), nome
+
+
+def test_status_honesto_so_tres_vendorizadas_na_main():
+    vend = {n for n, i in CATALOGO.items() if i["status_motor"] == "vendorizada"}
+    assert vend == {"echarts", "d3", "deck_gl"}
+
+
+@pytest.mark.parametrize("forma,esperada", [
+    ("serie_temporal", "echarts"), ("telemetria", "uplot"),
+    ("categoria", "echarts"), ("fluxo", "echarts"), ("rede", "cytoscape"),
+    ("geo_mapa", "maplibre"), ("geo_volume", "deck_gl"),
+    ("geo_calculo", "turf"), ("gis_oficial", "openlayers"),
+    ("globo_3d", "cesium"), ("cena_3d", "three_js"),
+    ("financeiro_candles", "lightweight_charts"),
+    ("cientifico", "plotly"), ("pivo_streaming", "perspective"),
+    ("filtro_cruzado_grande", "mosaic"), ("editorial", "observable_plot"),
+    ("relatorio_sql", "evidence"), ("powerbi", "vega_lite"),
+    ("movimento", "gsap"), ("editor_2d", "konva"),
+    ("editor_fluxo", "react_flow"),
+    ("dashboard_arrastavel", "gridstack"), ("particulas_gpu", "pixijs"),
+])
+def test_seletor_escolhe_pela_forma(forma, esperada):
+    e = escolher_biblioteca(forma)
+    assert e["biblioteca"] == esperada
+    assert e["motivo"] and e["selo"].startswith(e["rotulo"])
+    assert len(e["anatomia_obrigatoria"]) == 10
+
+
+def test_todas_as_25_sao_alcancaveis_pelo_seletor():
+    alcancadas = set()
+    for forma in FORMAS:
+        e = escolher_biblioteca(forma)
+        alcancadas.add(e["biblioteca"])
+        alcancadas.update(e["alternativas"])
+    alcancadas.add(escolher_biblioteca("serie_temporal", pontos=500_000)["biblioteca"])
+    alcancadas.add(escolher_biblioteca("rede", pontos=200_000)["biblioteca"])
+    alcancadas.add(escolher_biblioteca("categoria", destino="powerbi")["biblioteca"])
+    # leaflet/babylon entram como alternativa declarada
+    assert alcancadas == set(CATALOGO)
+
+
+def test_volume_muda_o_vencedor():
+    assert escolher_biblioteca("serie_temporal", pontos=10)["biblioteca"] == "echarts"
+    assert escolher_biblioteca("serie_temporal", pontos=500_000)["biblioteca"] == "uplot"
+    assert escolher_biblioteca("rede", pontos=200_000)["biblioteca"] == "sigma"
+
+
+def test_destino_powerbi_vai_para_deneb():
+    e = escolher_biblioteca("categoria", destino="powerbi")
+    assert e["biblioteca"] == "vega_lite" and "Power BI" in e["motivo"]
+
+
+def test_catalogada_nao_promete_renderizar():
+    e = escolher_biblioteca("telemetria")
+    assert e["pode_renderizar_agora"] is False
+    assert "tabela de valores" in e["fallback"]
+    assert escolher_biblioteca("categoria")["pode_renderizar_agora"] is True
+
+
+def test_anti_repeticao_troca_e_declara():
+    e = escolher_biblioteca("categoria", biblioteca_anterior="echarts")
+    assert e["biblioteca"] == "observable_plot"
+    assert "não repetir" in e["motivo"]
+
+
+def test_forma_desconhecida_erro_nomeado():
+    with pytest.raises(ValueError, match="forma de dashboard desconhecida"):
+        escolher_biblioteca("pizza_3d_decorativa")
+
+
+def test_projeto_resume_e_alerta_acima_de_3():
+    r = escolher_para_projeto([
+        {"nome": "Receita no tempo", "forma": "serie_temporal"},
+        {"nome": "Mapa de entregas", "forma": "geo_volume"},
+        {"nome": "Rede de fornecedores", "forma": "rede"},
+        {"nome": "Candles do fundo", "forma": "financeiro_candles"},
+    ])
+    assert len(r["escolhas"]) == 4
+    assert "acervo nao e instalacao" in r["alerta"]
+    assert "lightweight_charts" in r["nao_vendorizadas"]
+    enxuto = escolher_para_projeto([{"nome": "Ranking", "forma": "categoria"}])
+    assert enxuto["alerta"] == ""
