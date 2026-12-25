@@ -292,3 +292,93 @@ def escolher_para_projeto(dashboards):
         "nao_vendorizadas": sorted({e["biblioteca"] for e in escolhas
                                     if not e["pode_renderizar_agora"]}),
     }
+
+
+def _normalizar(texto):
+    import unicodedata
+    t = unicodedata.normalize("NFKD", str(texto or ""))
+    return " ".join("".join(c for c in t if not unicodedata.combining(c))
+                    .lower().split())
+
+
+def planejar_dashboards(variaveis, analises):
+    """Quantidade FLEXÍVEL de dashboards, nascida do projeto.
+
+    Regra de Gustavo (2026-12-25): não existe número-alvo — nem 5,
+    nem 10, nem 30, nem 50. A quantidade é o resultado de inventariar
+    as variáveis do projeto e as análises que elas sustentam: projeto
+    enxuto gera poucos dashboards, projeto rico gera muitos, e nenhum
+    dashboard nasce só para encher painel.
+
+    ``variaveis``: inventário do projeto (nomes das colunas/medidas).
+    ``analises``: lista de dicts com ``pergunta``, ``forma`` e
+    ``variaveis`` (as que a análise usa), opcionais ``pontos``,
+    ``destino``, ``nome`` e ``biblioteca_anterior``.
+
+    Travas (defeito nomeado, nunca silencioso):
+    - análise sem pergunta, sem forma válida ou sem variável: erro;
+    - análise citando variável fora do inventário: erro nomeando;
+    - análise repetida (mesma pergunta + mesmas variáveis + mesma
+      forma, ignorando acento/caixa): erro nomeando — repetir para
+      atingir quantidade é proibido;
+    - variável do inventário sem nenhuma análise: NÃO vira dashboard
+      inventado; volta em ``variaveis_sem_analise`` para decisão
+      declarada (entra numa análise nova ou fica fora com motivo).
+    """
+    inventario = [str(v) for v in (variaveis or [])]
+    if not inventario:
+        raise ValueError("inventário de variáveis vazio: sem variável "
+                         "inventariada não nasce dashboard")
+    conhecidas = set(inventario)
+    vistas = {}
+    dashboards = []
+    usadas = set()
+    for i, a in enumerate(analises or []):
+        pergunta = str(a.get("pergunta") or "").strip()
+        forma = a.get("forma")
+        vars_analise = [str(v) for v in (a.get("variaveis") or [])]
+        rotulo = a.get("nome") or pergunta or f"análise {i + 1}"
+        if not pergunta:
+            raise ValueError(f"análise sem pergunta: {rotulo!r}")
+        if forma not in _RANKING:
+            raise ValueError(f"forma desconhecida em {rotulo!r}: {forma!r}")
+        if not vars_analise:
+            raise ValueError(
+                f"análise sem variável do projeto: {rotulo!r} — "
+                "dashboard nasce de variável real, não de enfeite")
+        fora = [v for v in vars_analise if v not in conhecidas]
+        if fora:
+            raise ValueError(
+                f"variável fora do inventário em {rotulo!r}: "
+                f"{', '.join(fora)}")
+        chave = (_normalizar(pergunta), tuple(sorted(vars_analise)), forma)
+        if chave in vistas:
+            raise ValueError(
+                f"análise repetida proibida: {rotulo!r} repete "
+                f"{vistas[chave]!r} (mesma pergunta, variáveis e forma) "
+                "— quantidade nasce da necessidade, nunca de repetição")
+        vistas[chave] = rotulo
+        usadas.update(vars_analise)
+        dashboards.append({
+            "nome": a.get("nome") or pergunta,
+            "pergunta": pergunta,
+            "forma": forma,
+            "variaveis": vars_analise,
+            "pontos": a.get("pontos", 0),
+            "destino": a.get("destino", "web"),
+            "biblioteca_anterior": a.get("biblioteca_anterior"),
+        })
+    plano = escolher_para_projeto(dashboards)
+    return {
+        # A quantidade é RESULTADO, nunca meta: len das análises
+        # válidas e distintas que as variáveis sustentam.
+        "quantidade_dashboards": len(dashboards),
+        "dashboards": dashboards,
+        "escolhas": plano["escolhas"],
+        "bibliotecas_do_projeto": plano["bibliotecas_do_projeto"],
+        "nao_vendorizadas": plano["nao_vendorizadas"],
+        "variaveis_sem_analise": [v for v in inventario if v not in usadas],
+        "regra": ("quantidade flexível: nasce das variáveis e análises "
+                  "do projeto, sem número-alvo e sem repetir análise "
+                  "para encher painel"),
+    }

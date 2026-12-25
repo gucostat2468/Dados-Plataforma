@@ -101,3 +101,41 @@ def test_projeto_sem_limite_de_bibliotecas():
     ])
     assert quatro["alerta"] == ""
     assert "lightweight_charts" in quatro["nao_vendorizadas"]
+
+
+# --- quantidade flexível (Gustavo, 2026-12-25) ---
+from motor_lake.catalogo_bibliotecas import planejar_dashboards  # noqa: E402
+import pytest  # noqa: E402
+
+
+def test_quantidade_nasce_das_analises_sem_numero_alvo():
+    vars_ = ["receita", "canal", "regiao", "data"]
+    poucas = planejar_dashboards(vars_, [
+        {"pergunta": "Receita por canal?", "forma": "categoria",
+         "variaveis": ["receita", "canal"]}])
+    assert poucas["quantidade_dashboards"] == 1
+    assert poucas["variaveis_sem_analise"] == ["regiao", "data"]
+    muitas = planejar_dashboards(vars_, [
+        {"pergunta": f"Pergunta {i}?", "forma": "categoria",
+         "variaveis": ["receita", v]}
+        for i, v in enumerate(["canal", "regiao", "data"] * 20)])
+    assert muitas["quantidade_dashboards"] == 60  # sem teto
+
+
+def test_analise_repetida_reprova_nomeando():
+    with pytest.raises(ValueError, match="repetida"):
+        planejar_dashboards(["receita", "canal"], [
+            {"pergunta": "Receita por canal?", "forma": "categoria",
+             "variaveis": ["receita", "canal"]},
+            {"pergunta": "receita por canal?", "forma": "categoria",
+             "variaveis": ["canal", "receita"]}])
+
+
+def test_dashboard_sem_variavel_real_reprova():
+    with pytest.raises(ValueError, match="sem variável"):
+        planejar_dashboards(["receita"], [
+            {"pergunta": "Enfeite?", "forma": "categoria", "variaveis": []}])
+    with pytest.raises(ValueError, match="fora do inventário"):
+        planejar_dashboards(["receita"], [
+            {"pergunta": "Inventada?", "forma": "categoria",
+             "variaveis": ["coluna_que_nao_existe"]}])
