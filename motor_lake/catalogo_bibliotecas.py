@@ -6,7 +6,9 @@ Para cada dashboard, o seletor escolhe a biblioteca que mais combina
 com a pergunta, a forma do dado, o volume e o destino, e devolve o
 motivo em linguagem simples (selo do cartão).
 
-Acervo não é instalação: projeto usa 1–3 bibliotecas. Biblioteca
+Sem limite por projeto (Gustavo, 2026-12-25): painel pode usar
+quantas das 25 a demanda pedir — 10, as 25, 30 dashboards cada um
+com a melhor biblioteca. Biblioteca
 catalogada mas ainda não vendorizada no motor NÃO promete renderizar:
 o seletor declara o status e o fallback (tabela de valores) até a
 biblioteca entrar vendorizada, com licença ao lado, em PR próprio.
@@ -265,12 +267,13 @@ def escolher_para_projeto(dashboards):
     """Escolhe por dashboard e resume o projeto (acervo ≠ instalação).
 
     ``dashboards``: lista de dicts com ``nome``, ``forma`` e opcionais
-    ``pontos``/``destino``. Alerta nomeado se o projeto passar de 3
-    bibliotecas distintas — consolidar ou justificar por escrito.
+    ``pontos``/``destino``. SEM limite de bibliotecas por projeto:
+    30 dashboards podem usar as 25, cada um com a melhor escolha.
     """
     # Anti-repetição é entre ENTREGAS, não entre cartões do mesmo
-    # projeto: dentro do projeto, consistência e poucas bibliotecas
-    # vencem. Só troca se o chamador declarar biblioteca_anterior
+    # projeto: dentro do projeto, cada dashboard usa a melhor
+    # biblioteca para ele, sem teto de quantidade. Só troca se o
+    # chamador declarar biblioteca_anterior
     # (a da entrega anterior) naquele dashboard.
     escolhas = []
     for d in dashboards or []:
@@ -283,10 +286,9 @@ def escolher_para_projeto(dashboards):
     return {
         "escolhas": escolhas,
         "bibliotecas_do_projeto": distintas,
-        "alerta": ("" if len(distintas) <= 3 else
-                   f"projeto com {len(distintas)} bibliotecas distintas "
-                   f"({', '.join(distintas)}): acervo nao e instalacao — "
-                   "consolidar para 1-3 ou justificar cada uma por escrito"),
+        # Sem alerta de quantidade: regra de Gustavo (2026-12-25) —
+        # usar quantas das 25 a demanda pedir, sem se limitar.
+        "alerta": "",
         "nao_vendorizadas": sorted({e["biblioteca"] for e in escolhas
                                     if not e["pode_renderizar_agora"]}),
     }
