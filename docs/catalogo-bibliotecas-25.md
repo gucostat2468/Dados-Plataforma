@@ -4,7 +4,7 @@ Regra permanente (Gustavo, 2026-12-25): as 25 bibliotecas ficam
 gravadas **no Dados-Plataforma**, não só na memória do agente. Para
 cada dashboard de cada projeto, o seletor escolhe a melhor biblioteca
 pela pergunta, forma do dado, volume e destino — e declara o motivo
-(selo do cartão). Acervo não é instalação: projeto usa 1–3.
+(selo do cartão). Sem limite por projeto: painel pode usar quantas das 25 a demanda pedir — 30 dashboards, cada um com a melhor biblioteca.
 
 ## Como usar
 
@@ -18,7 +18,7 @@ escolher_para_projeto([
     {"nome": "Receita no tempo", "forma": "serie_temporal"},
     {"nome": "Mapa de entregas", "forma": "geo_volume"},
 ])
-# -> escolha por dashboard + resumo + alerta se passar de 3 distintas
+# -> escolha por dashboard + resumo, sem limite de bibliotecas
 ```
 
 Formas válidas: ver `FORMAS` em `motor_lake/catalogo_bibliotecas.py`.

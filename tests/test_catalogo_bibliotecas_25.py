@@ -82,15 +82,22 @@ def test_forma_desconhecida_erro_nomeado():
         escolher_biblioteca("pizza_3d_decorativa")
 
 
-def test_projeto_resume_e_alerta_acima_de_3():
-    r = escolher_para_projeto([
+def test_projeto_sem_limite_de_bibliotecas():
+    # Gustavo (2026-12-25): nao prender em 10 nem em 3 — painel com
+    # 30 dashboards pode usar as 25, cada um com a melhor escolha.
+    formas = list(FORMAS) + ["serie_temporal", "categoria", "rede",
+                             "geo_mapa", "telemetria"]
+    dashboards = [{"nome": f"Dashboard {i+1}", "forma": f}
+                  for i, f in enumerate(formas[:30])]
+    r = escolher_para_projeto(dashboards)
+    assert len(r["escolhas"]) == 30
+    assert r["alerta"] == ""
+    assert len(r["bibliotecas_do_projeto"]) >= 20
+    quatro = escolher_para_projeto([
         {"nome": "Receita no tempo", "forma": "serie_temporal"},
         {"nome": "Mapa de entregas", "forma": "geo_volume"},
         {"nome": "Rede de fornecedores", "forma": "rede"},
         {"nome": "Candles do fundo", "forma": "financeiro_candles"},
     ])
-    assert len(r["escolhas"]) == 4
-    assert "acervo nao e instalacao" in r["alerta"]
-    assert "lightweight_charts" in r["nao_vendorizadas"]
-    enxuto = escolher_para_projeto([{"nome": "Ranking", "forma": "categoria"}])
-    assert enxuto["alerta"] == ""
+    assert quatro["alerta"] == ""
+    assert "lightweight_charts" in quatro["nao_vendorizadas"]
