@@ -47,3 +47,16 @@ essa lista em `anatomia_obrigatoria` para a trava conferir.
 2. Vendorizar sob demanda, uma por PR, quando um projeto chamar a
    especialista (licença conferida na versão instalada).
 3. Trava: selo do cartão divergindo do manifesto reprova a publicação.
+
+## Quantidade flexível de dashboards (2026-12-25)
+
+Não existe número-alvo de dashboards — nem 5, nem 10, nem 30, nem 50.
+`planejar_dashboards(variaveis, analises)` inventaria as variáveis do
+projeto e as análises que elas sustentam; a quantidade é o **resultado**
+desse inventário. Projeto enxuto gera poucos, projeto rico gera muitos,
+e nenhum dashboard nasce só para encher painel: análise repetida (mesma
+pergunta + variáveis + forma) reprova nomeando, análise sem variável
+real reprova, variável fora do inventário reprova, e variável sem
+análise volta declarada em `variaveis_sem_analise` — nunca vira
+dashboard inventado. Cada dashboard planejado já sai com a melhor
+biblioteca das 25 escolhida para ele, sem limite de bibliotecas.
