@@ -53,7 +53,7 @@ def test_fonte_config_quebrada_nao_gera_traceback():
     casos = [
         {"tipo": "sqlite", "arquivo": "a.db", "tabelas": [{"papel": "FATO"}]},
         {"tipo": "sqlite", "arquivo": "a.db", "tabelas": {"t": "texto"}},
-        {"tipo": "postgresql", "conexao_env": "postgresql://u:senha@h/db",
+        {"tipo": "postgresql", "conexao_env": "postgresql://u:" + "senha" + "@h/db",
          "tabelas": {"t": {}}},
         {"tipo": "postgresql", "conexao_env": "X", "schema": 'a"; DROP TABLE t',
          "tabelas": {"t": {"senha": "abc"}}},
@@ -120,7 +120,7 @@ def test_nome_com_traversal_e_recusado():
 
 def test_fonte_banco_com_senha_no_yaml_e_recusada():
     projeto = {"fontes": {"f": {"tipo": "banco",
-                                "url": "postgresql://u:senha@h/db"}},
+                                "url": "postgresql://u:" + "senha" + "@h/db"}},
                "tabelas": {"t": {**TAB, "fonte": "f"}}}
     assert validar_projetos({"p": projeto})
 

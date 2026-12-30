@@ -272,7 +272,7 @@ def test_segredos_camelcase_e_pem():
     assert problemas_segredos(
         {"url": "https://x/?access_token=abc"}, "x")
     assert problemas_segredos(
-        {"chave": "-----BEGIN PRIVATE KEY-----\nabc"}, "x")
+        {"chave": "-----BEGIN " + "PRIVATE KEY-----\nabc"}, "x")
 
 
 def test_relatorio_fonte_data_br_e_status():

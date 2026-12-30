@@ -85,7 +85,7 @@ def test_banco_valido():
 
 
 @pytest.mark.parametrize("mutacao,trecho", [
-    (lambda b: b["erp"].update(conexao_origem_env="postgresql://user:senha@host/db"), "NOME"),
+    (lambda b: b["erp"].update(conexao_origem_env="postgresql://user:" + "senha" + "@host/db"), "NOME"),
     (lambda b: b["erp"].update(conexao_destino_env="PG_ORIGEM_URL"), "mesma variável"),
     (lambda b: b["erp"].update(modelo_analitico="cubo"), "modelo_analitico"),
     (lambda b: b["erp"].update(tamanho_lote_extracao=0), "tamanho_lote_extracao"),

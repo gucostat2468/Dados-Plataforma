@@ -27,8 +27,8 @@ O controle no cliente nao substitui o controle de acesso do servidor. Em fontes 
 1. Configure duas variaveis no `.env`, sem gravar segredos no YAML:
 
 ```dotenv
-PG_TREINO_URL=postgresql+psycopg2://leitor:senha@servidor-origem:5432/erp
-PG_ANALYTICS_URL=postgresql+psycopg2://etl:senha@servidor-analitico:5432/analytics
+PG_TREINO_URL=postgresql+psycopg2://leitor:<SENHA_NO_ENV>@servidor-origem:5432/erp
+PG_ANALYTICS_URL=postgresql+psycopg2://etl:<SENHA_NO_ENV>@servidor-analitico:5432/analytics
 ```
 
 2. Em `config/bancos.yaml`, defina `conexao_origem_env`, `conexao_destino_env`, `schema_origem`, schemas gerenciados no destino, tabelas permitidas e regras. As tabelas podem ser uma lista explicita; `"*"` e filtrado por `ignorar`.
@@ -182,7 +182,7 @@ python -m motor.relatorio_fonte --fonte loja_sqlite --saida relatorios
 Como configurar, em linguagem simples:
 
 1. No `.env`, coloque a conexão (a credencial nunca vai no YAML):
-   `LOJA_PG_URL=postgresql://leitor:senha@host:5432/loja` — troque pelo
+   `LOJA_PG_URL=postgresql://leitor:<SENHA_NO_ENV>@host:5432/loja` — troque pelo
    formato da sua fonte (`mysql://...`, `mongodb://...`, URL do Databricks
    SQL). SQLite não precisa: informe `arquivo: dados/loja.db`.
 2. Em `config/bancos.yaml`, na seção `fontes`, declare `tipo`

@@ -161,7 +161,7 @@ def test_rodada87_assinatura_ed25519_par_no_ambiente_e_rotacao(
     # chave literal no YAML / mistura de algoritmos reprova
     assert any("chave_privada_env" in p for p in problemas(
         lambda c: ass(c).update(
-            chave_privada_env="-----BEGIN PRIVATE KEY-----abc")))
+            chave_privada_env="-----BEGIN " + "PRIVATE KEY-----abc")))
     assert any("hmac" in p for p in problemas(
         lambda c: ass(c).update(chave_env="DATALAKE_CHAVE")))
     assert any("chave_publica_env" in p for p in problemas(

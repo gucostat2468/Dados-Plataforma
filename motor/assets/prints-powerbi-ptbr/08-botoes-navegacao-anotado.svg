@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+<rect width="1600" height="1000" fill="#f5f5f7"/><rect width="1600" height="42" fill="#fff"/>
+<text x="28" y="29" font-family="Arial" font-size="22" font-weight="700">Projeto — relatório</text>
+<text x="1370" y="29" font-family="Arial" font-size="20" fill="#6e6e73">Power BI Desktop</text>
+<rect y="42" width="1600" height="62" fill="#fff" stroke="#d2d2d7"/>
+<g font-family="Arial" font-size="25" fill="#1d1d1f"><text x="34" y="83">Arquivo</text><text x="150" y="83" font-weight="700">Página Inicial</text><text x="350" y="83">Inserir</text><text x="455" y="83">Modelagem</text><text x="625" y="83">Exibir</text><text x="725" y="83">Otimizar</text><text x="850" y="83">Ajuda</text></g>
+<rect x="0" y="104" width="62" height="820" fill="#fff" stroke="#d2d2d7"/>
+<g font-family="Arial" font-size="13" fill="#6e6e73" text-anchor="middle"><text x="31" y="175">Relatório</text><text x="31" y="255">Tabela</text><text x="31" y="335">Modelo</text><text x="31" y="415">DAX</text></g>
+<rect x="86" y="128" width="940" height="760" rx="14" fill="#fff" stroke="#d2d2d7"/>
+<rect x="110" y="152" width="892" height="64" rx="10" fill="#0071e3"/><text x="140" y="195" font-family="Arial" font-size="30" font-weight="700" fill="#fff">Visão do projeto</text>
+<g fill="#fff" stroke="#d2d2d7"><rect x="110" y="240" width="200" height="105" rx="14"/><rect x="334" y="240" width="200" height="105" rx="14"/><rect x="558" y="240" width="200" height="105" rx="14"/><rect x="782" y="240" width="220" height="105" rx="14"/><rect x="110" y="372" width="570" height="330" rx="14"/><rect x="704" y="372" width="298" height="330" rx="14"/></g>
+<polyline points="150,630 250,560 350,590 470,500 620,450" fill="none" stroke="#0071e3" stroke-width="7"/>
+<g fill="#0071e3"><circle cx="150" cy="630" r="10"/><circle cx="250" cy="560" r="10"/><circle cx="350" cy="590" r="10"/><circle cx="470" cy="500" r="10"/><circle cx="620" cy="450" r="10"/></g>
+<rect x="1060" y="120" width="500" height="768" rx="14" fill="#fff" stroke="#d2d2d7"/>
+<text x="1100" y="180" font-family="Arial" font-size="34" font-weight="700">Inserir → Botões</text>
+<g font-family="Arial"><rect x="1100" y="250" width="420" height="62" rx="12" fill="#f5f5f7" stroke="#d2d2d7"/><text x="1124" y="290" font-size="27" fill="#1d1d1f">Inserir</text><rect x="1100" y="342" width="420" height="62" rx="12" fill="#f5f5f7" stroke="#d2d2d7"/><text x="1124" y="382" font-size="27" fill="#1d1d1f">Botões</text><rect x="1100" y="434" width="420" height="62" rx="12" fill="#f5f5f7" stroke="#d2d2d7"/><text x="1124" y="474" font-size="27" fill="#1d1d1f">Navegador</text><rect x="1100" y="526" width="420" height="62" rx="12" fill="#f5f5f7" stroke="#d2d2d7"/><text x="1124" y="566" font-size="27" fill="#1d1d1f">Navegador da página</text><rect x="1100" y="618" width="420" height="62" rx="12" fill="#f5f5f7" stroke="#d2d2d7"/><text x="1124" y="658" font-size="27" fill="#1d1d1f">Páginas do relatório</text></g>
+<rect x="260" y="42" width="760" height="62" rx="16" fill="none" stroke="#d70015" stroke-width="8"/>
+<circle cx="260" cy="42" r="28" fill="#d70015"/><text x="260" y="52" font-family="Arial" font-size="30" font-weight="700" fill="#fff" text-anchor="middle">1</text>
+<rect y="924" width="1600" height="76" fill="#1d1d1f"/>
+<text x="28" y="972" font-family="Arial" font-size="27" font-weight="700" fill="#fff">Inserir, Botões, Navegador, Navegador da página.</text>
+<text x="1572" y="972" font-family="Arial" font-size="18" fill="#d2d2d7" text-anchor="end">Render em português — não é captura do seu computador</text>
+</svg>

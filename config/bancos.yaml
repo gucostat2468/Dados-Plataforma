@@ -978,7 +978,7 @@ bancos:
 # fontes:
 #   loja_postgres:
 #     tipo: postgresql
-#     conexao_env: LOJA_PG_URL        # .env: LOJA_PG_URL=postgresql://leitor:senha@host:5432/loja
+#     conexao_env: LOJA_PG_URL        # .env: LOJA_PG_URL=postgresql://leitor:<SENHA_NO_ENV>@host:5432/loja
 #     schema: public
 #     descricao: "Vendas da loja (PostgreSQL)"
 #     tabelas:
@@ -997,7 +997,7 @@ bancos:
 #     privacidade: {mascarar: [nome_cliente, email]}
 #   loja_mysql:
 #     tipo: mysql
-#     conexao_env: LOJA_MYSQL_URL     # .env: LOJA_MYSQL_URL=mysql://leitor:senha@host:3306/loja
+#     conexao_env: LOJA_MYSQL_URL     # .env: LOJA_MYSQL_URL=mysql://leitor:<SENHA_NO_ENV>@host:3306/loja
 #     tabelas:
 #       vendas:   {papel: FATO, chave: id_venda, coluna_data: data_venda}
 #       clientes: {papel: DIM, chave: id_cliente}
@@ -1009,7 +1009,7 @@ bancos:
 #       clientes: {papel: DIM, chave: id_cliente}
 #   loja_mongo:
 #     tipo: mongodb
-#     conexao_env: LOJA_MONGO_URL     # .env: LOJA_MONGO_URL=mongodb://usuario:senha@host:27017
+#     conexao_env: LOJA_MONGO_URL     # .env: LOJA_MONGO_URL=mongodb://usuario:<SENHA_NO_ENV>@host:27017
 #     banco: loja                     # database do MongoDB
 #     tabelas:
 #       vendas:   {papel: FATO, coluna_data: data_venda}   # coleção de mesmo nome
