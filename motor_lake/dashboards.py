@@ -116,6 +116,23 @@ def _base_recorte(item, n_categorias, unidade="categoria(s) somadas"):
     return texto
 
 
+def _recorte_periodos(completa, exibida):
+    """Recorte de períodos declarado: título sem recorte engana.
+
+    Série de 36 meses exibida nos últimos 24 saía com título
+    "jan/24 a dez/25" sem dizer que era recorte (frente B). Sem corte,
+    declara o período completo; com corte, declara os dois.
+    """
+    if len(exibida) >= len(completa):
+        return (f"período completo de {_rotulo_periodo(completa.index[0])} "
+                f"a {_rotulo_periodo(completa.index[-1])} "
+                f"({len(completa)} períodos)")
+    return (f"recorte dos últimos {len(exibida)} de {len(completa)} "
+            f"períodos; histórico completo de "
+            f"{_rotulo_periodo(completa.index[0])} a "
+            f"{_rotulo_periodo(completa.index[-1])}")
+
+
 def _painel_tendencia(t, cores):
     serie = t["serie"].tail(24)
     rotulos = [_rotulo_periodo(v) for v in serie.index]
@@ -126,7 +143,9 @@ def _painel_tendencia(t, cores):
     rot_primeiro = _rotulo_periodo(validos.index[0])
     rot_ultimo = _rotulo_periodo(validos.index[-1])
     var = ultimo / primeiro - 1 if primeiro > 0 else None
-    leitura = (f"De {fmt_valor(primeiro, t['formato'])} ({rot_primeiro}) para "
+    recorte_txt = _recorte_periodos(t["serie"], serie)
+    leitura = (f"Período exibido: {recorte_txt}. "
+               f"De {fmt_valor(primeiro, t['formato'])} ({rot_primeiro}) para "
                f"{fmt_valor(ultimo, t['formato'])} ({rot_ultimo})"
                + (f", variação de {fmt_pct(var, sinal=True)} no período. " if var is not None else ". ")
                + "A linha tracejada é a média móvel de 3 períodos: ela mostra a direção sem o ruído de cada "
@@ -146,7 +165,8 @@ def _painel_tendencia(t, cores):
     })
     tipos = {med: t["formato"], "Média móvel (3 períodos)": t["formato"]}
     return _painel("tendencia", "tendencia",
-                   f"Como {med.lower()} evoluiu de {rotulos[0]} a {rotulos[-1]}?",
+                   f"Como {med.lower()} evoluiu de {rotulos[0]} a {rotulos[-1]} "
+                   f"({recorte_txt})?",
                    leitura, "line", rotulos,
                    [_serie(med, serie.values, FAMILIAS["tendencia"][0]),
                     _serie("Média móvel (3 períodos)", movel.values, "#B85518", tracejada=True)],
@@ -166,11 +186,14 @@ def _painel_acumulado(t):
     rotulos = [_rotulo_periodo(v) for v in serie.index]
     tabela = pd.DataFrame({"Período": rotulos,
                            f"{med} acumulado": acumulado.values})
-    leitura = (f"Somando período a período, o acumulado chega a "
+    recorte_txt = _recorte_periodos(t["serie"], serie)
+    leitura = (f"Período exibido: {recorte_txt}. "
+               f"Somando período a período, o acumulado chega a "
                f"{fmt_valor(float(acumulado.iloc[-1]), t['formato'])}. A inclinação da área mostra "
                "onde o ritmo acelerou ou desacelerou.")
     return _painel("acumulado", "tendencia",
-                   f"Quanto {med.lower()} acumulou de {rotulos[0]} a {rotulos[-1]}?",
+                   f"Quanto {med.lower()} acumulou de {rotulos[0]} a {rotulos[-1]} "
+                   f"({recorte_txt})?",
                    leitura, "area", rotulos,
                    [_serie(f"{med} acumulado", acumulado.values, FAMILIAS["tendencia"][0])],
                    t["formato"], tabela, {f"{med} acumulado": t["formato"]}, eixo_y=med,
@@ -358,6 +381,7 @@ def _composicao_tempo(contexto, cores):
             pivo = pivo.iloc[ordem.argsort()]
         else:
             pivo = pivo.sort_index()
+        recorte_txt = _recorte_periodos(pivo, pivo.tail(12))
         pivo = pivo.tail(12)
         principais = pivo.sum().sort_values(ascending=False).head(5).index.tolist()
         resto = [c for c in pivo.columns if c not in principais]
@@ -376,7 +400,8 @@ def _composicao_tempo(contexto, cores):
         med, dim = _legivel(medida), _dim_texto(grupos[1])
         total_periodo = pivo[principais].sum(axis=1)
         lider = principais[int(np.argmax([pivo[c].sum() for c in principais]))]
-        leitura = (f"Cada coluna é um período e cada cor é um {dim} (a mesma cor em todo o relatório). "
+        leitura = (f"Período exibido: {recorte_txt}. "
+                   f"Cada coluna é um período e cada cor é um {dim} (a mesma cor em todo o relatório). "
                    f"{lider} é a maior fatia da composição; compare a altura total e a mistura de cores "
                    "entre o primeiro e o último período.")
         tabela = pd.DataFrame({"Período": categorias, **{str(c): pivo[c].astype(float).values
@@ -385,7 +410,7 @@ def _composicao_tempo(contexto, cores):
         tipos = {c: formatos.get(medida, "decimal") for c in tabela.columns if c != "Período"}
         return _painel("composicao-tempo", "composicao",
                        f"Como a mistura de {dim} em {med.lower()} mudou de "
-                       f"{categorias[0]} a {categorias[-1]}?",
+                       f"{categorias[0]} a {categorias[-1]} ({recorte_txt})?",
                        leitura, "column_stacked", categorias, series,
                        formatos.get(medida, "decimal"), tabela, tipos,
                        largura="inteira", eixo_y=med, medida=medida,

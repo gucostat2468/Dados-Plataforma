@@ -70,3 +70,32 @@ pode ser desligada por projeto em `visualizacao_web:` e a ausência é
 declarada com motivo no manifesto e no painel. HTML carregando
 biblioteca inativa, ou ativa sem script, reprova na trava do painel.
 Detalhe: `docs/visualizacao_web.md`.
+
+## Paridade 7+1 e inventário permanente executável (2026-12-22)
+
+Todas as esteiras (arquivos/planilhas, fontes e SQL) entregam o mesmo
+conjunto rastreável: 7 Excel base (`_dados`, `_qualidade`, `_modelo`,
+`_relatorio_completo`, `_relatorio_erros`,
+`_governanca_rastreabilidade`, `_devolucao_erros`) + 1 condicional
+declarado (`_relatorios`, só com relatório de negócio declarado;
+ausência nomeada no checklist). Não publicou: 3 Excel de controle
+(`_qualidade`, `_relatorio_erros`, `_governanca_rastreabilidade`) em
+qualquer esteira. Contrato executável em
+`motor_lake/contrato_entregas.py`; arquivo faltando sem ausência
+declarada reprova a publicação nomeando o arquivo.
+
+O inventário permanente de 80 funcionalidades virou trava no motor:
+cada projeto registra os 80 itens como entra (com evidência), não se
+aplica (com motivo) ou bloqueado (com motivo), gravado em
+`<projeto>_inventario_80.json` e na aba `checklist_inventario_80` do
+`_qualidade.xlsx`. Item sem registro reprova nomeando o item.
+
+Limites nomeados que continuam: snowflake dimensão→dimensão na
+esteira de arquivos é reprovado nomeado (fontes/SQL publicam o
+snowflake declarado); distintos oficial exige coluna original
+publicada; Databricks/Mongo têm conector implementado com homologação
+em servidor real pendente; MapLibre, Three.js, Vega-Lite/Deneb, GSAP,
+Leaflet e Observable Plot estão provadas em vitrine/PRUMO e ainda fora
+do painel deste motor (ECharts, D3 e deck.gl vendorizadas) — no
+inventário entram como bloqueado nomeado, nunca como "entra" fingido.
+O PRUMO é só gestão/leitura; quem gera e trava é este motor.

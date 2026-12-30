@@ -94,3 +94,19 @@ O motor aplica uma estrutura visual comum, inferencia de formatos numericos sema
 - A Visão Executiva mostra a recomendação principal e links internos para
   as abas 7 e 9. Ordem das abas: dados (1–6) → narrativa (7) → descobertas
   (8) → decisão (9) → qualidade (10) → glossário (11) → preditiva (12).
+
+## Regra permanente — máximo visual e de performance (2026-12-22)
+
+A mesma regra do painel vale para o Excel e toda a interface: teto de
+performance e qualidade de UI/UX que a expertise e as ferramentas
+podem proporcionar — dashboard com KPI numérico completo, navegação
+por hiperlinks, gráficos nativos com rótulo/legenda sempre visíveis,
+formatação condicional com legenda de extremos, impressão A4
+(`fitToWidth=1`, `fitToHeight=0`), painéis congelados e leitura no
+iPhone 8 sem app do Excel. Segmentação (slicer) só pela rota do
+arquivo-modelo provada em render; sem isso, ausência declarada nomeada
+(`AUSENCIAS_EXCEL_DECLARADAS`) com substituto hiperlink + filtro +
+tabela estruturada — nunca botão fingido. Prova de entrega inclui
+print e vídeo de tudo, sobre o código fechado; título de série com
+texto técnico vazado, gráfico sem rótulo e fonte oculta sem
+`show_hidden_data()` reprovam na garantia de entregas.

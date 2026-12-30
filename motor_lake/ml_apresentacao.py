@@ -176,9 +176,11 @@ def _narrativa_serie(serie, moeda, rotulo, periodo="período"):
     ]
     if not bt["aprovado"]:
         paragrafos.append(
-            "Atenção: nenhum modelo inteligente bateu o chute simples nesse ensaio. "
-            "O que está publicado é a referência simples, rotulada como tal — use como "
-            "ponto de partida, não como previsão confiável.")
+            "Atenção: nenhum modelo inteligente passou no critério de aprovação "
+            "desse ensaio (errar pelo menos 5% menos que o chute simples e vencer "
+            "na maioria das janelas da metade de aprovação — errar menos no total "
+            "não basta). O que está publicado é a referência simples, rotulada "
+            "como tal — use como ponto de partida, não como previsão confiável.")
     faixa = bt["faixa"]
     cobertura = ""
     if faixa.get("cobertura80") is not None:

@@ -1,0 +1,27 @@
+Base cartográfica offline do painel (base-cartografica-br.js)
+================================================================
+
+Gerada por motor_lake/gerar_base_cartografica.py em 2026-12-23 a partir de dado geográfico aberto:
+
+1. IBGE — Instituto Brasileiro de Geografia e Estatística.
+   API de Malhas Geográficas v3 (malha de UF e malha municipal,
+   qualidade mínima) e API de Localidades v1 (nomes).
+   https://servicodados.ibge.gov.br/api/docs/malhas
+   Dado público oficial brasileiro; atribuição ao IBGE.
+
+2. Natural Earth — 10m Roads (rodovias simplificadas,
+   recortadas no Brasil).
+   https://www.naturalearthdata.com/about/terms-of-use/
+   Domínio público (CC0 na prática): uso livre, atribuição
+   apreciada e registrada aqui.
+
+Transformações aplicadas (declaradas, sem inventar geografia):
+- coordenadas quantizadas em 1/2000 de grau (~55 m);
+- simplificação Douglas-Peucker leve (município 0.003°, UF 0.006°, rodovia 0.004°);
+- rodovias recortadas aos trechos dentro das UFs;
+- centro de cada UF calculado do próprio contorno (rótulo).
+
+Nível cartográfico: município, UF e rodovias. Rua e bairro NÃO
+estão nesta base: só aparecem com tile online (OpenStreetMap,
+© contribuidores do OpenStreetMap, ODbL) ou se o dado do
+projeto trouxer esse nível — o painel declara o nível na tela.

@@ -765,7 +765,12 @@ def avaliar_regras(tabelas: dict, regras: list[dict], sensiveis=None,
                                ["chave órfã"] * int(orfa.sum()))
             continue
         if tipo == "condicional":
-            q, e = regra.get("quando") or {}, regra.get("entao") or {}
+            # quando/entao como texto (ex.: "status == 'X'") é erro de
+            # configuração já nomeado por validar_regras; aqui não quebra
+            # com AttributeError cru — regra malformada simplesmente não
+            # avalia, como regex inválida no tipo formato.
+            q = regra.get("quando") if isinstance(regra.get("quando"), dict) else {}
+            e = regra.get("entao") if isinstance(regra.get("entao"), dict) else {}
             if q.get("coluna") in df.columns and e.get("coluna") in df.columns:
                 for idx in df.index:
                     if _vazio(df.at[idx, q["coluna"]]) or not _comparar(

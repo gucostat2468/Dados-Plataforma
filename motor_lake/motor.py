@@ -41,7 +41,8 @@ from motor_lake.privacidade import (colunas_sensiveis, mascarar_tabelas,
                                     mascarar_valor, sensiveis_para_relatorio)
 from motor_lake import config as cfg
 from motor_lake.caminhos import BRONZE, CONTROLE, GOLD, SILVER, migrar_pastas_antigas
-from motor_lake.design import FORMATO_EXCEL, NAVY, configurar_pagina, tipo_sem_milhar
+from motor_lake.design import (FORMATO_EXCEL, NAVY, configurar_pagina,
+                               largura_coluna_numero, tipo_sem_milhar)
 from motor_lake.excel_saida import _legivel, escrever_livro_modelo, escrever_livro_relatorios
 from motor_lake.guia_modelo import gerar_guia
 from motor_lake.limpeza import (
@@ -1712,7 +1713,14 @@ def escrever_excel(abas, caminho, formatos=None, legivel=False):
                 amostra = df[col].dropna().astype(str).head(500)
                 maior = max([len(str(col)), *(len(v) for v in amostra)], default=12)
                 largura = min(max(maior + 3, 13), 42)
-                ws.set_column(j, j, largura, estilos.get(tipo_sem_milhar(col, formatos.get(col))))
+                formato_col = tipo_sem_milhar(col, formatos.get(col))
+                if formato_col in FORMATO_EXCEL:
+                    # número formatado pt-BR é mais largo que o valor cru:
+                    # a coluna precisa caber "R$ 13.491.645,95" inteiro
+                    largura = max(largura, largura_coluna_numero(
+                        df[col].dropna().head(500).tolist(), formato_col,
+                        minima=13, maxima=42))
+                ws.set_column(j, j, largura, estilos.get(formato_col))
 
 
 def gravar_json_relatorio(df, formatos, r, caminho, detalhe=None):
@@ -2137,6 +2145,38 @@ def _garantia_entregas_arquivos(nome, projeto, resultado, tmp, dims_pub,
 
     problemas, entregas = [], {}
     gold, silver_dir = tmp / "gold", tmp / "silver"
+    # PARIDADE 7+1 + INVENTÁRIO 80 (regra 2026-12-22), também em arquivos
+    from motor_lake.contrato_entregas import (
+        conjunto_esperado, conferir_inventario, gravar_registro_inventario,
+        registro_do_projeto)
+    _registro_inv = registro_do_projeto(
+        "arquivos", projeto, tabelas={**dims_pub, **fatos_pub},
+        relatorios_declarados=bool(relatorios_pub))
+    problemas += conferir_inventario(_registro_inv)
+    # aba do inventário no _qualidade publicado: prometida, então trava
+    _qualidade_xlsx = silver_dir / f"{nome}_qualidade.xlsx"
+    if _qualidade_xlsx.is_file():
+        try:
+            import openpyxl as _openpyxl
+            _livro = _openpyxl.load_workbook(
+                _qualidade_xlsx, read_only=True)
+            _abas = _livro.sheetnames
+            _livro.close()
+        except Exception:  # noqa: BLE001 - conferir_planilha nomeia
+            _abas = []
+        if "checklist_inventario_80" not in _abas:
+            problemas.append(
+                f"paridade de relatórios: {nome}_qualidade.xlsx "
+                "publicado sem a aba checklist_inventario_80 "
+                "(inventário de 80 itens entra sempre, publicado ou não)")
+    for _arquivo in conjunto_esperado(
+            nome, publicado=True,
+            relatorios_declarados=bool(relatorios_pub)):
+        if not (gold / _arquivo).is_file() and not (silver_dir / _arquivo).is_file():
+            problemas.append(
+                f"paridade de relatórios: {_arquivo} faltando sem "
+                "ausência declarada (conjunto 7 base + 1 condicional)")
+    gravar_registro_inventario(gold, nome, _registro_inv)
     for chave, entrega in (("aviso_relatorio_completo", "relatório completo"),
                            ("aviso_relatorio_erros", "erros/governança"),
                            ("aviso_guia_power_bi", "guia Power BI/DAX"),
@@ -2814,7 +2854,16 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
                                   for nt, r in resultado["tabelas"].items()])
         avisos = pd.DataFrame([{"tabela": nt, **a} for nt, r in resultado["tabelas"].items() for a in r["avisos"]])
         copias = pd.DataFrame([{"tabela": nt, **c} for nt, r in resultado["tabelas"].items() for c in r["copias"]])
+        from motor_lake.contrato_entregas import (
+            checklist_df as _checklist_df, registro_do_projeto as _registro_proj)
         escrever_excel({"resumo": resumo_df, "colunas": pd.DataFrame(qualidade),
+                        # inventário de 80 itens SEMPRE no _qualidade,
+                        # publicado ou não (antes só no não-publicou)
+                        "checklist_inventario_80": _checklist_df(_registro_proj(
+                            "arquivos", projeto,
+                            tabelas={**dims_pub, **fatos_pub},
+                            relatorios_declarados=bool(
+                                projeto.get("relatorios")))),
                         "de_para": pd.DataFrame(de_paras, columns=["tabela", "coluna", "como_chegou", "padronizado"]),
                         "avisos_de_colunas": avisos if len(avisos) else pd.DataFrame({"aviso": ["nenhum"]}),
                         "arquivos_copiados": copias if len(copias) else pd.DataFrame({"aviso": ["nenhum"]}),
@@ -3299,6 +3348,19 @@ def _processar_sem_trava(nome, raiz_lake="datalake", arquivo_config=cfg.ARQUIVO_
                 qualidade_ctx,
                 pasta_controle / f"{nome}_governanca_rastreabilidade.xlsx",
                 projeto=projeto)
+            # não publicou: 3 Excel de controle em qualquer esteira
+            # (qualidade entra junto de erros e governança)
+            from motor_lake.contrato_entregas import (
+                checklist_df, registro_do_projeto)
+            escrever_excel(
+                {"resumo": pd.DataFrame([qualidade_ctx["resumo"]]),
+                 "checklist_inventario_80": checklist_df(
+                     registro_do_projeto(
+                         "arquivos", projeto,
+                         tabelas={**silver, **dims, **fatos},
+                         relatorios_declarados=bool(
+                             projeto.get("relatorios"))))},
+                pasta_controle / f"{nome}_qualidade.xlsx", legivel=True)
             gravar_auditoria_jsonl(pasta_controle / "auditoria_qualidade.jsonl",
                                    qualidade_ctx)
         except Exception as erro:  # noqa: BLE001

@@ -27,7 +27,9 @@ import re
 TIPOS_COLUNA = {"texto", "numero", "inteiro", "data", "email", "telefone", "cpf", "booleano"}
 GRAFICOS = {"linha", "barras", "heatmap", "tabela", "empilhado", "mapa",
             "sankey", "calendario", "treemap", "chord", "paralelas",
-            "arvore", "trips", "heatmap_geo", "colunas3d"}
+            "arvore", "trips", "heatmap_geo", "colunas3d", "mapa_ruas",
+            "mapa_leve", "cena3d", "especificacao", "vega", "exploracao",
+            "animacao", "mudanca"}
 FORMATOS = {"moeda", "percentual", "inteiro", "decimal"}
 AGREGACOES = {"soma", "media", "minimo", "maximo", "contagem", "distintos", "percentual",
               "unico", "semiaditiva"}
@@ -725,7 +727,8 @@ _CAMPOS = {
                   "titulo", "descricao", "aba", "grafico", "principal",
                   "cores", "cor", "cor_por", "ordem", "base_minima", "meta"},
     "privacidade": {"mascarar_automatico", "mascarar", "nao_mascarar"},
-    "visualizacao_web": {"echarts", "d3", "deck_gl"},
+    "visualizacao_web": {"echarts", "d3", "deck_gl", "maplibre", "three",
+                         "vega_lite", "gsap", "leaflet", "observable_plot"},
     "identidade": {"cor_primaria", "cor_secundaria", "logo_arquivo", "logo_origem"},
     "funcionalidades": {"filtro_cruzado", "visoes_salvas",
                         "detalhe_ao_clicar"},
@@ -1027,12 +1030,15 @@ def _validar_visualizacao_web(problemas, base, projeto):
         return
     if not isinstance(viz, dict):
         problemas.append(f"{base}.visualizacao_web: precisa ser um mapa "
-                         "(echarts, d3, deck_gl: true/false)")
+                         "(as 9 bibliotecas: echarts, d3, deck_gl, maplibre, three, "
+            "vega_lite, gsap, leaflet, observable_plot: true/false)")
         return
     _typos(problemas, f"{base}.visualizacao_web", viz,
            "visualizacao_web", estrito=True)
     for chave, valor in viz.items():
-        if chave in ("echarts", "d3", "deck_gl") and not isinstance(valor, bool):
+        if chave in ("echarts", "d3", "deck_gl", "maplibre", "three",
+                     "vega_lite", "gsap", "leaflet",
+                     "observable_plot") and not isinstance(valor, bool):
             problemas.append(
                 f"{base}.visualizacao_web.{chave}: true ou false "
                 f"(veio {valor!r})")

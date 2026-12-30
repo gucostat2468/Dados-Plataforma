@@ -1,0 +1,7 @@
+GSAP 3.15.1 + Flip 3.15.1 (gsap.min.js, Flip.min.js)
+Copyright 2026, GreenSock. All rights reserved.
+
+Licenca padrao da GreenSock (nao e licenca open source OSI): uso sujeito
+aos termos em https://gsap.com/standard-license — declarada aqui sem
+disfarce. O aviso de copyright e o @license estao no cabecalho de cada
+arquivo vendorizado e devem ser mantidos.

@@ -22,10 +22,15 @@ _TOKENS_PESSOAIS = {
     "nascimento", "aniversario", "sobrenome", "cep", "titular",
     "logradouro", "complemento", "diagnostico", "doenca", "cid",
     "salario", "remuneracao", "pix", "token", "segredo", "genero",
-    "sexo", "raca", "religiao", "deficiencia", "prontuario",
-    "documento", "cnh", "matricula", "login", "latitude", "longitude",
+    "raca", "religiao", "deficiencia", "prontuario",
+    "documento", "cnh", "matricula", "login",
     "conta", "cartao", "agencia",
 }
+# Fora da lista de propósito: "sexo" (atributo demográfico agregado,
+# não identifica ninguém sozinho) e "latitude"/"longitude" (coordenada
+# do lugar/loja/CD — mascarar destruía o mapa deck.gl, que virava 100%
+# "Não informado"). Quem precisar proteger coordenada de pessoa declara
+# em privacidade.mascarar; a declaração explícita continua mandando.
 _PESSOAS = {
     "cliente", "colaborador", "funcionario", "paciente", "pessoa",
     "titular", "responsavel", "aluno", "usuario", "mae", "pai",

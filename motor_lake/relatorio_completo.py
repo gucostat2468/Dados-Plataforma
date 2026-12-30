@@ -3178,7 +3178,8 @@ def _resumo_ml_leigo(texto):
              .replace("bateu o baseline no backtest",
                       "errou menos que a conta simples no teste com o passado")
              .replace("Nenhum modelo bateu o baseline no backtest",
-                      "Nenhum modelo errou menos que a conta simples no teste com o passado")
+                      "Nenhum modelo passou no critério de aprovação contra "
+                      "a conta simples no teste com o passado")
              .replace("faixa 80%:", "faixa provável:")
              .replace("tendência + sazonalidade + lags",
                       "tendência, sazonalidade e meses anteriores"))
@@ -3454,7 +3455,9 @@ def _inteligencia_preditiva_ml(lv, c):
             f"errou {ap.fmt_valor(chute['mae'], moeda)}. " +
             (f"Modelo aprovado: {bt['escolhido']}."
              if bt["aprovado"] else
-             "NENHUM modelo bateu o chute simples: o publicado é a referência "
+             "NENHUM modelo passou no critério de aprovação contra o chute "
+             "simples (errar pelo menos 5% menos e vencer na maioria das "
+             "janelas da metade de aprovação): o publicado é a referência "
              "simples, rotulada — sem fingir precisão."),
             fundo="#EDF2FA", tamanho=10)
         linha = lv.tabela(
@@ -3530,7 +3533,8 @@ def _inteligencia_preditiva_ml(lv, c):
         if "Motivo da decisão" in pan:
             pan["Motivo da decisão"] = (pan["Motivo da decisão"].astype(str)
                 .str.replace("não foi o melhor no backtest ou não bateu o baseline",
-                             "não errou menos que a conta simples no teste com o passado",
+                             "não foi o modelo escolhido no teste com o "
+                             "passado (só um modelo é publicado por tarefa)",
                              regex=False)
                 .str.replace("bateu o baseline com margem e na maioria das janelas",
                              "errou menos que a conta simples, com margem e na maioria dos testes",
