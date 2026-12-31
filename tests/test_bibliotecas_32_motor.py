@@ -78,3 +78,19 @@ def test_seletor_auditoria_nao_aleatoria_e_stack():
 def test_todas_prometem_renderizar_com_adaptador():
     for forma in ("filtro_cruzado_grande", "relatorio_sql"):
         assert escolher_biblioteca(forma)["pode_renderizar_agora"] is True
+
+def test_servidor_http_local_painel_existe():
+    from pathlib import Path
+    texto = Path("motor_lake/servir_painel.py").read_text(encoding="utf-8")
+    assert "ThreadingHTTPServer" in texto and "127.0.0.1" in texto
+
+def test_catalogo_ia_bigdata_completo_e_opcional():
+    from motor_lake.catalogo_ia_bigdata import CATALOGO_IA_BIGDATA, escolher_ia_bigdata, estado_ia_bigdata
+    assert set(CATALOGO_IA_BIGDATA)=={"langchain","langgraph","pytorch","tensorflow","huggingface","pyspark"}
+    assert escolher_ia_bigdata("agente RAG com ferramentas")=="langgraph"
+    assert escolher_ia_bigdata("big data distribuído")=="pyspark"
+    assert all("instalado" in v for v in estado_ia_bigdata().values())
+
+def test_verificar_ambiente_declara_provas():
+    from motor_lake.verificar_ambiente import verificar
+    r=verificar(); assert "postgres_url_configurada" in r and "iphone8" in r and "deneb" in r
