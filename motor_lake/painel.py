@@ -335,6 +335,11 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
             for arquivo in (BIBLIOTECAS[nome_lib]["scripts"]
                             + BIBLIOTECAS[nome_lib].get("estilos", [])):
                 copiar_atomico(TEMPLATES / arquivo, pasta_dest / arquivo)
+            if nome_lib in ("cesium", "perspective", "mosaic"):
+                import shutil
+                shutil.copytree(TEMPLATES / "vendor" / nome_lib,
+                                pasta_dest / "vendor" / nome_lib,
+                                dirs_exist_ok=True)
     # base cartográfica offline (IBGE/Natural Earth): acompanha o
     # painel só quando alguma biblioteca de mapa está ativa — sem
     # ela, offline o mapa desenharia em fundo vazio (defeito 22/12)
