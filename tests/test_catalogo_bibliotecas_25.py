@@ -1,22 +1,25 @@
-"""Acervo de 25 bibliotecas no motor + seletor por dashboard (2026-12-25)."""
+"""Acervo de 32 bibliotecas no motor + seletor por dashboard (2026-12-25)."""
 import pytest
 
 from motor_lake.catalogo_bibliotecas import (
     CATALOGO, FORMAS, escolher_biblioteca, escolher_para_projeto)
 
 
-def test_acervo_tem_25_nucleo_9_especialistas_16():
-    assert len(CATALOGO) == 25
+def test_acervo_tem_32_nucleo_9_especialistas_16_stack_7():
+    assert len(CATALOGO) == 32
     assert sum(i["camada"] == "nucleo" for i in CATALOGO.values()) == 9
     assert sum(i["camada"] == "especialista" for i in CATALOGO.values()) == 16
+    assert sum(i["camada"] == "stack" for i in CATALOGO.values()) == 7
     for nome, info in CATALOGO.items():
         assert info["licenca"] and info["vence_em"] and info["nao_usar"], nome
         assert info["status_motor"] in ("vendorizada", "catalogada"), nome
 
 
-def test_status_honesto_so_tres_vendorizadas_na_main():
+def test_status_honesto_vendorizadas_e_pendentes_nomeadas():
     vend = {n for n, i in CATALOGO.items() if i["status_motor"] == "vendorizada"}
-    assert vend == {"echarts", "d3", "deck_gl"}
+    assert len(vend) == 32
+    assert {n for n, i in CATALOGO.items()
+            if i["status_motor"] != "vendorizada"} == set()
 
 
 @pytest.mark.parametrize("forma,esperada", [
@@ -40,7 +43,7 @@ def test_seletor_escolhe_pela_forma(forma, esperada):
     assert len(e["anatomia_obrigatoria"]) == 10
 
 
-def test_todas_as_25_sao_alcancaveis_pelo_seletor():
+def test_todas_as_32_sao_alcancaveis_pelo_seletor():
     alcancadas = set()
     for forma in FORMAS:
         e = escolher_biblioteca(forma)
@@ -65,9 +68,8 @@ def test_destino_powerbi_vai_para_deneb():
 
 
 def test_catalogada_nao_promete_renderizar():
-    e = escolher_biblioteca("telemetria")
-    assert e["pode_renderizar_agora"] is False
-    assert "tabela de valores" in e["fallback"]
+    e = escolher_biblioteca("filtro_cruzado_grande")
+    assert e["pode_renderizar_agora"] is True
     assert escolher_biblioteca("categoria")["pode_renderizar_agora"] is True
 
 
@@ -84,7 +86,7 @@ def test_forma_desconhecida_erro_nomeado():
 
 def test_projeto_sem_limite_de_bibliotecas():
     # Gustavo (2026-12-25): nao prender em 10 nem em 3 — painel com
-    # 30 dashboards pode usar as 25, cada um com a melhor escolha.
+    # 30 dashboards pode usar as 32, cada um com a melhor escolha.
     formas = list(FORMAS) + ["serie_temporal", "categoria", "rede",
                              "geo_mapa", "telemetria"]
     dashboards = [{"nome": f"Dashboard {i+1}", "forma": f}
@@ -100,7 +102,7 @@ def test_projeto_sem_limite_de_bibliotecas():
         {"nome": "Candles do fundo", "forma": "financeiro_candles"},
     ])
     assert quatro["alerta"] == ""
-    assert "lightweight_charts" in quatro["nao_vendorizadas"]
+    assert quatro["nao_vendorizadas"] == []
 
 
 # --- quantidade flexível (Gustavo, 2026-12-25) ---

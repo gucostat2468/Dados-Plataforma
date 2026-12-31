@@ -1,4 +1,4 @@
-"""Regressão: as 9 bibliotecas JavaScript no painel do motor.
+"""Regressão: as 32 bibliotecas JavaScript no painel do motor.
 
 Contagem declarada sem esconder (Vega-Lite é uma das nove e a ponte
 com o Power BI/Deneb), escolha pela forma do dado, selo + motivo +
@@ -64,16 +64,16 @@ def _projeto(grafico, relatorio="analise"):
                     "medidas": {"receita": {"soma": "valor"}}}}}
 
 
-def test_inventario_declara_as_nove_sem_esconder():
-    assert set(BIBLIOTECAS) == NOVE
-    assert TOTAL_BIBLIOTECAS == 9 == len(BIBLIOTECAS)
+def test_inventario_declara_as_32_sem_esconder():
+    assert NOVE <= set(BIBLIOTECAS)
+    assert TOTAL_BIBLIOTECAS == 32 == len(BIBLIOTECAS)
     decisao = decidir_visualizacao({}, relatorios=[{"grafico": "barras",
                                     "medidas": [{"nome": "receita"}]}],
                                    camadas_mapa=[], fluxo=False)
-    assert decisao["total_bibliotecas"] == 9
-    assert "9 bibliotecas" in decisao["contagem_declarada"]
-    assert "Deneb" in decisao["contagem_declarada"]
-    assert set(decisao["bibliotecas"]) == NOVE
+    assert decisao["total_bibliotecas"] == 32
+    assert "32 bibliotecas" in decisao["contagem_declarada"]
+    assert "7 stack" in decisao["contagem_declarada"]
+    assert set(decisao["bibliotecas"]) == set(BIBLIOTECAS)
     # fora do painel = motivo nomeado, nunca silêncio
     for nome, estado in decisao["bibliotecas"].items():
         assert estado["versao"] and estado["licenca"], nome

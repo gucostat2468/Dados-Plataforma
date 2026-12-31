@@ -1,0 +1,10 @@
+# IA/big data opcional — instale só o extra da demanda
+langchain>=0.3
+langgraph>=0.2
+transformers>=4.40
+# deep learning: escolha UM caminho por projeto
+# torch>=2.3
+# tensorflow>=2.16
+# big data distribuído
+# pyspark>=3.5
+psycopg2-binary>=2.9

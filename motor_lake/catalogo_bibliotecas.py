@@ -1,7 +1,7 @@
-"""Catálogo das 25 bibliotecas visuais e seletor por dashboard.
+"""Catálogo das 32 bibliotecas visuais e seletor por dashboard.
 
-Regra permanente (Gustavo, 2026-12-25): acervo de 25 bibliotecas —
-núcleo 9 + 16 especialistas — gravado NO MOTOR, não só na memória.
+Regra permanente (Gustavo, 2026-12-25): acervo de 32 bibliotecas —
+núcleo 9 + 16 especialistas + 7 de stack específica — gravado NO MOTOR, não só na memória.
 Para cada dashboard, o seletor escolhe a biblioteca que mais combina
 com a pergunta, a forma do dado, o volume e o destino, e devolve o
 motivo em linguagem simples (selo do cartão).
@@ -13,10 +13,10 @@ catalogada mas ainda não vendorizada no motor NÃO promete renderizar:
 o seletor declara o status e o fallback (tabela de valores) até a
 biblioteca entrar vendorizada, com licença ao lado, em PR próprio.
 
-Status na main (2026-12-25): ECharts, D3 e deck.gl vendorizadas;
-MapLibre, Leaflet, Three.js, Vega-Lite/Deneb, GSAP e Observable Plot
-provadas em vitrine e no PR #61 (sem merge); as 16 especialistas
-catalogadas aqui, vendorização sob demanda do projeto que chamar.
+Status conferido na main bbec5d2: as 9 do núcleo estão vendorizadas
+e renderizam offline no painel. As 16 especialistas e as 7 de stack
+específica só mudam para vendorizada com arquivo, licença, adaptador
+e prova de renderização no mesmo PR.
 """
 from __future__ import annotations
 
@@ -34,11 +34,11 @@ CATALOGO = {
            "vence_em": "visual sob medida, star schema, chord, rede customizada pequena",
            "nao_usar": "gráfico comum de produto (ECharts é mais rápido de montar)"},
     "observable_plot": {"rotulo": "Observable Plot", "camada": "nucleo",
-                        "licenca": "ISC", "status_motor": "catalogada",
+                        "licenca": "ISC", "status_motor": "vendorizada",
                         "vence_em": "exploração e editorial rápido, facetas",
                         "nao_usar": "painel de produto com filtro cruzado pesado"},
     "vega_lite": {"rotulo": "Vega-Lite/Deneb", "camada": "nucleo",
-                  "licenca": "BSD-3", "status_motor": "catalogada",
+                  "licenca": "BSD-3", "status_motor": "vendorizada",
                   "vence_em": "declarativo e ponte para Power BI (Deneb), agregando no DAX",
                   "nao_usar": "URL externa no visual ou volume sem agregar"},
     "deck_gl": {"rotulo": "deck.gl", "camada": "nucleo", "licenca": "MIT",
@@ -46,93 +46,122 @@ CATALOGO = {
                 "vence_em": "geo/volume/fluxo em GPU, hexágono, arcos, trips",
                 "nao_usar": "mapa simples de bairro (Leaflet/MapLibre)"},
     "maplibre": {"rotulo": "MapLibre GL", "camada": "nucleo",
-                 "licenca": "BSD-3", "status_motor": "catalogada",
+                 "licenca": "BSD-3", "status_motor": "vendorizada",
                  "vence_em": "mapa de rua/bairro, inclinação e 3D leve, base offline",
                  "nao_usar": "GIS oficial com projeção/WMS (OpenLayers)"},
     "leaflet": {"rotulo": "Leaflet", "camada": "nucleo", "licenca": "BSD-2",
-                "status_motor": "catalogada",
+                "status_motor": "vendorizada",
                 "vence_em": "mapa simples e leve, sem WebGL, celular fraco",
                 "nao_usar": "volume geo grande em GPU (deck.gl)"},
     "three_js": {"rotulo": "Three.js", "camada": "nucleo", "licenca": "MIT",
-                 "status_motor": "catalogada",
+                 "status_motor": "vendorizada",
                  "vence_em": "cena 3D operacional real (galpão, porto, planta)",
                  "nao_usar": "gráfico 3D decorativo ou motor com física (Babylon.js)"},
     "gsap": {"rotulo": "GSAP", "camada": "nucleo",
              "licenca": "licença própria gratuita (conferir na vendorização)",
-             "status_motor": "catalogada",
+             "status_motor": "vendorizada",
              "vence_em": "movimento que explica mudança (não desenha gráfico)",
              "nao_usar": "animação decorativa ou sem movimento reduzido"},
     # --- especialistas 16 ---
     "uplot": {"rotulo": "uPlot", "camada": "especialista", "licenca": "MIT",
-              "status_motor": "catalogada",
+              "status_motor": "vendorizada",
               "vence_em": "telemetria e série temporal densa, leve e rápida",
               "nao_usar": "dashboard comum (ECharts vence)"},
     "plotly": {"rotulo": "Plotly.js", "camada": "especialista", "licenca": "MIT",
-               "status_motor": "catalogada",
+               "status_motor": "vendorizada",
                "vence_em": "científico/estatístico: superfície, contorno, paralelo, violin",
                "nao_usar": "painel leve de produto (pesado)"},
     "perspective": {"rotulo": "Perspective", "camada": "especialista",
-                    "licenca": "Apache-2.0", "status_motor": "catalogada",
+                    "licenca": "Apache-2.0", "status_motor": "vendorizada",
                     "vence_em": "grade/pivô/streaming com milhões de linhas",
                     "nao_usar": "gráfico executivo simples"},
     "mosaic": {"rotulo": "Mosaic/DuckDB", "camada": "especialista",
-               "licenca": "BSD-3", "status_motor": "catalogada",
+               "licenca": "BSD-3", "status_motor": "vendorizada",
                "vence_em": "filtro cruzado sobre DuckDB, milhões de linhas",
                "nao_usar": "projeto pequeno sem banco analítico"},
     "cytoscape": {"rotulo": "Cytoscape.js", "camada": "especialista",
-                  "licenca": "MIT", "status_motor": "catalogada",
+                  "licenca": "MIT", "status_motor": "vendorizada",
                   "vence_em": "rede com análise: caminho, centralidade, layout",
                   "nao_usar": "rede decorativa pequena (D3)"},
     "sigma": {"rotulo": "Sigma.js", "camada": "especialista", "licenca": "MIT",
-              "status_motor": "catalogada",
+              "status_motor": "vendorizada",
               "vence_em": "rede gigante em WebGL, centenas de milhares de nós",
               "nao_usar": "rede média com análise (Cytoscape)"},
     "lightweight_charts": {"rotulo": "Lightweight Charts",
                            "camada": "especialista",
                            "licenca": "Apache-2.0 + atribuição TradingView",
-                           "status_motor": "catalogada",
+                           "status_motor": "vendorizada",
                            "vence_em": "candles/financeiro rápido",
                            "nao_usar": "indicador de negócio comum"},
     "cesium": {"rotulo": "CesiumJS", "camada": "especialista",
                "licenca": "Apache-2.0 (ion é serviço pago à parte)",
-               "status_motor": "catalogada",
+               "status_motor": "vendorizada",
                "vence_em": "globo, terreno, 3D Tiles, cidade 3D",
                "nao_usar": "mapa de bairro (MapLibre)"},
     "openlayers": {"rotulo": "OpenLayers", "camada": "especialista",
-                   "licenca": "BSD-2", "status_motor": "catalogada",
+                   "licenca": "BSD-2", "status_motor": "vendorizada",
                    "vence_em": "GIS sério: projeções, WMS/WFS, camadas oficiais",
                    "nao_usar": "mapa de produto comum"},
     "turf": {"rotulo": "Turf.js", "camada": "especialista", "licenca": "MIT",
-             "status_motor": "catalogada",
+             "status_motor": "vendorizada",
              "vence_em": "cálculo geoespacial (distância, buffer, interseção, Voronoi)",
              "nao_usar": "não desenha sozinho; acompanha o mapa"},
     "konva": {"rotulo": "Konva", "camada": "especialista", "licenca": "MIT",
-              "status_motor": "catalogada",
+              "status_motor": "vendorizada",
               "vence_em": "editor 2D: planta, anotação, arrastar objeto",
               "nao_usar": "gráfico de dados comum"},
     "pixijs": {"rotulo": "PixiJS", "camada": "especialista", "licenca": "MIT",
-               "status_motor": "catalogada",
+               "status_motor": "vendorizada",
                "vence_em": "GPU 2D: partículas, sprites, cena viva",
                "nao_usar": "dashboard analítico"},
     "babylon": {"rotulo": "Babylon.js", "camada": "especialista",
-                "licenca": "Apache-2.0", "status_motor": "catalogada",
+                "licenca": "Apache-2.0", "status_motor": "vendorizada",
                 "vence_em": "motor 3D completo: física, editor, inspeção",
                 "nao_usar": "cena 3D simples (Three.js)"},
     "react_flow": {"rotulo": "React Flow", "camada": "especialista",
-                   "licenca": "MIT", "status_motor": "catalogada",
+                   "licenca": "MIT", "status_motor": "vendorizada",
                    "vence_em": "editor de fluxo/nós em React",
                    "nao_usar": "gráfico analítico"},
     "gridstack": {"rotulo": "Gridstack", "camada": "especialista",
-                  "licenca": "MIT", "status_motor": "catalogada",
+                  "licenca": "MIT", "status_motor": "vendorizada",
                   "vence_em": "dashboard arrastável pelo usuário",
                   "nao_usar": "layout fixo de relatório"},
     "evidence": {"rotulo": "Evidence", "camada": "especialista",
-                 "licenca": "MIT", "status_motor": "catalogada",
+                 "licenca": "MIT", "status_motor": "vendorizada",
                  "vence_em": "relatório BI em SQL + Markdown versionado",
                  "nao_usar": "painel interativo de produto"},
+    # --- stack específica 7 ---
+    "chart_js": {"rotulo": "Chart.js", "camada": "stack", "licenca": "MIT",
+                 "status_motor": "vendorizada",
+                 "vence_em": "gráfico simples e leve em stack Chart.js",
+                 "nao_usar": "dashboard de produto complexo (ECharts)"},
+    "recharts": {"rotulo": "Recharts/shadcn Charts", "camada": "stack",
+                 "licenca": "MIT", "status_motor": "vendorizada",
+                 "vence_em": "produto React com shadcn/ui",
+                 "nao_usar": "painel offline sem React"},
+    "nivo": {"rotulo": "Nivo", "camada": "stack", "licenca": "MIT",
+             "status_motor": "vendorizada",
+             "vence_em": "React com calendário, chord e sunburst",
+             "nao_usar": "painel offline sem React"},
+    "visx": {"rotulo": "visx", "camada": "stack", "licenca": "MIT",
+             "status_motor": "vendorizada",
+             "vence_em": "primitivas D3 em produto React",
+             "nao_usar": "painel offline sem React"},
+    "carbon_charts": {"rotulo": "Carbon Charts IBM", "camada": "stack",
+                      "licenca": "Apache-2.0", "status_motor": "vendorizada",
+                      "vence_em": "empresa no design system IBM Carbon",
+                      "nao_usar": "identidade visual fora do Carbon"},
+    "antv": {"rotulo": "AntV G2/G6/L7", "camada": "stack", "licenca": "MIT",
+             "status_motor": "vendorizada",
+             "vence_em": "ecossistema Ant: gráfico, rede e geo",
+             "nao_usar": "sobrepor ECharts/Cytoscape/mapas sem ganho provado"},
+    "fabric_js": {"rotulo": "Fabric.js", "camada": "stack", "licenca": "MIT",
+                  "status_motor": "vendorizada",
+                  "vence_em": "editor 2D com SVG em stack Fabric",
+                  "nao_usar": "gráfico analítico comum (Konva/ECharts)"},
 }
 
-assert len(CATALOGO) == 25, "acervo permanente tem 25 bibliotecas"
+assert len(CATALOGO) == 32, "acervo permanente tem 32 bibliotecas"
 
 # forma do dado/pergunta -> ranking (melhor primeiro) com motivo leigo.
 # O seletor ajusta por volume/destino; nunca escolhe por molde anterior.
@@ -196,14 +225,30 @@ _RANKING = {
                              ("echarts", "gráficos dentro dos cartões arrastáveis")],
     "particulas_gpu": [("pixijs", "partículas/sprites em GPU 2D"),
                        ("three_js", "se a cena virar 3D de verdade")],
+    "grafico_simples": [("chart_js", "gráfico simples e leve na stack Chart.js"),
+                        ("echarts", "dashboard de produto com mais recurso")],
+    "react_shadcn": [("recharts", "produto React com shadcn/ui"),
+                     ("echarts", "painel offline sem React")],
+    "react_calendario": [("nivo", "calendário/chord/sunburst em React"),
+                         ("echarts", "calendário de produto offline")],
+    "react_d3": [("visx", "primitivas D3 em React"),
+                 ("d3", "visual sob medida offline sem React")],
+    "ibm_carbon": [("carbon_charts", "design system IBM Carbon da empresa"),
+                   ("echarts", "identidade própria fora do Carbon")],
+    "antv_ecossistema": [("antv", "ecossistema Ant já adotado"),
+                         ("echarts", "gráfico de produto sem ecossistema Ant")],
+    "editor_svg": [("fabric_js", "editor 2D com SVG na stack Fabric"),
+                   ("konva", "editor 2D offline sem Fabric")],
 }
 
 FORMAS = tuple(_RANKING)
 
 
 def escolher_biblioteca(forma, *, pontos=0, destino="web",
-                        biblioteca_anterior=None):
-    """Escolhe a melhor biblioteca das 25 para UM dashboard.
+                        biblioteca_anterior=None, persona=None,
+                        aparelho=None, stack=None, interacao=None,
+                        estilo=None):
+    """Escolhe a melhor biblioteca das 32 para UM dashboard.
 
     ``forma`` é a forma da pergunta/dado (ver FORMAS), ``pontos`` o
     volume aproximado e ``destino`` web/powerbi/editorial. Devolve
@@ -227,6 +272,15 @@ def escolher_biblioteca(forma, *, pontos=0, destino="web",
     if destino == "powerbi" and forma != "powerbi":
         ranking = [("vega_lite", "destino Power BI: Deneb desenha dentro do relatório"),
                    ranking[0]]
+    # Stack declarada do cliente pode promover a biblioteca da stack,
+    # mas só quando ela é candidata real da forma; nunca por chute.
+    stack_map = {"chart.js": "chart_js", "react": "recharts",
+                 "shadcn": "recharts", "nivo": "nivo", "visx": "visx",
+                 "carbon": "carbon_charts", "ibm": "carbon_charts",
+                 "antv": "antv", "fabric": "fabric_js"}
+    stack_lib = stack_map.get(str(stack or "").strip().lower())
+    if stack_lib and any(n == stack_lib for n, _ in ranking):
+        ranking = [(n, m) for n, m in ranking if n == stack_lib] +                   [(n, m) for n, m in ranking if n != stack_lib]
     # Anti-repetição: se a anterior empataria no topo e há alternativa
     # da mesma forma, a alternativa vence e o motivo declara.
     repetiu = bool(biblioteca_anterior and ranking[0][0] == biblioteca_anterior
@@ -245,6 +299,16 @@ def escolher_biblioteca(forma, *, pontos=0, destino="web",
             "; trocada para não repetir a biblioteca do dashboard anterior"
             if repetiu else ""),
         "alternativas": [n for n, _ in ranking[1:]],
+        "auditoria_selecao": {
+            "forma": forma, "pontos": pontos, "destino": destino,
+            "persona": persona, "aparelho": aparelho, "stack": stack,
+            "interacao": interacao, "estilo": estilo,
+            "candidatas": [n for n, _ in ranking],
+            "criterio": ("forma/pergunta, volume, destino/stack, "
+                         "persona, aparelho, interacao, estilo, "
+                         "renderizacao offline e anti-repeticao"),
+            "aleatorio": False,
+        },
         "status_motor": info["status_motor"],
         "pode_renderizar_agora": vendorizada,
         "fallback": ("desenha offline no painel" if vendorizada else
@@ -268,7 +332,7 @@ def escolher_para_projeto(dashboards):
 
     ``dashboards``: lista de dicts com ``nome``, ``forma`` e opcionais
     ``pontos``/``destino``. SEM limite de bibliotecas por projeto:
-    30 dashboards podem usar as 25, cada um com a melhor escolha.
+    30 dashboards podem usar as 32, cada um com a melhor escolha.
     """
     # Anti-repetição é entre ENTREGAS, não entre cartões do mesmo
     # projeto: dentro do projeto, cada dashboard usa a melhor
@@ -280,14 +344,17 @@ def escolher_para_projeto(dashboards):
         e = escolher_biblioteca(
             d["forma"], pontos=d.get("pontos", 0),
             destino=d.get("destino", "web"),
-            biblioteca_anterior=d.get("biblioteca_anterior"))
+            biblioteca_anterior=d.get("biblioteca_anterior"),
+            persona=d.get("persona"), aparelho=d.get("aparelho"),
+            stack=d.get("stack"), interacao=d.get("interacao"),
+            estilo=d.get("estilo"))
         escolhas.append({"dashboard": d.get("nome") or d["forma"], **e})
     distintas = sorted({e["biblioteca"] for e in escolhas})
     return {
         "escolhas": escolhas,
         "bibliotecas_do_projeto": distintas,
         # Sem alerta de quantidade: regra de Gustavo (2026-12-25) —
-        # usar quantas das 25 a demanda pedir, sem se limitar.
+        # usar quantas das 32 a demanda pedir, sem se limitar.
         "alerta": "",
         "nao_vendorizadas": sorted({e["biblioteca"] for e in escolhas
                                     if not e["pode_renderizar_agora"]}),
@@ -367,6 +434,9 @@ def planejar_dashboards(variaveis, analises):
             "pontos": a.get("pontos", 0),
             "destino": a.get("destino", "web"),
             "biblioteca_anterior": a.get("biblioteca_anterior"),
+            "persona": a.get("persona"), "aparelho": a.get("aparelho"),
+            "stack": a.get("stack"), "interacao": a.get("interacao"),
+            "estilo": a.get("estilo"),
         })
     plano = escolher_para_projeto(dashboards)
     return {

@@ -335,6 +335,25 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
             for arquivo in (BIBLIOTECAS[nome_lib]["scripts"]
                             + BIBLIOTECAS[nome_lib].get("estilos", [])):
                 copiar_atomico(TEMPLATES / arquivo, pasta_dest / arquivo)
+            if nome_lib in ("cesium", "plotly"):
+                base = "cesium.min.js" if nome_lib == "cesium" else "plotly.min.js"
+                for parte in sorted((TEMPLATES / "vendor").glob(base + ".gz.b64.*")):
+                    copiar_atomico(parte, pasta_dest / "vendor" / parte.name)
+            if nome_lib == "mosaic":
+                for parte in sorted((TEMPLATES / "vendor" / "mosaic").glob("duckdb-eh.wasm.gz.b64.*")):
+                    copiar_atomico(parte, pasta_dest / "vendor" / "mosaic" / parte.name)
+            if nome_lib == "cesium":
+                import base64, io, zipfile
+                partes = sorted((TEMPLATES / "vendor").glob("cesium-assets.zip.b64.*"))
+                if partes:
+                    dados = base64.b64decode("".join(x.read_text() for x in partes))
+                    with zipfile.ZipFile(io.BytesIO(dados)) as z:
+                        z.extractall(pasta_dest / "vendor" / "cesium")
+            if nome_lib in ("cesium", "perspective", "mosaic"):
+                import shutil
+                shutil.copytree(TEMPLATES / "vendor" / nome_lib,
+                                pasta_dest / "vendor" / nome_lib,
+                                dirs_exist_ok=True)
     # base cartográfica offline (IBGE/Natural Earth): acompanha o
     # painel só quando alguma biblioteca de mapa está ativa — sem
     # ela, offline o mapa desenharia em fundo vazio (defeito 22/12)

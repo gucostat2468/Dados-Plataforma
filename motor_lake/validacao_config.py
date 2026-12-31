@@ -1030,15 +1030,12 @@ def _validar_visualizacao_web(problemas, base, projeto):
         return
     if not isinstance(viz, dict):
         problemas.append(f"{base}.visualizacao_web: precisa ser um mapa "
-                         "(as 9 bibliotecas: echarts, d3, deck_gl, maplibre, three, "
-            "vega_lite, gsap, leaflet, observable_plot: true/false)")
+                         "(as 32 bibliotecas do motor: true/false por nome)")
         return
     _typos(problemas, f"{base}.visualizacao_web", viz,
            "visualizacao_web", estrito=True)
     for chave, valor in viz.items():
-        if chave in ("echarts", "d3", "deck_gl", "maplibre", "three",
-                     "vega_lite", "gsap", "leaflet",
-                     "observable_plot") and not isinstance(valor, bool):
+        if not isinstance(valor, bool):
             problemas.append(
                 f"{base}.visualizacao_web.{chave}: true ou false "
                 f"(veio {valor!r})")
