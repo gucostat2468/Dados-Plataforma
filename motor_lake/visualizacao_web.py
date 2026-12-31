@@ -127,6 +127,29 @@ BIBLIOTECAS = {
         "versao": "0.6.19", "licenca": "ISC",
         "fallback": "sem a biblioteca, a exploração abre na tabela de valores",
     },
+    "uplot": {"rotulo":"uPlot","uso":"telemetria/série densa leve","scripts":["vendor/uplot.min.js"],"estilos":["vendor/uplot.min.css"],"versao":"1.6.32","licenca":"MIT","fallback":"tabela de valores"},
+    "plotly": {"rotulo":"Plotly.js","uso":"científico/3D estatístico interativo","scripts":["vendor/plotly.min.js"],"versao":"4.4.0","licenca":"MIT","fallback":"tabela de valores"},
+    "perspective": {"rotulo":"Perspective","uso":"pivô/streaming WASM","scripts":["vendor/perspective/perspective.js","vendor/perspective/perspective-viewer.js","vendor/perspective/perspective-viewer-datagrid.js","vendor/perspective/perspective-viewer-d3fc.js"],"estilos":["vendor/perspective/themes.css"],"versao":"5.14.0","licenca":"Apache-2.0","fallback":"tabela"},
+    "mosaic": {"rotulo":"Mosaic/DuckDB","uso":"exploração milhões de linhas DuckDB-WASM","scripts":["vendor/mosaic.min.js"],"versao":"vgplot/mosaic-core + DuckDB-WASM eh","licenca":"BSD-3-Clause/MIT","fallback":"tabela"},
+    "cytoscape": {"rotulo":"Cytoscape.js","uso":"rede com análise de grafo","scripts":["vendor/cytoscape.min.js"],"versao":"3.35.1","licenca":"MIT","fallback":"tabela origem/destino"},
+    "sigma": {"rotulo":"Sigma.js","uso":"rede gigante WebGL","scripts":["vendor/sigma.min.js"],"versao":"4.1.4 + graphology 0.26.0","licenca":"MIT","fallback":"tabela origem/destino"},
+    "lightweight_charts": {"rotulo":"Lightweight Charts","uso":"financeiro candlestick/volume","scripts":["vendor/lightweight-charts.min.js"],"versao":"5.4.0","licenca":"Apache-2.0 + atribuição TradingView","fallback":"tabela OHLC"},
+    "cesium": {"rotulo":"CesiumJS","uso":"globo 3D geoespacial","scripts":["vendor/cesium.min.js"],"estilos":["vendor/cesium/Widgets/widgets.css"],"versao":"1.148.1","licenca":"Apache-2.0","fallback":"mapa 2D/tabela"},
+    "openlayers": {"rotulo":"OpenLayers","uso":"GIS profissional/projeções","scripts":["vendor/openlayers.min.js"],"estilos":["vendor/openlayers.min.css"],"versao":"10.11.0","licenca":"BSD-2-Clause","fallback":"tabela geo"},
+    "turf": {"rotulo":"Turf.js","uso":"cálculo geoespacial que acompanha mapa","scripts":["vendor/turf.min.js"],"versao":"7.5.1","licenca":"MIT","fallback":"sem cálculo geo no navegador"},
+    "konva": {"rotulo":"Konva","uso":"editor 2D/planta/anotação","scripts":["vendor/konva.min.js"],"versao":"10.14.0","licenca":"MIT","fallback":"tabela de objetos"},
+    "pixijs": {"rotulo":"PixiJS","uso":"GPU 2D partículas/sprites","scripts":["vendor/pixijs.min.js"],"versao":"8.24.0","licenca":"MIT","fallback":"tabela de valores"},
+    "babylon": {"rotulo":"Babylon.js","uso":"motor 3D completo/inspeção","scripts":["vendor/babylon.min.js"],"versao":"9.40.0","licenca":"Apache-2.0","fallback":"tabela de valores"},
+    "react_flow": {"rotulo":"React Flow","uso":"editor de fluxo/nós React","scripts":["vendor/react-flow.min.js"],"estilos":["vendor/react-flow.min.css"],"versao":"13.1.0","licenca":"MIT","fallback":"tabela de nós/ligações"},
+    "gridstack": {"rotulo":"Gridstack","uso":"dashboard arrastável pelo usuário","scripts":["vendor/gridstack.min.js"],"estilos":["vendor/gridstack.min.css"],"versao":"14.2.0","licenca":"MIT","fallback":"layout fixo"},
+    "evidence": {"rotulo":"Evidence","uso":"componente BI Evidence BarChart","scripts":["vendor/evidence.min.js"],"versao":"core-components 5.4.2","licenca":"MIT","fallback":"tabela"},
+    "chart_js": {"rotulo":"Chart.js","uso":"gráfico simples leve stack Chart.js","scripts":["vendor/chart.umd.min.js"],"versao":"4.6.4","licenca":"MIT","fallback":"tabela de valores"},
+    "recharts": {"rotulo":"Recharts/shadcn Charts","uso":"produto React/shadcn","scripts":["vendor/recharts.min.js"],"versao":"3.11.3","licenca":"MIT","fallback":"tabela de valores"},
+    "nivo": {"rotulo":"Nivo","uso":"React calendário/chord/sunburst/barras","scripts":["vendor/nivo.min.js"],"versao":"0.99.0","licenca":"MIT","fallback":"tabela de valores"},
+    "visx": {"rotulo":"visx","uso":"primitivas D3 em React","scripts":["vendor/visx.min.js"],"versao":"4.0.0","licenca":"MIT","fallback":"tabela de valores"},
+    "carbon_charts": {"rotulo":"Carbon Charts IBM","uso":"design system IBM Carbon","scripts":["vendor/carbon.min.js"],"estilos":["vendor/carbon.min.css"],"versao":"1.27.28","licenca":"Apache-2.0","fallback":"tabela de valores"},
+    "antv": {"rotulo":"AntV G2/G6/L7","uso":"ecossistema Ant gráfico/rede/geo","scripts":["vendor/antv.min.js"],"versao":"G2 5.4.9 + G6 5.1.1 + L7 3.0.1","licenca":"MIT","fallback":"tabela de valores"},
+    "fabric_js": {"rotulo":"Fabric.js","uso":"editor 2D SVG stack Fabric","scripts":["vendor/fabric.min.js"],"versao":"7.4.0","licenca":"MIT","fallback":"tabela de objetos"},
 }
 
 # Base cartográfica offline compartilhada pelas 3 bibliotecas de mapa
@@ -143,13 +166,11 @@ FONTE_BASE_CARTOGRAFICA = (
 # Contagem declarada, sem esconder: 9 bibliotecas visuais no inventário.
 # Vega-Lite é uma das nove E a ponte com o Power BI (Deneb) — não é
 # "8 + 1 escondida": o manifesto e o rodapé do painel dizem as 9.
-TOTAL_BIBLIOTECAS = 9
+TOTAL_BIBLIOTECAS = 32
 CONTAGEM_DECLARADA = (
-    "9 bibliotecas JavaScript visuais no inventário do painel: Apache "
-    "ECharts, D3.js, deck.gl, MapLibre GL, Three.js, Vega-Lite, GSAP, "
-    "Leaflet e Observable Plot. Vega-Lite conta como uma das nove e é "
-    "a ponte com o Power BI (Deneb). Só carrega a que este projeto usa; "
-    "a ausência de cada uma fica declarada com motivo.")
+    "32 bibliotecas JavaScript no motor: 9 núcleo + 16 especialistas + "
+    "7 stack específica. Só carrega a ativa deste projeto; ausência, "
+    "status de renderização e motivo ficam declarados. Todas têm adaptador no painel; só carrega a ativa.")
 
 
 # Limiares dos recursos elevados (2026-12-20): recurso só entra onde o
@@ -174,6 +195,14 @@ BIBLIOTECA_POR_GRAFICO = {
     "cena3d": "three", "especificacao": "vega_lite",
     "vega": "vega_lite", "exploracao": "observable_plot",
     "animacao": "gsap", "mudanca": "gsap",
+    "telemetria": "uplot", "cientifico": "plotly", "rede": "cytoscape",
+    "rede_gigante": "sigma", "financeiro": "lightweight_charts",
+    "gis": "openlayers", "calculo_geo": "turf", "editor_2d": "konva",
+    "particulas_gpu": "pixijs", "cena_babylon": "babylon",
+    "editor_fluxo": "react_flow", "dashboard_arrastavel": "gridstack",
+    "grafico_simples": "chart_js", "react_shadcn": "recharts",
+    "react_barras": "nivo", "react_d3": "visx", "ibm_carbon": "carbon_charts",
+    "antv_ecossistema": "antv", "editor_svg": "fabric_js", "globo_3d": "cesium", "pivo_streaming": "perspective", "filtro_cruzado_grande": "mosaic", "relatorio_sql": "evidence",
 }
 
 # visual avançado -> (biblioteca, o que o dado precisa ter)
@@ -264,7 +293,8 @@ def selo_cartao(grafico, medida_rotulo="valor", serie_rotulo=None):
         "rotulo_biblioteca": (BIBLIOTECAS[nome]["rotulo"] if nome
                               else "Tabela (sem biblioteca)"),
         "motivo_biblioteca": MOTIVO_POR_GRAFICO.get(
-            grafico, "forma do dado deste relatório"),
+            grafico, (BIBLIOTECAS[nome]["uso"] if nome else
+                      "forma do dado deste relatório")),
         "legenda": legenda,
     }
 
@@ -454,7 +484,7 @@ def decidir_visualizacao(projeto: dict | None, *, relatorios, camadas_mapa,
         if not hab:
             motivo = "desligada neste projeto (visualizacao_web no YAML)"
         elif not apl:
-            motivo = motivos_ausencia[nome]
+            motivo = motivos_ausencia.get(nome, f"nenhum relatório aplicável a {info['rotulo']} neste projeto")
         else:
             motivo = ""
         bibliotecas[nome] = {
