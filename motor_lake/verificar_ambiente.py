@@ -12,8 +12,8 @@ def verificar():
     r["postgres_url_configurada"]=bool(url)
     if url:
         try:
-            import psycopg2
-            conn=psycopg2.connect(url); conn.set_session(readonly=True)
+            import importlib
+            conn=importlib.import_module("psycopg2").connect(url); conn.set_session(readonly=True)
             with conn.cursor() as cur:
                 cur.execute("show transaction_read_only"); r["postgres_somente_leitura"]=cur.fetchone()[0]
                 cur.execute("select ssl from pg_stat_ssl where pid=pg_backend_pid()"); r["postgres_tls"]=bool(cur.fetchone()[0])
