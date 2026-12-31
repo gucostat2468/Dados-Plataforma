@@ -335,6 +335,10 @@ def gerar_painel(nome: str, projeto: dict, raiz_lake: Path) -> Path:
             for arquivo in (BIBLIOTECAS[nome_lib]["scripts"]
                             + BIBLIOTECAS[nome_lib].get("estilos", [])):
                 copiar_atomico(TEMPLATES / arquivo, pasta_dest / arquivo)
+            if nome_lib in ("cesium", "plotly"):
+                base = "cesium.min.js" if nome_lib == "cesium" else "plotly.min.js"
+                for parte in sorted((TEMPLATES / "vendor").glob(base + ".gz.b64.*")):
+                    copiar_atomico(parte, pasta_dest / "vendor" / parte.name)
             if nome_lib in ("cesium", "perspective", "mosaic"):
                 import shutil
                 shutil.copytree(TEMPLATES / "vendor" / nome_lib,
