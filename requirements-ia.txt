@@ -7,3 +7,4 @@ transformers>=4.40
 # tensorflow>=2.16
 # big data distribuído
 # pyspark>=3.5
+psycopg2-binary>=2.9
