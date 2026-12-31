@@ -296,6 +296,17 @@ def selo_cartao(grafico, medida_rotulo="valor", serie_rotulo=None):
             grafico, (BIBLIOTECAS[nome]["uso"] if nome else
                       "forma do dado deste relatório")),
         "legenda": legenda,
+        "como_ler": (f"Leia o título como pergunta. Compare {medida_rotulo} "
+                     "entre as categorias; maior altura/comprimento = maior "
+                     "valor. O número exato está no rótulo e na tabela."),
+        "leitura": ("O destaque acima do gráfico nomeia maior, menor e "
+                    "concentração com os números deste recorte."),
+        "decisao": ("Use a leitura para priorizar a categoria de maior "
+                    "impacto e confira a tabela antes de decidir."),
+        "anatomia": ["titulo-pergunta", "como-ler", "legenda-acima",
+                     "numero-contexto", "grafico", "rotulos-visiveis",
+                     "leitura-evidencia", "decisao", "selo-biblioteca",
+                     "fonte-tabela"],
     }
 
 

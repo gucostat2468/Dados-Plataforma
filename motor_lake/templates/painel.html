@@ -151,10 +151,10 @@
   .regua .grafico-regua { width: 100%; height: 190px; }
 
   /* 3 e 4. Grade de gráficos: a tendência ocupa a linha inteira (classe "largo") */
-  .grade { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+  .grade { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(560px,100%), 1fr)); gap: 24px; }
   .cartao {
-    background: var(--cartao); border-radius: 10px; box-shadow: var(--sombra);
-    padding: 18px 20px 14px; min-width: 0; display: flex; flex-direction: column;
+    background: var(--cartao); border-radius: 16px; box-shadow: var(--sombra);
+    padding: 26px 28px 20px; border: 1px solid var(--borda); min-width: 0; display: flex; flex-direction: column;
   }
   .cartao.largo { grid-column: 1 / -1; }
   /* MÁXIMO VISUAL (regra permanente 2026-12-22): cartão vivo, foco
@@ -174,11 +174,11 @@
                 color: var(--azul); text-decoration: none; background: #fff; }
   .botao-link:hover { border-color: var(--azul); }
   .cabecalho-cartao { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-  .cartao h2 { margin: 0; font-size: 16px; font-weight: 600; }
+  .cartao h2 { margin: 0; font-size: 20px; line-height:1.25; font-weight: 700; letter-spacing:-.01em; }
   .cartao .subtitulo { margin: 4px 0 0; color: var(--texto-suave); font-size: 13px; line-height: 1.4; }
   .cartao .nota { margin: 6px 0 0; color: var(--alerta); font-size: 12px; }
   .cartao .nota-cinza { margin: 6px 0 0; color: var(--texto-suave); font-size: 12px; }
-  .cartao .destaque { margin: 8px 0 0; font-size: 13px; color: var(--texto); line-height: 1.45;
+  .cartao .destaque { display:block; width:100%; margin: 14px 0 0; font-size: 14px; color: var(--texto); line-height: 1.45;
                       border-left: 3px solid var(--azul); padding: 2px 0 2px 8px; }
   .cartao .destaque:empty { display: none; }
   .cartao .nota-cinza:empty { display: none; }
@@ -194,12 +194,12 @@
   caption { text-align: left; font-weight: 600; padding: 6px 0; }
   a:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--azul); outline-offset: 1px; }
 
-  .selo-biblioteca { margin-top: 10px; font-size: 12px; color: var(--texto-suave);
+  .selo-biblioteca { margin-top: 14px; font-size: 13px; color: var(--texto-suave);
                      background: var(--azul-claro); border-radius: 6px;
-                     padding: 7px 10px; line-height: 1.45; }
+                     padding: 12px 14px; line-height: 1.55; }
   .selo-biblioteca b { color: var(--azul); }
   .selo-biblioteca .legenda-cor-forma { display: block; }
-  .grafico { width: 100%; height: 320px; margin-top: 12px; position: relative;
+  .grafico { width: 100%; height: 380px; margin-top: 18px; position: relative;
              min-width: 0; overflow: hidden; }
   /* SVG de largura fixa (Vega-Lite/Plot/D3) nunca estoura o cartão.
      NÃO vale para o SVG interno do Leaflet: height:auto colapsava o
@@ -226,7 +226,7 @@
     .linha-animacao { grid-template-columns: 92px minmax(50px, 1fr); }
     .linha-animacao .animacao-valor { grid-column: 2; text-align: left; }
   }
-  .cartao.largo .grafico { height: 360px; }
+  .cartao.largo .grafico { height: 430px; }
   .tabela-wrap { max-height: 360px; overflow: auto; margin-top: 12px; display: none; }
   .tabela-wrap .filtro { font-size: 12px; color: var(--texto-fraco); margin: 8px 0 0; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
@@ -1478,10 +1478,10 @@ function desenharCartao(cartao, rel, linhas) {
 function dadosBiblioteca(rel,linhas,medida){const x=rel.x||(rel.agrupar_por||[])[0];return {x,rotulos:linhas.map(l=>String(l[x]??"")),valores:linhas.map(l=>Number(l[medida])||0)};}
 function alturaBiblioteca(area){area.style.minHeight="320px";return Math.max(320,area.clientHeight||320);}
 function desenharUplot(area,rel,linhas,medida){const d=dadosBiblioteca(rel,linhas,medida);const xs=d.rotulos.map((_,i)=>i);const u=new uPlot({width:area.clientWidth||640,height:alturaBiblioteca(area),series:[{label:d.x},{label:medida,stroke:"#1F4E78",width:2}]},[xs,d.valores],area);area._limparBiblioteca=()=>u.destroy();}
-async function desenharPlotly(area,rel,linhas,medida){if(!window.Plotly)await window.carregarGzipB64("vendor/plotly.min.js",3);const d=dadosBiblioteca(rel,linhas,medida);Plotly.newPlot(area,[{x:d.rotulos,y:d.valores,type:"bar",marker:{color:"#1F4E78"}}],{margin:{t:20},xaxis:{title:d.x},yaxis:{title:medida}},{responsive:true});}
+async function desenharPlotly(area,rel,linhas,medida){if(!window.Plotly)await window.carregarGzipB64("vendor/plotly.min.js",3);const d=dadosBiblioteca(rel,linhas,medida);Plotly.newPlot(area,[{x:d.rotulos,y:d.valores,type:"bar",text:d.valores,textposition:"outside",marker:{color:"#1F4E78"}}],{margin:{t:20},xaxis:{title:d.x},yaxis:{title:medida}},{responsive:true});}
 function elementosRede(linhas,medida){const nos=new Map(),arestas=[];linhas.forEach((l,i)=>{const a=String(l.origem??l.de??i),b=String(l.destino??l.para??i+1);nos.set(a,{data:{id:a,label:a}});nos.set(b,{data:{id:b,label:b}});arestas.push({data:{id:"e"+i,source:a,target:b,valor:Number(l[medida])||0}});});return {nos:[...nos.values()],arestas};}
-function desenharCytoscape(area,rel,linhas,medida){alturaBiblioteca(area);const e=elementosRede(linhas,medida);const cy=cytoscape({container:area,elements:[...e.nos,...e.arestas],style:[{selector:"node",style:{label:"data(label)","background-color":"#1F4E78",color:"#fff",width:34,height:34,"font-size":11,"text-valign":"center"}},{selector:"edge",style:{width:2,"line-color":"#B85518","target-arrow-shape":"triangle"}}],layout:{name:"cose"}});area._limparBiblioteca=()=>cy.destroy();}
-function desenharSigma(area,rel,linhas,medida){alturaBiblioteca(area);const {Sigma,Graph}=window.DPSigma;const g=new Graph();const e=elementosRede(linhas,medida);e.nos.forEach((n,i)=>g.addNode(n.data.id,{label:n.data.label,x:Math.cos(i*2.1)*10,y:Math.sin(i*2.1)*10,size:10,color:"#1F4E78"}));e.arestas.forEach(a=>{if(g.hasNode(a.data.source)&&g.hasNode(a.data.target))g.addEdge(a.data.source,a.data.target,{size:2,color:"#B85518"});});const s=new Sigma(g,area);area._limparBiblioteca=()=>s.kill();}
+function desenharCytoscape(area,rel,linhas,medida){alturaBiblioteca(area);const e=elementosRede(linhas,medida);const cy=cytoscape({container:area,elements:[...e.nos,...e.arestas],style:[{selector:"node",style:{label:"data(label)","background-color":"#1F4E78",color:"#fff",width:24,height:24,"font-size":10,"text-valign":"center"}},{selector:"edge",style:{width:2,"line-color":"#B85518","target-arrow-shape":"triangle"}}],layout:{name:"cose"}});area._limparBiblioteca=()=>cy.destroy();}
+function desenharSigma(area,rel,linhas,medida){alturaBiblioteca(area);const {Sigma,Graph}=window.DPSigma;const g=new Graph();const e=elementosRede(linhas,medida);e.nos.forEach((n,i)=>g.addNode(n.data.id,{label:n.data.label,x:Math.cos(i*2.1)*100,y:Math.sin(i*2.1)*100,size:6,color:"#1F4E78"}));e.arestas.forEach(a=>{if(g.hasNode(a.data.source)&&g.hasNode(a.data.target))g.addEdge(a.data.source,a.data.target,{size:2,color:"#B85518"});});const s=new Sigma(g,area);area._limparBiblioteca=()=>s.kill();}
 function desenharFinanceiro(area,rel,linhas,medida){const chart=LightweightCharts.createChart(area,{height:alturaBiblioteca(area)});const serie=chart.addSeries?chart.addSeries(LightweightCharts.LineSeries):chart.addLineSeries();serie.setData(linhas.map((l,i)=>({time:l.data||l.dia||i,value:Number(l[medida])||0})).filter(d=>typeof d.time==="string"));area._limparBiblioteca=()=>chart.remove();}
 function desenharOpenLayers(area,rel,linhas,medida){alturaBiblioteca(area);const O=window.DPOpenLayers;const feats=linhas.filter(l=>Number.isFinite(+l.latitude)&&Number.isFinite(+l.longitude)).map(l=>new O.Feature({geometry:new O.Point(O.fromLonLat([+l.longitude,+l.latitude])),valor:l[medida]}));const map=new O.Map({target:area,layers:[new O.VectorLayer({source:new O.VectorSource({features:feats})})],view:new O.View({center:O.fromLonLat([-52,-15]),zoom:4})});area._limparBiblioteca=()=>map.setTarget(null);}
 function desenharTurf(area,rel,linhas,medida){const pts=linhas.filter(l=>Number.isFinite(+l.latitude)&&Number.isFinite(+l.longitude)).map(l=>window.DPTurf.point([+l.longitude,+l.latitude]));const centro=pts.length?window.DPTurf.center(window.DPTurf.featureCollection(pts)).geometry.coordinates:[];area.innerHTML=`<p>Centro calculado por Turf.js: ${centro.map(v=>v.toFixed(4)).join(", ")||"sem ponto geo"}. Pontos: ${pts.length}.</p>`;}
@@ -1490,7 +1490,7 @@ async function desenharPixi(area,rel,linhas,medida){const d=dadosBiblioteca(rel,
 function desenharBabylon(area,rel,linhas,medida){const B=window.DPBabylon,d=dadosBiblioteca(rel,linhas,medida),max=Math.max(...d.valores,1);const canvas=document.createElement("canvas");canvas.style.width="100%";canvas.style.height="320px";area.appendChild(canvas);const engine=new B.Engine(canvas,true),scene=new B.Scene(engine);scene.clearColor=new B.Color3(0.96,0.97,0.98);new B.ArcRotateCamera("cam",-Math.PI/2,Math.PI/3,18,B.Vector3.Zero(),scene).attachControl(canvas,true);new B.HemisphericLight("luz",new B.Vector3(0,1,0),scene);d.valores.forEach((v,i)=>{const h=Math.max(.2,(v/max)*6);const box=B.MeshBuilder.CreateBox("b"+i,{height:h,width:.7,depth:.7},scene);box.position.set(i*1.1-d.valores.length/2,h/2,0);});engine.runRenderLoop(()=>scene.render());area._limparBiblioteca=()=>engine.dispose();}
 function desenharReactFlow(area,rel,linhas,medida){alturaBiblioteca(area);const {React,createRoot,ReactFlow,Background,Controls}=window.DPReactFlow;const e=elementosRede(linhas,medida);const nodes=e.nos.map((n,i)=>({id:n.data.id,position:{x:(i%5)*180,y:Math.floor(i/5)*110},data:{label:n.data.label}}));const edges=e.arestas.map(a=>({id:a.data.id,source:a.data.source,target:a.data.target,label:String(a.data.valor)}));const root=createRoot(area);root.render(React.createElement(ReactFlow,{nodes,edges,fitView:true},React.createElement(Background),React.createElement(Controls)));area._limparBiblioteca=()=>root.unmount();}
 function desenharGridstack(area,rel,linhas,medida){const d=dadosBiblioteca(rel,linhas,medida);area.innerHTML='<div class="grid-stack">'+d.rotulos.map((r,i)=>`<div class="grid-stack-item" gs-w="3" gs-h="2"><div class="grid-stack-item-content"><b>${esc(r)}</b><br>${esc(d.valores[i])}</div></div>`).join("")+"</div>";const grid=window.DPGridStack.GridStack.init({},area.querySelector(".grid-stack"));area._limparBiblioteca=()=>grid.destroy(false);}
-function desenharChartJs(area,rel,linhas,medida){const d=dadosBiblioteca(rel,linhas,medida);const canvas=document.createElement("canvas");area.appendChild(canvas);const chart=new Chart(canvas,{type:"bar",data:{labels:d.rotulos,datasets:[{label:medida,data:d.valores,backgroundColor:"#1F4E78"}]},options:{responsive:true}});area._limparBiblioteca=()=>chart.destroy();}
+function desenharChartJs(area,rel,linhas,medida){const d=dadosBiblioteca(rel,linhas,medida);const canvas=document.createElement("canvas");area.appendChild(canvas);const chart=new Chart(canvas,{type:"bar",data:{labels:d.rotulos,datasets:[{label:medida,data:d.valores,backgroundColor:"#1F4E78"}]},options:{responsive:true,plugins:{legend:{display:true},title:{display:true,text:medida}}}});area._limparBiblioteca=()=>chart.destroy();}
 function desenharRecharts(area,rel,linhas,medida){alturaBiblioteca(area);const {React,createRoot,Recharts}=window.DPRecharts;const d=dadosBiblioteca(rel,linhas,medida);const dados=d.rotulos.map((nome,i)=>({nome,valor:d.valores[i]}));const root=createRoot(area);root.render(React.createElement(Recharts.ResponsiveContainer,{width:"100%",height:320},React.createElement(Recharts.BarChart,{data:dados},React.createElement(Recharts.CartesianGrid),React.createElement(Recharts.XAxis,{dataKey:"nome"}),React.createElement(Recharts.YAxis),React.createElement(Recharts.Tooltip),React.createElement(Recharts.Bar,{dataKey:"valor",fill:"#1F4E78"}))));area._limparBiblioteca=()=>root.unmount();}
 function desenharNivo(area,rel,linhas,medida){alturaBiblioteca(area);const {React,createRoot,ResponsiveBar}=window.DPNivo;const d=dadosBiblioteca(rel,linhas,medida);const dados=d.rotulos.map((nome,i)=>({nome,valor:d.valores[i]}));const root=createRoot(area);root.render(React.createElement("div",{style:{height:320}},React.createElement(ResponsiveBar,{data:dados,keys:["valor"],indexBy:"nome",margin:{top:20,right:20,bottom:50,left:60},axisBottom:{legend:d.x},axisLeft:{legend:medida}})));area._limparBiblioteca=()=>root.unmount();}
 function desenharVisx(area,rel,linhas,medida){const {React,createRoot,Bar,scaleBand,scaleLinear}=window.DPVisx;const d=dadosBiblioteca(rel,linhas,medida),max=Math.max(...d.valores,1);const xs=scaleBand({domain:d.rotulos,range:[40,620],padding:.2}),ys=scaleLinear({domain:[0,max],range:[290,20]});const root=createRoot(area);root.render(React.createElement("svg",{width:"100%",height:320,viewBox:"0 0 640 320"},d.valores.map((v,i)=>React.createElement(Bar,{key:i,x:xs(d.rotulos[i]),y:ys(v),width:xs.bandwidth(),height:290-ys(v),fill:"#1F4E78"}))));area._limparBiblioteca=()=>root.unmount();}
@@ -1547,8 +1547,11 @@ function animarTransicaoGsap(area) {
 function seloBibliotecaHTML(rel) {
   if (!rel || !rel.rotulo_biblioteca) return "";
   return `<div class="selo-biblioteca" data-biblioteca-selo="${esc(rel.biblioteca || "tabela")}">` +
-    `<b>Biblioteca: ${esc(rel.rotulo_biblioteca)}</b> — ${esc(rel.motivo_biblioteca || "")}` +
-    `<span class="legenda-cor-forma"><b>Legenda:</b> ${esc(rel.legenda || "")}</span></div>`;
+    `<span class="legenda-cor-forma"><b>Como ler:</b> ${esc(rel.como_ler || "")}</span>` +
+    `<span class="legenda-cor-forma"><b>Legenda:</b> ${esc(rel.legenda || "")}</span>` +
+    `<span class="legenda-cor-forma"><b>Biblioteca: ${esc(rel.rotulo_biblioteca)}</b> — ${esc(rel.motivo_biblioteca || "")}</span>` +
+    `<span class="legenda-cor-forma"><b>Leitura:</b> ${esc(rel.leitura || "")}</span>` +
+    `<span class="legenda-cor-forma"><b>Decisão:</b> ${esc(rel.decisao || "")}</span></div>`;
 }
 function desenharCartaoBiblioteca(cartao, rel, linhas, jaRegistrado) {
   const cfg = GRAFICOS_BIBLIOTECA[rel.grafico];
