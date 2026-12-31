@@ -106,6 +106,29 @@ def test_html_sql_usa_publicado_nao_amostra():
     assert modelo["relacoes_nao_publicadas"][0]["motivo"] == "fato_fato"
 
 
+def test_html_sql_hierarquia_rls_da_gold_sem_declaracao_no_projeto():
+    # Regressao CI PostgreSQL real (PR #69): no caminho SQL o
+    # projeto convertido vem com modelo {} e hierarquia/papel
+    # legitimos publicados na Gold reprovavam na trava como
+    # "declarados [], na pagina ['sul'/'geografia']". Sem banco:
+    # o defeito nao pode voltar escondido atras de teste que
+    # pula sem PG_TESTE_URL.
+    contexto = _contexto_sql()
+    contexto["_gold_info"]["hierarquias"] = [{
+        "nome": "geografia", "tabela": "dim_departamentos",
+        "niveis": ["nome"], "rotulos": ["Departamento"]}]
+    contexto["_gold_info"]["seguranca"] = [{
+        "nome": "sul", "descricao": "So Sul",
+        "filtros": [{"tabela": "dim_departamentos",
+                     "expressao_dax": "[nome] = \"Sul\""}],
+        "objetos_ocultos": []}]
+    modelo = montar_modelo(contexto)
+    assert [h["nome"] for h in
+            modelo["hierarquias"]["hierarquias"]] == ["geografia"]
+    assert [p["nome"] for p in
+            modelo["seguranca"]["papeis"]] == ["sul"]
+
+
 @pytest.mark.skipif(not os.getenv("PG_TESTE_URL"),
                     reason="integracao PostgreSQL sem PG_TESTE_URL")
 def test_gold_snowflake_e_role_playing_no_postgres():

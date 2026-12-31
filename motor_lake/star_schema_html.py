@@ -1009,20 +1009,29 @@ def validar_html_vs_publicado(dados, contexto):
     from motor_lake.incremental_refresh import incremental_declarado
     from motor_lake.particoes import particoes_declaradas
     from motor_lake.seguranca_modelo import papeis_declarados
+    # Esperado = declarado no projeto UNIDO ao publicado na Gold
+    # SQL: no caminho SQL o projeto convertido pode vir sem as
+    # declarações (modelo {}), e hierarquia/papel legítimos da
+    # Gold não são divergência. Declarado que some da página
+    # continua reprovando nomeado.
+    papeis_esperados = set(papeis_declarados(projeto)) | {
+        p_["nome"] for p_ in gold.get("seguranca") or []}
     papeis_html = {p["nome"] for p in
                    (dados.get("seguranca") or {}).get("papeis") or []}
-    if papeis_html != set(papeis_declarados(projeto)):
+    if papeis_html != papeis_esperados:
         problemas.append(
-            "papéis RLS/OLS declarados não estão todos no HTML: "
-            f"declarados {sorted(papeis_declarados(projeto))}, "
+            "papéis RLS/OLS declarados/publicados não estão todos "
+            f"no HTML: esperados {sorted(papeis_esperados)}, "
             f"na página {sorted(papeis_html)}")
+    hier_esperadas = set(hierarquias_declaradas(projeto)) | {
+        h["nome"] for h in gold.get("hierarquias") or []}
     hier_html = {h["nome"] for h in
                  (dados.get("hierarquias") or {}).get("hierarquias")
                  or []}
-    if hier_html != set(hierarquias_declaradas(projeto)):
+    if hier_html != hier_esperadas:
         problemas.append(
-            "hierarquias declaradas não estão todas no HTML: "
-            f"declaradas {sorted(hierarquias_declaradas(projeto))}, "
+            "hierarquias declaradas/publicadas não estão todas "
+            f"no HTML: esperadas {sorted(hier_esperadas)}, "
             f"na página {sorted(hier_html)}")
     if set((dados.get("particoes") or {}).keys()) != set(
             particoes_declaradas(projeto)):
@@ -1805,7 +1814,7 @@ const passos = [
     <p class="nota"><b>Por que nem tudo soma?</b> Some o que faz sentido somar (dinheiro, quantidade). Nota, NPS, preço e taxa usam <b>média</b> (somar 3 notas 5 dá 15, que não é nota de nada); estoque/saldo usa o <b>último valor</b> no tempo; distintos/percentual sem base não viram medida oficial — a linha de sugestão explica o que declarar. Estas básicas são as mesmas do catálogo DAX ao lado.</p>
     <button class="copiar" type="button" data-texto="${esc(dax.join("\n"))}">Copiar todas</button>
     <p class="nota">O catálogo completo de medidas deste projeto está na aba <b>Dicionário DAX</b> desta página (busca, filtro por família e copiar com um clique) e nos arquivos <b>${esc(D.projeto)}_dicionario_dax.md</b> e <b>${esc(D.projeto)}_medidas.dax</b>, na mesma pasta deste desenho.</p>`],
-  ["Segurança (RLS/OLS), hierarquias e partições", `
+  ["Hierarquias e segurança (RLS/OLS) e partições", `
     ${seguranca.declarada ? `<h3>🔒 Segurança de linha/coluna (RLS/OLS) — ${seguranca.papeis.length} papel(is) declarado(s)</h3>
     <div class="dica"><b>Não pule este passo:</b> replicar o modelo sem os papéis publica <b>todos os dados para todo mundo</b>. Os papéis só valem dentro do Power BI publicado; esta página, o Excel e o Parquet contêm <b>todos os dados, sem filtro de papel</b> — não distribua esses arquivos para quem um papel restringe. Passo a passo completo também em <b>${esc(seguranca.arquivo)}</b>, na mesma pasta.</div>
     <ol class="cliques"><li><span class="botao-pbi">Modelagem</span> → <span class="botao-pbi">Gerenciar funções</span> → <span class="botao-pbi">Criar</span>: um papel por nome abaixo.</li>
