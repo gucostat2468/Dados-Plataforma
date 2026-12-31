@@ -51,7 +51,7 @@
 <script data-biblioteca="gsap" src="vendor/Flip.min.js"></script>
 <link data-biblioteca="uplot" rel="stylesheet" href="vendor/uplot.min.css">
 <script data-biblioteca="uplot" src="vendor/uplot.min.js"></script>
-<script data-biblioteca="plotly" src="vendor/plotly.min.js"></script>
+<script data-biblioteca="plotly" src="vendor/carregar-gzip-b64.js"></script>
 <script data-biblioteca="cytoscape" src="vendor/cytoscape.min.js"></script>
 <script data-biblioteca="sigma" src="vendor/sigma.min.js"></script>
 <script data-biblioteca="lightweight_charts" src="vendor/lightweight-charts.min.js"></script>
@@ -74,7 +74,7 @@
 <script data-biblioteca="antv" src="vendor/antv.min.js"></script>
 <script data-biblioteca="fabric_js" src="vendor/fabric.min.js"></script>
 <link data-biblioteca="cesium" rel="stylesheet" href="vendor/cesium/Widgets/widgets.css">
-<script data-biblioteca="cesium" src="vendor/cesium.min.js"></script>
+<script data-biblioteca="cesium" src="vendor/carregar-gzip-b64.js"></script>
 <link data-biblioteca="perspective" rel="stylesheet" href="vendor/perspective/themes.css">
 <script type="module" data-biblioteca="perspective" src="vendor/perspective/perspective.js"></script>
 <script type="module" data-biblioteca="perspective" src="vendor/perspective/perspective-viewer.js"></script>
@@ -1478,7 +1478,7 @@ function desenharCartao(cartao, rel, linhas) {
 function dadosBiblioteca(rel,linhas,medida){const x=rel.x||(rel.agrupar_por||[])[0];return {x,rotulos:linhas.map(l=>String(l[x]??"")),valores:linhas.map(l=>Number(l[medida])||0)};}
 function alturaBiblioteca(area){area.style.minHeight="320px";return Math.max(320,area.clientHeight||320);}
 function desenharUplot(area,rel,linhas,medida){const d=dadosBiblioteca(rel,linhas,medida);const xs=d.rotulos.map((_,i)=>i);const u=new uPlot({width:area.clientWidth||640,height:alturaBiblioteca(area),series:[{label:d.x},{label:medida,stroke:"#1F4E78",width:2}]},[xs,d.valores],area);area._limparBiblioteca=()=>u.destroy();}
-function desenharPlotly(area,rel,linhas,medida){const d=dadosBiblioteca(rel,linhas,medida);Plotly.newPlot(area,[{x:d.rotulos,y:d.valores,type:"bar",marker:{color:"#1F4E78"}}],{margin:{t:20},xaxis:{title:d.x},yaxis:{title:medida}},{responsive:true});}
+async function desenharPlotly(area,rel,linhas,medida){if(!window.Plotly)await window.carregarGzipB64("vendor/plotly.min.js",3);const d=dadosBiblioteca(rel,linhas,medida);Plotly.newPlot(area,[{x:d.rotulos,y:d.valores,type:"bar",marker:{color:"#1F4E78"}}],{margin:{t:20},xaxis:{title:d.x},yaxis:{title:medida}},{responsive:true});}
 function elementosRede(linhas,medida){const nos=new Map(),arestas=[];linhas.forEach((l,i)=>{const a=String(l.origem??l.de??i),b=String(l.destino??l.para??i+1);nos.set(a,{data:{id:a,label:a}});nos.set(b,{data:{id:b,label:b}});arestas.push({data:{id:"e"+i,source:a,target:b,valor:Number(l[medida])||0}});});return {nos:[...nos.values()],arestas};}
 function desenharCytoscape(area,rel,linhas,medida){alturaBiblioteca(area);const e=elementosRede(linhas,medida);const cy=cytoscape({container:area,elements:[...e.nos,...e.arestas],style:[{selector:"node",style:{label:"data(label)","background-color":"#1F4E78",color:"#fff",width:34,height:34,"font-size":11,"text-valign":"center"}},{selector:"edge",style:{width:2,"line-color":"#B85518","target-arrow-shape":"triangle"}}],layout:{name:"cose"}});area._limparBiblioteca=()=>cy.destroy();}
 function desenharSigma(area,rel,linhas,medida){alturaBiblioteca(area);const {Sigma,Graph}=window.DPSigma;const g=new Graph();const e=elementosRede(linhas,medida);e.nos.forEach((n,i)=>g.addNode(n.data.id,{label:n.data.label,x:Math.cos(i*2.1)*10,y:Math.sin(i*2.1)*10,size:10,color:"#1F4E78"}));e.arestas.forEach(a=>{if(g.hasNode(a.data.source)&&g.hasNode(a.data.target))g.addEdge(a.data.source,a.data.target,{size:2,color:"#B85518"});});const s=new Sigma(g,area);area._limparBiblioteca=()=>s.kill();}
@@ -1498,7 +1498,7 @@ function desenharCarbon(area,rel,linhas,medida){alturaBiblioteca(area);const d=d
 function desenharAntV(area,rel,linhas,medida){const d=dadosBiblioteca(rel,linhas,medida);const chart=new window.DPAntV.Chart({container:area,height:alturaBiblioteca(area)});chart.data(d.rotulos.map((nome,i)=>({nome,valor:d.valores[i]})));chart.interval().encode("x","nome").encode("y","valor");chart.render();area._limparBiblioteca=()=>chart.destroy();}
 function desenharFabric(area,rel,linhas,medida){const d=dadosBiblioteca(rel,linhas,medida),max=Math.max(...d.valores,1);const canvas=document.createElement("canvas");canvas.width=area.clientWidth||640;canvas.height=alturaBiblioteca(area);area.appendChild(canvas);const fab=new window.DPFabric.Canvas(canvas);d.valores.forEach((v,i)=>fab.add(new window.DPFabric.Rect({left:20+i*55,top:300-(v/max)*260,width:38,height:(v/max)*260,fill:"#1F4E78"})));area._limparBiblioteca=()=>fab.dispose();}
 
-function desenharCesium(area,rel,linhas,medida){alturaBiblioteca(area);window.CESIUM_BASE_URL="vendor/cesium/";const viewer=new Cesium.Viewer(area,{animation:false,timeline:false,baseLayerPicker:false,geocoder:false,homeButton:false,sceneModePicker:false,navigationHelpButton:false,fullscreenButton:false,infoBox:false,selectionIndicator:false,skyBox:false,skyAtmosphere:false,baseLayer:false});linhas.filter(l=>Number.isFinite(+l.latitude)&&Number.isFinite(+l.longitude)).forEach(l=>viewer.entities.add({position:Cesium.Cartesian3.fromDegrees(+l.longitude,+l.latitude),point:{pixelSize:12,color:Cesium.Color.fromCssColorString("#B85518")},label:{text:String(l.cidade||l[rel.x]||""),font:"12px sans-serif"}}));viewer.camera.setView({destination:Cesium.Cartesian3.fromDegrees(-52,-15,6000000)});area._limparBiblioteca=()=>viewer.destroy();}
+async function desenharCesium(area,rel,linhas,medida){if(!window.Cesium)await window.carregarGzipB64("vendor/cesium.min.js",4);alturaBiblioteca(area);window.CESIUM_BASE_URL="vendor/cesium/";const viewer=new Cesium.Viewer(area,{animation:false,timeline:false,baseLayerPicker:false,geocoder:false,homeButton:false,sceneModePicker:false,navigationHelpButton:false,fullscreenButton:false,infoBox:false,selectionIndicator:false,skyBox:false,skyAtmosphere:false,baseLayer:false});linhas.filter(l=>Number.isFinite(+l.latitude)&&Number.isFinite(+l.longitude)).forEach(l=>viewer.entities.add({position:Cesium.Cartesian3.fromDegrees(+l.longitude,+l.latitude),point:{pixelSize:12,color:Cesium.Color.fromCssColorString("#B85518")},label:{text:String(l.cidade||l[rel.x]||""),font:"12px sans-serif"}}));viewer.camera.setView({destination:Cesium.Cartesian3.fromDegrees(-52,-15,6000000)});area._limparBiblioteca=()=>viewer.destroy();}
 async function desenharPerspective(area,rel,linhas,medida){alturaBiblioteca(area);const viewer=document.createElement("perspective-viewer");viewer.style.height="320px";area.appendChild(viewer);const worker=await window.perspective.worker();const table=await worker.table(linhas);await viewer.load(table);await viewer.restore({plugin:"Datagrid",columns:[rel.x,medida].filter(Boolean)});area._limparBiblioteca=()=>viewer.remove();}
 async function desenharMosaic(area,rel,linhas,medida){alturaBiblioteca(area);const vg=window.DPMosaic;const conn=await vg.conectarMosaic();const cols=[rel.x,medida].filter(Boolean);const vals=linhas.map(l=>`('${String(l[rel.x]).replaceAll("'","''")}',${Number(l[medida])||0})`).join(",");await conn.query(`CREATE OR REPLACE TABLE dados_mosaic (${rel.x} VARCHAR, ${medida} DOUBLE)`);await conn.query(`INSERT INTO dados_mosaic VALUES ${vals}`);const chart=vg.plot(vg.barY(vg.from("dados_mosaic"),{x:rel.x,y:medida,fill:"#1F4E78"}),vg.width(area.clientWidth||640),vg.height(320));area.appendChild(chart);}
 function desenharEvidence(area,rel,linhas,medida){alturaBiblioteca(area);const comp=new window.DPEvidence.BarChart({target:area,props:{data:linhas,x:rel.x,y:medida,title:rel.titulo||medida,showAllXAxisLabels:true}});area._limparBiblioteca=()=>comp.$destroy();}
@@ -1512,7 +1512,7 @@ const GRAFICOS_BIBLIOTECA = {
   animacao: { global: () => window.gsap, desenhar: desenharAnimacaoGsap },
   mudanca: { global: () => window.gsap, desenhar: desenharAnimacaoGsap },
   telemetria: { global: () => window.uPlot, desenhar: desenharUplot },
-  cientifico: { global: () => window.Plotly, desenhar: desenharPlotly },
+  cientifico: { global: () => window.carregarGzipB64, desenhar: desenharPlotly },
   rede: { global: () => window.cytoscape, desenhar: desenharCytoscape },
   rede_gigante: { global: () => window.DPSigma, desenhar: desenharSigma },
   financeiro: { global: () => window.LightweightCharts, desenhar: desenharFinanceiro },
@@ -1530,7 +1530,7 @@ const GRAFICOS_BIBLIOTECA = {
   ibm_carbon: { global: () => window.DPCarbon, desenhar: desenharCarbon },
   antv_ecossistema: { global: () => window.DPAntV, desenhar: desenharAntV },
   editor_svg: { global: () => window.DPFabric, desenhar: desenharFabric },
-  globo_3d: { global: () => window.Cesium, desenhar: desenharCesium },
+  globo_3d: { global: () => window.carregarGzipB64, desenhar: desenharCesium },
   pivo_streaming: { global: () => window.perspective, desenhar: desenharPerspective },
   filtro_cruzado_grande: { global: () => window.DPMosaic, desenhar: desenharMosaic },
   relatorio_sql: { global: () => window.DPEvidence, desenhar: desenharEvidence },
