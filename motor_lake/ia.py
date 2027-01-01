@@ -43,7 +43,7 @@ def escolher_perfil(necessidade: str, ambiente: dict | None = None) -> dict:
     if not perfil["chave_configurada"] and env.get("IA_FALLBACK_LOCAL", "true").lower() == "true":
         local = dict(PERFIS["fallback_local"])
         local.update({"necessidade": perfil["necessidade"], "chave_configurada": True,
-                      "modelo": env.get(local["modelo_env"], "qwen3:4b"),
+                      "modelo": env.get(local["modelo_env"], "qwen3:1.7b"),
                       "fallback_de": perfil["provedor"]})
         return local
     return perfil

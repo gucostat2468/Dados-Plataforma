@@ -1,7 +1,7 @@
 from motor_lake.ia import OrcamentoIA, escolher_perfil, pasta_entrega
 
 def test_perfil_sem_chave_cai_para_local():
-    p = escolher_perfil("codigo_agente", {"IA_FALLBACK_LOCAL":"true","OLLAMA_MODELO_PADRAO":"qwen3:4b"})
+    p = escolher_perfil("codigo_agente", {"IA_FALLBACK_LOCAL":"true","OLLAMA_MODELO_PADRAO":"qwen3:1.7b"})
     assert p["provedor"] == "ollama" and p["fallback_de"] == "deepseek"
 
 def test_perfil_com_chave_usa_api():
