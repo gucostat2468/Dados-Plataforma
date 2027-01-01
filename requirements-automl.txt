@@ -1,0 +1,4 @@
+# AutoML opcional para prova de teto; nunca caixa-preta de produção
+# Escolha um por projeto; AutoGluon é pesado para notebook com pouca RAM.
+flaml[automl]>=2.3
+# autogluon>=1.2
