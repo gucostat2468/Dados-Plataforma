@@ -1,0 +1,5 @@
+# Deep learning opcional: escolha UM caminho por projeto e confira RAM/GPU.
+# torch>=2.3
+# tensorflow>=2.16
+# keras>=3.0
+# jax>=0.4

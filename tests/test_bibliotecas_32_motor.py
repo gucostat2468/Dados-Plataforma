@@ -86,7 +86,7 @@ def test_servidor_http_local_painel_existe():
 
 def test_catalogo_ia_bigdata_completo_e_opcional():
     from motor_lake.catalogo_ia_bigdata import CATALOGO_IA_BIGDATA, escolher_ia_bigdata, estado_ia_bigdata
-    assert set(CATALOGO_IA_BIGDATA)=={"langchain","langgraph","pytorch","tensorflow","huggingface","pyspark"}
+    assert {"langchain","langgraph","pytorch","tensorflow","huggingface","pyspark","scikit_learn","xgboost","lightgbm","catboost","jax","llamaindex","opencv","optuna","autogluon","flaml","mlflow","keras"} <= set(CATALOGO_IA_BIGDATA)
     assert escolher_ia_bigdata("agente RAG com ferramentas")=="langgraph"
     assert escolher_ia_bigdata("big data distribuído")=="pyspark"
     assert all("instalado" in v for v in estado_ia_bigdata().values())

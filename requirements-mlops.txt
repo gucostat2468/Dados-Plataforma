@@ -1,0 +1,2 @@
+# Registro de experimentos/modelos opcional
+mlflow>=2.16

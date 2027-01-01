@@ -1,0 +1,2 @@
+# Big data distribuído opcional; só com volume/Databricks provado
+# pyspark>=3.5

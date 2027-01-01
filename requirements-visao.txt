@@ -1,0 +1,2 @@
+# Visão computacional clássica opcional
+opencv-python-headless>=4.10
