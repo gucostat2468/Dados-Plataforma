@@ -99,3 +99,14 @@ Leaflet e Observable Plot estão provadas em vitrine/PRUMO e ainda fora
 do painel deste motor (ECharts, D3 e deck.gl vendorizadas) — no
 inventário entram como bloqueado nomeado, nunca como "entra" fingido.
 O PRUMO é só gestão/leitura; quem gera e trava é este motor.
+
+
+## Raiz de entregas fora do repositório
+
+Resultado de execução mora fora do repositório, na raiz `ENTREGAS_DIR`
+do `.env` local (pasta irmã do repo no notebook). O motor cria
+`[cliente/]projeto/AAAA-MM-DD_versao-legivel/` com `relatorio/`,
+`painel/`, `excel/`, `modelo/`, `evidencias/` e `dados/`, mais
+`manifesto.json`/`MANIFESTO.md` com hash e tamanho de cada arquivo.
+Destino dentro do repositório reprova nomeado. Guia curto e PowerShell:
+[entregas_fora_do_repositorio.md](entregas_fora_do_repositorio.md).
