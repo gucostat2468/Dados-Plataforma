@@ -44,3 +44,31 @@ licença, atribuição, limite e onde buscar fonte nova do mesmo domínio.
   morador, não compara bairro e não traz linha pessoal.
 - Previsão de série é baseline estatístico com erro de backtest declarado,
   não projeção oficial nem recomendação de investimento.
+
+## Algoritmos e bibliotecas por resultado
+
+| Frente | Algoritmo | Biblioteca |
+|---|---|---|
+| IPCA (BCB) | acumulado 12 meses por produto composto; baseline média móvel 6 meses; backtest expansivo, erro médio absoluto | Python padrão (`math`, `statistics`), coletor `urllib` |
+| PIB per capita (Banco Mundial) | variação no período; baseline média 5 anos; backtest expansivo | Python padrão, `urllib` |
+| Estados (IBGE) | só contagem/agrupamento por região — regra, sem modelo | Python padrão |
+| Receita Apple (SEC) | filtro XBRL 10-K/FY sem duplicar; crescimento ano a ano — regra | Python padrão (`json`) |
+| Vinho (UCI) | binário qualidade≥7; divisão determinística a cada 4; baseline classe comum; HistGradientBoosting; acurácia/AUC | scikit-learn; `zipfile`/`csv` padrão |
+| NYC 311 / Chicago | agregação Socrata no servidor (top 10) + participação no topo — regra | Python padrão, `urllib` |
+
+Comuns: coletor limitado a 2 MB com User-Agent identificado, SHA-256 via
+`hashlib`, manifesto de entregas, pytest com transporte falso e seletor
+determinístico das 32 bibliotecas visuais para o selo de cada dashboard.
+
+## Dashboards comparativos
+
+Código: `motor_lake/dashboards_fontes_publicas.py`; testes:
+`tests/test_dashboards_fontes_publicas.py`. A partir do JSON de evidência,
+gera `painel/dashboards_fontes_publicas.html` fora do repositório: cartão
+comparativo das 7 frentes e um cartão por frente, real contra
+baseline/modelo quando aplicável, ranking maior em cima, legenda acima do
+gráfico, título-pergunta com período, como ler, leitura, decisão, selo da
+biblioteca escolhida pelo seletor das 32, fonte/frescor e tabela com os
+mesmos números. Renderização da evidência é SVG inline do motor (abre
+offline no celular); o selo declara a biblioteca escolhida para o painel
+vivo, sem fingir que ela desenhou o SVG.
