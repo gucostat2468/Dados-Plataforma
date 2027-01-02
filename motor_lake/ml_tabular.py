@@ -10,6 +10,7 @@ linguagem leiga, com resultado real ao lado do preditivo.
 """
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import json
 import math
@@ -115,18 +116,19 @@ def _candidatos() -> tuple[dict, dict]:
         if importlib.util.find_spec(pacote) is None:
             ausencias[rotulo] = f"extra ml-tabular nao instalado ({pacote}); ausencia declarada"
             continue
+        # Import dinâmico do extra: núcleo não declara nem carrega pacote
+        # pesado; requirements-ml-tabular.txt é quem declara o extra.
+        modulo = importlib.import_module(pacote)
         if chave == "lightgbm":
-            from lightgbm import LGBMClassifier
-            candidatos[rotulo] = lambda: LGBMClassifier(n_estimators=200, random_state=SEED, verbose=-1)
+            candidatos[rotulo] = lambda m=modulo: m.LGBMClassifier(
+                n_estimators=200, random_state=SEED, verbose=-1)
         elif chave == "xgboost":
-            from xgboost import XGBClassifier
-            candidatos[rotulo] = lambda: XGBClassifier(
+            candidatos[rotulo] = lambda m=modulo: m.XGBClassifier(
                 n_estimators=200, max_depth=4, learning_rate=0.06,
                 subsample=0.9, colsample_bytree=0.9, random_state=SEED,
                 eval_metric="logloss")
         else:
-            from catboost import CatBoostClassifier
-            candidatos[rotulo] = lambda: CatBoostClassifier(
+            candidatos[rotulo] = lambda m=modulo: m.CatBoostClassifier(
                 iterations=250, depth=6, learning_rate=0.06,
                 random_seed=SEED, verbose=False)
     return candidatos, ausencias
