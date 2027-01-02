@@ -179,7 +179,7 @@ def _treinar_sklearn(d):
 
 
 def _treinar_xgboost(d):
-    from xgboost import XGBClassifier
+    XGBClassifier = importlib.import_module("xgboost").XGBClassifier
     m = XGBClassifier(n_estimators=200, max_depth=4, learning_rate=0.06,
                       subsample=0.9, colsample_bytree=0.9,
                       eval_metric="logloss", random_state=42, n_jobs=2)
@@ -188,7 +188,7 @@ def _treinar_xgboost(d):
 
 
 def _treinar_lightgbm(d):
-    from lightgbm import LGBMClassifier
+    LGBMClassifier = importlib.import_module("lightgbm").LGBMClassifier
     m = LGBMClassifier(n_estimators=200, learning_rate=0.06,
                        random_state=42, n_jobs=2, verbose=-1)
     m.fit(d["X_treino"], d["y_treino"])
@@ -196,7 +196,7 @@ def _treinar_lightgbm(d):
 
 
 def _treinar_catboost(d):
-    from catboost import CatBoostClassifier
+    CatBoostClassifier = importlib.import_module("catboost").CatBoostClassifier
     m = CatBoostClassifier(iterations=300, learning_rate=0.06, depth=6,
                            random_seed=42, verbose=False, thread_count=2)
     m.fit(d["X_treino"], d["y_treino"])
