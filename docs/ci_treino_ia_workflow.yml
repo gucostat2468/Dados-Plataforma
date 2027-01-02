@@ -1,0 +1,71 @@
+name: Treino e provas IA/ML/Big Data
+
+# Treino repetido com teto: manual ou semanal, nunca a cada push.
+# Cada família roda isolada (extra próprio), com timeout e artefato
+# pequeno de evidência. Sem segredo, sem chave de API, dado público.
+on:
+  workflow_dispatch:
+    inputs:
+      familia:
+        description: "Família de bibliotecas para provar"
+        type: choice
+        default: todas
+        options: [todas, tabular, automl, mlops, ia, torch, tensorflow, jax-visao, spark]
+  schedule:
+    - cron: "0 6 * * 1"  # segunda 06:00 UTC, uma vez por semana
+
+permissions:
+  contents: read
+
+jobs:
+  provas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        familia: [tabular, automl, mlops, ia, torch, tensorflow, jax-visao, spark]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Java para PySpark
+        if: matrix.familia == 'spark'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Instalar núcleo + extra da família
+        run: |
+          pip install -r requirements.txt
+          case "${{ matrix.familia }}" in
+            tabular) pip install -r requirements-ml-tabular.txt ;;
+            automl) pip install -r requirements-automl.txt ;;
+            mlops) pip install -r requirements-mlops.txt ;;
+            ia) pip install -r requirements-ia.txt sentence-transformers ;;
+            torch) pip install -r requirements-deep-torch.txt ;;
+            tensorflow) pip install -r requirements-deep-tensorflow.txt ;;
+            jax-visao) pip install -r requirements-deep-jax.txt -r requirements-visao.txt ;;
+            spark) pip install -r requirements-bigdata.txt ;;
+          esac
+      - name: Rodar matriz de prova da família
+        run: |
+          python - <<'PY'
+          import json, pathlib
+          from motor_lake.provas_bibliotecas_ia import estado_matriz
+          from motor_lake.observabilidade_ia import relatorio_saude
+          matriz = estado_matriz()
+          pathlib.Path("evidencia-provas-ia.json").write_text(
+              json.dumps({"matriz": matriz}, ensure_ascii=False, indent=2))
+          print(json.dumps(relatorio_saude([]), ensure_ascii=False))
+          for linha in matriz:
+              print(linha["biblioteca"], linha["estado"], linha["versao"])
+          PY
+      - name: Guardar evidência pequena
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidencia-provas-ia-${{ matrix.familia }}
+          path: evidencia-provas-ia.json
+          retention-days: 14

@@ -48,3 +48,12 @@ experimento/modelo sem servidor pago quando o extra está instalado.
   nomeados; não roda a cada push nem consome minutos sem limite.
 - Notebook de 4 GB não treina pesado local: prova pesada mora no CI ou
   em ambiente próprio, e o resultado volta como evidência fora do repo.
+
+## Passo manual do workflow (permissão)
+
+O app do GitHub não tem permissão `workflows` (push do arquivo em
+`.github/workflows/` retorna 403). O workflow pronto está em
+`docs/ci_treino_ia_workflow.yml`; para ativar, Gustavo copia esse
+conteúdo para `.github/workflows/treino-provas-ia.yml` no GitHub ou no
+notebook e commita. Sem esse passo, o treino agendado não roda — não
+fingimos que está ativo.
