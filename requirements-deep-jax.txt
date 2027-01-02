@@ -1,0 +1,2 @@
+# JAX CPU isolado; GPU/TPU só com hardware provado.
+jax>=0.4

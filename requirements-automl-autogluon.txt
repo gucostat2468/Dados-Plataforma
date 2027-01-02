@@ -1,0 +1,2 @@
+# AutoGluon isolado: pesado, instala sozinho em ambiente/CI próprio.
+autogluon>=1.2
