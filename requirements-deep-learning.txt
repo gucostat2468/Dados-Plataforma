@@ -1,5 +1,5 @@
-# Deep learning opcional: escolha UM caminho por projeto e confira RAM/GPU.
-# torch>=2.3
-# tensorflow>=2.16
-# keras>=3.0
-# jax>=0.4
+# Deep learning opcional: escolha UM caminho por projeto/ambiente.
+# Arquivos separados por framework para não instalar tudo junto:
+#   requirements-deep-torch.txt / requirements-deep-tensorflow.txt
+#   requirements-deep-jax.txt
+# Este arquivo fica como índice; não instale frameworks rivais no mesmo venv.

@@ -1,4 +1,4 @@
-# AutoML opcional para prova de teto; nunca caixa-preta de produção
-# Escolha um por projeto; AutoGluon é pesado para notebook com pouca RAM.
+# AutoML opcional para prova de teto; nunca caixa-preta de produção.
+# FLAML é o caminho leve; AutoGluon vive em arquivo próprio por ser pesado
+# (notebook de 4 GB não instala os dois juntos).
 flaml[automl]>=2.3
-# autogluon>=1.2
